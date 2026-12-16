@@ -5,6 +5,9 @@ import AdminDesk from "./news/AdminDesk.tsx";
 import ProgressPage from "./ProgressPage.tsx";
 import ReportPage from "./ReportPage.tsx";
 import UploadPage from "./UploadPage.tsx";
+import { registerPwaUpdates } from "./pwa.ts";
+
+registerPwaUpdates();
 
 try {
 	let theme = localStorage.getItem("theme");

@@ -1,14 +1,24 @@
-const CACHE_NAME = "app-assets-v2";
+const CACHE_NAME = "janavignanam-assets-v3";
 const OFFLINE_URL = "/offline.html";
-// Never precache "/" (the app shell). Its HTML embeds Vite-hashed asset URLs
+// Never precache "/" or "/index.html". Its HTML embeds Vite-hashed asset URLs
 // that change on every publish, so a cached shell points at dead chunks.
 const urlsToCache = [
   OFFLINE_URL,
+  "/site.webmanifest",
   "/icon/icon-192.png",
   "/icon/icon-512.png",
   "/icon/icon-maskable-192.png",
   "/icon/icon-maskable-512.png",
 ];
+
+function isStaticAssetPath(pathname) {
+  return (
+    pathname.startsWith("/assets/") ||
+    pathname.startsWith("/icon/") ||
+    pathname === OFFLINE_URL ||
+    pathname === "/site.webmanifest"
+  );
+}
 
 // Install event - cache the offline page and icons (never the app shell).
 // allSettled so one missing asset does not abort the whole install.
@@ -21,9 +31,13 @@ self.addEventListener("install", (event) => {
   );
 });
 
-// Fetch event - network first, fall back to cache
+// Fetch event - network first for navigation and static assets; never intercept API/auth
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") {
+    return;
+  }
+
+  if (event.request.headers.has("authorization")) {
     return;
   }
 
@@ -38,6 +52,8 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (
+    url.pathname === "/sw.js" ||
+    url.pathname === "/index.html" ||
     url.pathname.startsWith("/auth") ||
     url.pathname.startsWith("/api") ||
     url.pathname.startsWith("/webhook")
@@ -56,10 +72,19 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
+  if (!isStaticAssetPath(url.pathname)) {
+    return;
+  }
+
   event.respondWith(
     fetch(event.request)
       .then((response) => {
         if (!response.ok) {
+          return response;
+        }
+        const contentType = (response.headers.get("content-type") || "").toLowerCase();
+        // Avoid caching SPA HTML fallback responses returned for missing old chunks.
+        if (url.pathname.startsWith("/assets/") && contentType.includes("text/html")) {
           return response;
         }
         const responseToCache = response.clone();
@@ -70,20 +95,20 @@ self.addEventListener("fetch", (event) => {
   );
 });
 
-// Activate event - clean up old caches
+// Activate event - clean up all legacy caches
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((cacheNames) => {
-        return Promise.all(
+      .then((cacheNames) =>
+        Promise.all(
           cacheNames.map((cacheName) => {
             if (cacheName !== CACHE_NAME) {
               return caches.delete(cacheName);
             }
           }),
-        );
-      })
+        ),
+      )
       .then(() => self.clients.claim()),
   );
 });

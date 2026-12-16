@@ -97,6 +97,7 @@ function AdminLogin({ onSuccess }) {
   return (
     <div className="min-h-screen bg-msbg flex items-center justify-center px-4">
       <form
+        data-auth-form="true"
         onSubmit={submit}
         className="w-full max-w-md rounded-2xl border border-msline bg-surface p-6 shadow-lift space-y-4"
       >

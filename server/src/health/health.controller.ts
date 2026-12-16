@@ -19,18 +19,26 @@ export class HealthController {
 
   @Get('health')
   async health() {
-    // Always probe Mongo (with reconnect). Contract: { status: "ok", mongo: bool }
-    let mongo = false;
+    // Probe Neon PostgreSQL through the compatibility layer.
+    // Preserves legacy `{ status: "ok", mongo: bool }` while adding accurate DB metadata.
+    let dbConnected = false;
     try {
-      mongo = await this.db.ensureConnected();
-      if (mongo) {
+      dbConnected = await this.db.ensureConnected();
+      if (dbConnected) {
         await this.db.ping();
-        mongo = true;
+        dbConnected = true;
       }
     } catch {
-      mongo = false;
+      dbConnected = false;
     }
-    return { status: 'ok', mongo };
+    return {
+      status: 'ok',
+      mongo: dbConnected,
+      database_ok: dbConnected,
+      database: this.db.dbName,
+      engine: 'postgresql',
+      provider: 'neon',
+    };
   }
 
   @Get('database/health')

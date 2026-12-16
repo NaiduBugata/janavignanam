@@ -689,7 +689,7 @@ function UploadLogin({ onLogin }: { onLogin: (session: Session) => void }) {
         </div>
         <h2 className="font-display text-2xl font-semibold">Sign in to upload</h2>
         <p className="mt-1 text-sm text-muted-foreground">This sign-in is only for the upload page.</p>
-        <form onSubmit={(event) => void submit(event)} className="mt-6 space-y-4">
+        <form data-auth-form="true" onSubmit={(event) => void submit(event)} className="mt-6 space-y-4">
           <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required className="h-11 w-full rounded-lg border bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="Email address" />
           <div className="relative">
             <input type={showPassword ? "text" : "password"} value={password} onChange={(event) => setPassword(event.target.value)} minLength={8} required className="h-11 w-full rounded-lg border bg-background px-3 pr-10 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="Password (8+ characters)" />

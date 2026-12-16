@@ -103,7 +103,7 @@ function progressBar(completed: number, total: number): string {
 }
 
 function progressPageUrl(env: NodeJS.ProcessEnv, token: string): string {
-  const base = (env.PUBLIC_APP_URL || 'https://janavignanam-three.vercel.app')
+  const base = (env.PUBLIC_APP_URL || 'https://media-sphere-omega.vercel.app')
     .trim()
     .replace(/\/$/, '');
   return `${base}/progress/${token}`;

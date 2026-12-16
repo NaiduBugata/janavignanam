@@ -76,7 +76,7 @@ type RecordItem = {
   scannedDocuments?: ScannedDocument[];
 };
 type Session = { token: string; email: string; name: string };
-type Summary = { counts: Record<CaseSection, number>; open: number; news: number; mongo: boolean };
+type Summary = { counts: Record<CaseSection, number>; open: number; news: number; mongo: boolean; database_ok?: boolean; database?: string };
 type NewsStats = { total?: number; positive_count?: number; negative_count?: number; problem_count?: number };
 type ChannelStatus = { status?: string; pending_articles?: number; last_error?: string | null };
 
@@ -282,8 +282,10 @@ function App() {
         const status = await api<{ email: ChannelStatus; whatsapp: ChannelStatus }>("/api/notifications/status");
         setPanelBody(`Email: ${status.email.status || "unknown"}\nWhatsApp: ${status.whatsapp.status || "unknown"}`);
       } else {
-        const health = await api<{ status: string; mongo: boolean }>("/api/health");
-        setPanelBody(`API: ${health.status}\nDatabase: ${health.mongo ? "connected" : "disconnected"}`);
+        const health = await api<{ status: string; mongo: boolean; database_ok?: boolean; database?: string }>("/api/health");
+        const dbConnected = health.database_ok ?? health.mongo;
+        const dbLabel = health.database ? ` (${health.database})` : "";
+        setPanelBody(`API: ${health.status}\nDatabase: ${dbConnected ? `connected${dbLabel}` : "disconnected"}`);
       }
     } catch (err) {
       setPanelBody(err instanceof Error ? err.message : "Unavailable");
@@ -336,7 +338,7 @@ function App() {
           <button className="md:hidden" onClick={() => setSidebarOpen(true)} aria-label="Open menu"><Menu className="size-5" /></button>
           <div className="relative hidden w-80 md:block"><Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" /><input value={query} onChange={(event) => setQuery(event.target.value)} className="h-9 w-full rounded-lg border bg-muted/30 pl-9 pr-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="Search saved records" /></div>
           <div className="flex items-center gap-3">
-            <span className="hidden text-sm text-muted-foreground sm:inline">{summary?.mongo ? "Database connected" : "Checking database"}</span>
+            <span className="hidden text-sm text-muted-foreground sm:inline">{(summary?.database_ok ?? summary?.mongo) ? "Database connected" : "Checking database"}</span>
             <button className="flex size-9 items-center justify-center rounded-lg border text-muted-foreground hover:bg-muted" aria-label="Notifications" onClick={() => void openPanel("notifications")}><Bell className="size-4" /></button>
             <button className="flex size-9 items-center justify-center rounded-lg border text-muted-foreground hover:bg-muted" aria-label="Settings" onClick={() => void openPanel("settings")}><Settings className="size-4" /></button>
           </div>
@@ -381,7 +383,7 @@ function Login({ notice, onLogin }: { notice?: string; onLogin: (session: Sessio
         <h2 className="font-display text-2xl font-semibold">Welcome back</h2>
         <p className="mt-1 text-sm text-muted-foreground">Sign in with the account stored in the database.</p>
         {notice && <p className="mt-4 rounded-lg bg-amber-500/10 px-3 py-2 text-sm text-amber-700">{notice}</p>}
-        <form onSubmit={(event) => void submit(event)} className="mt-6 space-y-4">
+        <form data-auth-form="true" onSubmit={(event) => void submit(event)} className="mt-6 space-y-4">
           <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required className="h-11 w-full rounded-lg border bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="Email address" />
           <div className="relative">
             <input type={showPassword ? "text" : "password"} value={password} onChange={(event) => setPassword(event.target.value)} minLength={8} required className="h-11 w-full rounded-lg border bg-background px-3 pr-10 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="Password (8+ characters)" />

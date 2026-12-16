@@ -1058,6 +1058,9 @@ export class WorkspaceService {
     open: number;
     news: number;
     mongo: boolean;
+    database_ok: boolean;
+    database: string;
+    engine: 'postgresql';
   }> {
     await this.ready();
 
@@ -1096,6 +1099,9 @@ export class WorkspaceService {
         open: Number(row?.open_count || 0),
         news: Number(row?.news_count || 0),
         mongo: true,
+        database_ok: true,
+        database: this.db.dbName,
+        engine: 'postgresql',
       };
     } catch {
       const sectionCountPromises = WORKSPACE_SECTIONS.map(async (section) => {
@@ -1125,7 +1131,15 @@ export class WorkspaceService {
         number
       >;
 
-      return { counts, open, news, mongo: true };
+      return {
+        counts,
+        open,
+        news,
+        mongo: true,
+        database_ok: true,
+        database: this.db.dbName,
+        engine: 'postgresql',
+      };
     }
   }
 

@@ -12,6 +12,7 @@ export class ApiError extends Error {
 export async function api<T>(path: string, options: { method?: string; body?: unknown; token?: string } = {}): Promise<T> {
   const response = await fetch(apiUrl(path), {
     method: options.method || "GET",
+    cache: "no-store",
     headers: {
       "Content-Type": "application/json",
       ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
@@ -29,6 +30,7 @@ export async function api<T>(path: string, options: { method?: string; body?: un
 export async function apiUpload<T>(path: string, formData: FormData, token?: string): Promise<T> {
   const response = await fetch(apiUrl(path), {
     method: "POST",
+    cache: "no-store",
     headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },

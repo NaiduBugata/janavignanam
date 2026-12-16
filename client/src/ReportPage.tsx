@@ -207,7 +207,10 @@ function Field({ label, value }: { label: string; value: string }) {
 }
 
 export async function downloadFile(path: string, token: string, fallbackName: string) {
-  const response = await fetch(apiUrl(path), { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  const response = await fetch(apiUrl(path), {
+    cache: "no-store",
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
   if (!response.ok) throw new Error("Download failed");
   const blob = await response.blob();
   const url = URL.createObjectURL(blob);

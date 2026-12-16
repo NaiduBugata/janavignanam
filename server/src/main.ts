@@ -23,6 +23,23 @@ async function bootstrap() {
     }),
   );
 
+  app.use(
+    (
+      req: { path: string },
+      res: { setHeader: (name: string, value: string) => void },
+      next: () => void,
+    ) => {
+      if (req.path.startsWith('/api/')) {
+        res.setHeader(
+          'Cache-Control',
+          'no-store, no-cache, must-revalidate, private',
+        );
+        res.setHeader('Pragma', 'no-cache');
+      }
+      next();
+    },
+  );
+
   const origins = new Set(config.get<string[]>('corsOrigins') || []);
   const allowVercelPreviews = truthy(
     process.env.CORS_ALLOW_VERCEL_PREVIEWS ?? 'true',

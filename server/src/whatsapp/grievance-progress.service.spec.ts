@@ -529,7 +529,7 @@ describe('GrievanceProgressService', () => {
       expect(text).toContain('Work started: Completed');
       expect(text).toContain('Inspection: Pending');
       expect(text).toContain(
-        'https://janavignanam-three.vercel.app/progress/token_abc123xyz',
+        'https://media-sphere-omega.vercel.app/progress/token_abc123xyz',
       );
     });
   });

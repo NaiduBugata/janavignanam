@@ -27,7 +27,7 @@ export async function downloadNewsReport(params: ReportExportParams, fallbackNam
   if (params.search) query.set('search', params.search);
 
   const endpoint = apiUrl(`/api/news/reports/export?${query.toString()}`);
-  const response = await fetch(endpoint);
+  const response = await fetch(endpoint, { cache: "no-store" });
   if (!response.ok) {
     throw new Error(`Report export failed with status ${response.status}`);
   }

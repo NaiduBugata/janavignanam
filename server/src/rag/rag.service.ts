@@ -70,16 +70,23 @@ export class RagService {
     private readonly config: ConfigService,
     private readonly db: DatabaseService,
   ) {
-    this.retrievalUrl =
+    const configured = (
       this.config.get<string>('RETRIEVAL_ENGINE_URL') ||
       process.env.RETRIEVAL_ENGINE_URL ||
-      'http://127.0.0.1:8000';
+      ''
+    ).trim();
+    this.retrievalUrl =
+      configured ||
+      (process.env.NODE_ENV === 'production' ? '' : 'http://127.0.0.1:8000');
   }
 
   async checkPythonEngineHealth(): Promise<{
     available: boolean;
     data?: Record<string, unknown>;
   }> {
+    if (!this.retrievalUrl) {
+      return { available: false };
+    }
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 1500);
