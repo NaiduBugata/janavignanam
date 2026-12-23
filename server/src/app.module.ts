@@ -20,7 +20,7 @@ import { RagModule } from './rag/rag.module';
     ConfigModule.forRoot({
       isGlobal: true,
       load: [configuration],
-      envFilePath: ['.env', 'server/.env', '../server/.env'],
+      envFilePath: ['.env', 'server/.env', '../server/.env', '../.env'],
     }),
     // Phase 3: interval registry for the pipeline scheduler. The scheduler only
     // arms itself when PIPELINE_ON_API=true (single-writer rule).

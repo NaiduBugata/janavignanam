@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ClipboardList, HeartHandshake } from "lucide-react";
 import { api } from "@/lib/api.ts";
 import { BENEFITS } from "@/EventRecordForm.tsx";
+import { SchedulePage } from "@/schedule/SchedulePage.tsx";
 
 type Person = {
   id: string;
@@ -65,6 +66,13 @@ function bucketOf(item: Person): (typeof FOLLOW_UPS)[number]["id"] {
 }
 
 export function OutreachDesk({ token, view }: { token: string; view: "outreach" | "schedule" }) {
+  if (view === "schedule") {
+    return <SchedulePage token={token} />;
+  }
+  return <OutreachView token={token} view={view} />;
+}
+
+function OutreachView({ token, view }: { token: string; view: "outreach" | "schedule" }) {
   const [tab, setTab] = useState<Tab>("events");
   const [events, setEvents] = useState<Person[]>([]);
   const [followups, setFollowups] = useState<Person[]>([]);

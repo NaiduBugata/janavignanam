@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
 import { NewsModule } from '../news/news.module';
+import { ScheduleController } from './schedule.controller';
+import { ScheduleService } from './schedule.service';
 import {
   ProgressController,
   WorkspaceController,
@@ -9,8 +11,8 @@ import { GrokScannerService } from './grok-scanner.service';
 
 @Module({
   imports: [NewsModule],
-  controllers: [WorkspaceController, ProgressController],
-  providers: [WorkspaceService, GrokScannerService],
-  exports: [WorkspaceService, GrokScannerService],
+  controllers: [WorkspaceController, ProgressController, ScheduleController],
+  providers: [WorkspaceService, GrokScannerService, ScheduleService],
+  exports: [WorkspaceService, GrokScannerService, ScheduleService],
 })
 export class WorkspaceModule {}

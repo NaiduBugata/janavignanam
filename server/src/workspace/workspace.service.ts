@@ -67,6 +67,8 @@ export interface WorkspaceUser {
   id: string;
   email: string;
   name: string;
+  role?: string;
+  workspaceId?: string;
 }
 
 export interface ProgressHistoryEntry {
@@ -225,10 +227,16 @@ export class WorkspaceService {
     if (!doc || !verifyPassword(password, String(doc.passwordHash || ''))) {
       throw new UnauthorizedException('Email or password is incorrect');
     }
-    const user = {
+    const user: WorkspaceUser = {
       id: String(doc._id),
       email: normalized,
       name: String(doc.name || normalized.split('@')[0]),
+      ...(typeof doc.role === 'string' && doc.role.trim()
+        ? { role: doc.role.trim() }
+        : {}),
+      ...(typeof doc.workspaceId === 'string' && doc.workspaceId.trim()
+        ? { workspaceId: doc.workspaceId.trim() }
+        : {}),
     };
     return { token: this.sign(user.id), user };
   }
@@ -238,7 +246,17 @@ export class WorkspaceService {
     await this.ready();
     const doc = await this.db.collection(USERS).findOne({ _id: asId(id) });
     if (!doc) throw new UnauthorizedException('Session expired');
-    return { id, email: String(doc.email), name: String(doc.name || '') };
+    return {
+      id,
+      email: String(doc.email),
+      name: String(doc.name || ''),
+      ...(typeof doc.role === 'string' && doc.role.trim()
+        ? { role: doc.role.trim() }
+        : {}),
+      ...(typeof doc.workspaceId === 'string' && doc.workspaceId.trim()
+        ? { workspaceId: doc.workspaceId.trim() }
+        : {}),
+    };
   }
 
   async list(section: WorkspaceSection): Promise<WorkspaceRecord[]> {

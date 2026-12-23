@@ -23,10 +23,25 @@ import {
 import { notifySuperAdminText } from '../whatsapp/whatsapp.notify';
 import {
   normalizePhone,
+  sendImageMessage,
   sendReplyList,
   sendTextMessage,
+  uploadWhatsAppMedia,
   type MenuRow,
 } from '../whatsapp/whatsapp.send';
+import {
+  DEFAULT_WHATSAPP_TEMPLATE_ID,
+  formatDisplayDate,
+  formatTimeRange,
+  locationLineOf,
+  parseScheduleRequest,
+  toPublicScheduleEvent,
+  toScheduleItem,
+  sortSchedules,
+  type ScheduleItem,
+} from '../workspace/schedule';
+import { renderSchedulePngSet } from '../workspace/schedule-image';
+import { ScheduleService } from '../workspace/schedule.service';
 import {
   DEMO_PROJECTS,
   isDemoDataEnabled,
@@ -310,6 +325,7 @@ export class ChatbotService {
     @Optional() private readonly workspace?: WorkspaceService,
     @Optional() private readonly gpm?: GrievanceProgressService,
     @Optional() private readonly deptOps?: DepartmentOperationsService,
+    @Optional() private readonly schedules?: ScheduleService,
   ) {
     this.gpmService = gpm || new GrievanceProgressService(workspace, db);
     this.deptOpsService =
@@ -509,9 +525,45 @@ export class ChatbotService {
       const followId = grievanceFollow(event);
       const picked = grievancePick(event);
       const followupId = followupContactId(event);
+      const incomingText = (event.message_text || '').trim();
+      const scheduleReq =
+        !followId && !picked && !followupId && event.event_type === 'text'
+          ? parseScheduleRequest(incomingText, now)
+          : null;
       const choice =
-        followId || picked || followupId ? null : menuChoice(event);
-      if (followId) {
+        followId || picked || followupId || scheduleReq
+          ? null
+          : menuChoice(event);
+      if (scheduleReq) {
+        const authorized = await this.isAuthorizedForSchedule(sender, env);
+        if (!authorized.allowed) {
+          this.logger.warn(
+            `Restricted schedule request from ${maskPhone(sender)} (reason=${authorized.reason}).`,
+          );
+          await sendTextMessage(
+            sender,
+            'You are not authorized to access the MP schedule.',
+            fetchImpl,
+            env,
+          );
+        } else {
+          const claimed = await this.claimScheduleWebhookMessage(messageId);
+          if (!claimed) {
+            this.logger.log(
+              `Duplicate schedule webhook ignored id=${messageId}.`,
+            );
+          } else {
+            await this.replyWithSchedule(
+              sender,
+              scheduleReq.date,
+              authorized.workspaceId,
+              fetchImpl,
+              env,
+              now,
+            );
+          }
+        }
+      } else if (followId) {
         await this.followGrievance(sender, followId, fetchImpl, env, deps);
       } else if (followupId) {
         await this.sendContactFollowup(sender, followupId, fetchImpl, env);
@@ -597,6 +649,193 @@ export class ChatbotService {
       );
     } finally {
       this.inflight.delete(messageId);
+    }
+  }
+
+  private async isAuthorizedForSchedule(
+    sender: string,
+    env: NodeJS.ProcessEnv,
+  ): Promise<{ allowed: boolean; workspaceId: string; reason: string }> {
+    const senderDigits = digits(sender);
+    if (!senderDigits) {
+      return { allowed: false, workspaceId: '', reason: 'invalid_sender' };
+    }
+    const envMp = digits(env.MP_WHATSAPP_NUMBER || '');
+    const envWs = (env.MP_WHATSAPP_WORKSPACE_ID || 'default').trim() || 'default';
+
+    // Explicit env MP match is always allowed for its configured workspace
+    if (envMp && senderDigits === envMp) {
+      return { allowed: true, workspaceId: envWs, reason: 'env_mp' };
+    }
+
+    // Fail closed if the trusted staff directory is not loaded
+    if (!staffDirectoryLoaded()) {
+      return { allowed: false, workspaceId: '', reason: 'directory_unloaded' };
+    }
+
+    // Explicit role check: never allow 'person' or unknown numbers
+    if (isPersonPhone(sender) || !replyRecipients().includes(senderDigits)) {
+      return { allowed: false, workspaceId: '', reason: 'unauthorized_role' };
+    }
+
+    let workspaceId = 'default';
+    if (this.db) {
+      try {
+        const contact = await this.db
+          .collection('birthday_contacts')
+          .findOne({ phone: senderDigits });
+        if (contact && typeof contact.workspaceId === 'string' && contact.workspaceId.trim()) {
+          workspaceId = contact.workspaceId.trim();
+        }
+      } catch {
+        // Keep safe default only after directory role verification succeeded
+      }
+    }
+    return { allowed: true, workspaceId, reason: 'directory_authorized' };
+  }
+
+  /** Persisted idempotency lock so duplicate/retried WhatsApp webhooks never double-send. */
+  private async claimScheduleWebhookMessage(messageId: string): Promise<boolean> {
+    if (!messageId || !this.db) return true;
+    try {
+      const ok = await this.db.ensureConnected();
+      if (!ok) return true;
+      const coll = this.db.collection('schedule_webhook_dedup');
+      const existing = await coll.findOne({ _id: messageId });
+      if (existing) return false;
+      await coll.insertOne({
+        _id: messageId,
+        claimedAt: new Date().toISOString(),
+      });
+      return true;
+    } catch (err) {
+      const code = (err as { code?: unknown })?.code;
+      const msg = String((err as { message?: unknown })?.message || '').toLowerCase();
+      if (code === 11000 || code === '23505' || msg.includes('duplicate')) {
+        return false;
+      }
+      return true;
+    }
+  }
+
+  /**
+   * Handles incoming English/Telugu schedule requests strictly from the
+   * website's authoritative Neon PostgreSQL database using Template 1
+   * (Executive Classic). Never reads static files, AI memory, or mocks.
+   */
+  private async replyWithSchedule(
+    sender: string,
+    date: string,
+    workspaceId: string,
+    fetchImpl: typeof fetch,
+    env: NodeJS.ProcessEnv,
+    now: Date,
+  ): Promise<void> {
+    const displayDate = formatDisplayDate(date);
+    let items: ScheduleItem[];
+    try {
+      if (this.schedules) {
+        items = await this.schedules.getSchedulesForDate(date, workspaceId);
+      } else if (this.db) {
+        const ok = await this.db.ensureConnected();
+        if (!ok) throw new Error('Database unavailable');
+        const rows = await this.db
+          .collection(RECORDS)
+          .find({ section: { $in: ['schedules', 'visits'] } })
+          .toArray();
+        items = sortSchedules(
+          rows
+            .filter((row) => isDemoDataEnabled() || !isDemoDoc(row))
+            .filter((row) => {
+              const rowWs =
+                typeof row.workspaceId === 'string' && row.workspaceId.trim()
+                  ? row.workspaceId.trim()
+                  : 'default';
+              return rowWs === workspaceId;
+            })
+            .map(toScheduleItem)
+            .filter((item) => item.scheduleDate === date),
+        );
+      } else {
+        throw new Error('Database unavailable');
+      }
+    } catch (err) {
+      this.logger.warn(
+        `Schedule lookup failed for ${date}: ${err instanceof Error ? err.message : 'database error'}`,
+      );
+      await sendTextMessage(
+        sender,
+        'Your schedule is temporarily unavailable. Please try again shortly.',
+        fetchImpl,
+        env,
+      );
+      return;
+    }
+
+    if (!items.length) {
+      await sendTextMessage(
+        sender,
+        `No scheduled events are available for ${displayDate}.`,
+        fetchImpl,
+        env,
+      );
+      return;
+    }
+
+    const publicEvents = items.map(toPublicScheduleEvent);
+    const revisions = items.map((item) => ({
+      id: item.id,
+      revision: item.revision,
+      updatedAt: item.updatedAt,
+    }));
+
+    try {
+      const rendered = await renderSchedulePngSet({
+        templateId: DEFAULT_WHATSAPP_TEMPLATE_ID,
+        date,
+        events: publicEvents,
+        revisions,
+        now,
+      });
+      for (const page of rendered.pages) {
+        if (!page.png) continue;
+        const caption =
+          rendered.totalPages > 1
+            ? `Please find your schedule for ${displayDate}. (Page ${page.page} of ${rendered.totalPages})`
+            : `Please find your schedule for ${displayDate}.`;
+        const mediaId = await uploadWhatsAppMedia(
+          page.png,
+          'image/png',
+          page.filename,
+          fetchImpl,
+          env,
+        );
+        await sendImageMessage(sender, mediaId, caption, fetchImpl, env);
+      }
+    } catch (err) {
+      this.logger.warn(
+        `Schedule image generation/send failed for ${date}: ${err instanceof Error ? err.message : 'render error'}`,
+      );
+      const fallbackLines = publicEvents.map((ev, idx) => {
+        const time = formatTimeRange(ev.startTime, ev.endTime, ev.legacyTimeLabel);
+        const loc = locationLineOf(ev);
+        return [
+          `${idx + 1}. *${ev.title}*`,
+          `Time: ${time}`,
+          ev.venue ? `Venue: ${ev.venue}` : '',
+          loc ? `Location: ${loc}` : '',
+          ev.meetingWith ? `Meeting with: ${ev.meetingWith}` : '',
+          ev.status ? `Status: ${ev.status}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+      });
+      const fallbackMsg =
+        `Unable to generate the schedule image at the moment. Here is a text fallback retrieved from the database for ${displayDate}:\n\n` +
+        fallbackLines.join('\n\n');
+      for (const part of completeParts(fallbackMsg, TEXT_LIMIT)) {
+        await sendTextMessage(sender, part, fetchImpl, env);
+      }
     }
   }
 
@@ -1982,7 +2221,7 @@ function isOpenGrievance(row: MenuRecord): boolean {
 }
 
 function progressPageUrl(env: NodeJS.ProcessEnv, token: string): string {
-  const base = (env.PUBLIC_APP_URL || 'https://media-sphere-omega.vercel.app')
+  const base = (env.PUBLIC_APP_URL || 'https://janavignanam-three.vercel.app')
     .trim()
     .replace(/\/$/, '');
   return `${base}/progress/${token}`;

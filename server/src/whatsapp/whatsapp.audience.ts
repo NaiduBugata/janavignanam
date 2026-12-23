@@ -104,6 +104,10 @@ export function isMpPhone(phone: string): boolean {
   return loaded && mps.has(digits(phone));
 }
 
+export function mpPhones(): string[] {
+  return loaded ? [...mps] : [];
+}
+
 export function isSuperAdminPhone(phone: string): boolean {
   return loaded && superAdmins.has(digits(phone));
 }

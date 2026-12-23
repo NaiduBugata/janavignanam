@@ -65,7 +65,7 @@ export function whatsappAlertsEnabled(
   );
 }
 
-function graphUrl(env: NodeJS.ProcessEnv): string {
+function graphBaseUrl(env: NodeJS.ProcessEnv): string {
   const version =
     (
       env.META_API_VERSION ||
@@ -75,7 +75,131 @@ function graphUrl(env: NodeJS.ProcessEnv): string {
   const phoneId = (env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
   if (!phoneId)
     throw new WhatsAppSendError('WHATSAPP_PHONE_NUMBER_ID is not configured');
-  return `https://graph.facebook.com/${version}/${phoneId}/messages`;
+  return `https://graph.facebook.com/${version}/${phoneId}`;
+}
+
+function graphUrl(env: NodeJS.ProcessEnv): string {
+  return `${graphBaseUrl(env)}/messages`;
+}
+
+/** Uploads an image (e.g. PNG) using the WhatsApp Cloud API media endpoint and returns its media ID. */
+export async function uploadWhatsAppMedia(
+  buffer: Buffer,
+  mimeType: string,
+  filename: string,
+  fetchImpl: typeof fetch = fetch,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string> {
+  if (!(env.WHATSAPP_ACCESS_TOKEN || '').trim())
+    throw new WhatsAppSendError('WHATSAPP_ACCESS_TOKEN is not configured');
+  const form = new FormData();
+  form.append('messaging_product', 'whatsapp');
+  form.append('type', mimeType);
+  const bytes = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  form.append('file', new Blob([copy], { type: mimeType }), filename);
+
+  let response: Response;
+  try {
+    response = await fetchImpl(`${graphBaseUrl(env)}/media`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${env.WHATSAPP_ACCESS_TOKEN}`,
+      },
+      body: form,
+    });
+  } catch (err) {
+    throw new WhatsAppSendError(
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+  const data = (await response.json().catch(() => ({}))) as Record<
+    string,
+    unknown
+  >;
+  if (!response.ok || !data.id) {
+    const error =
+      data.error && typeof data.error === 'object'
+        ? (data.error as Record<string, unknown>)
+        : {};
+    throw new WhatsAppSendError(
+      `Graph API media upload error ${response.status}: ${String(error.message || errorReason(response.status, data))}`,
+      response.status,
+      error.code != null ? Number(error.code) : undefined,
+    );
+  }
+  return String(data.id);
+}
+
+/** Sends an uploaded WhatsApp image by media ID. */
+export async function sendImageMessage(
+  recipient: string,
+  mediaId: string,
+  caption = '',
+  fetchImpl: typeof fetch = fetch,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<Record<string, unknown>> {
+  if (!mediaId.trim()) throw new Error('mediaId must not be empty');
+  const imagePayload: Record<string, unknown> = { id: mediaId.trim() };
+  if (caption.trim()) imagePayload.caption = caption.trim().slice(0, 1024);
+  return postGraph(
+    {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: normalizePhone(recipient),
+      type: 'image',
+      image: imagePayload,
+    },
+    fetchImpl,
+    env,
+  );
+}
+
+/** Sends an approved image-header template message when outside the 24-hour customer-care window. */
+export async function sendImageTemplateMessage(
+  recipient: string,
+  templateName: string,
+  mediaId: string,
+  options: {
+    language?: string;
+    bodyParameters?: string[];
+    fetchImpl?: typeof fetch;
+    env?: NodeJS.ProcessEnv;
+  } = {},
+): Promise<Record<string, unknown>> {
+  if (!templateName.trim()) throw new Error('templateName must not be empty');
+  if (!mediaId.trim()) throw new Error('mediaId must not be empty');
+  const components: Array<Record<string, unknown>> = [
+    {
+      type: 'header',
+      parameters: [{ type: 'image', image: { id: mediaId.trim() } }],
+    },
+  ];
+  if (options.bodyParameters?.length) {
+    components.push({
+      type: 'body',
+      parameters: options.bodyParameters.map((value) => ({
+        type: 'text',
+        text: String(value).slice(0, 1024),
+      })),
+    });
+  }
+  return postGraph(
+    {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: normalizePhone(recipient),
+      type: 'template',
+      template: {
+        name: templateName.trim(),
+        language: { code: (options.language || 'en').trim() || 'en' },
+        components,
+      },
+    },
+    options.fetchImpl || fetch,
+    options.env || process.env,
+  );
 }
 
 function configuredRecipients(env: NodeJS.ProcessEnv): string[] {
