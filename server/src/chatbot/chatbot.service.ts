@@ -31,9 +31,11 @@ import {
 } from '../whatsapp/whatsapp.send';
 import {
   DEFAULT_WHATSAPP_TEMPLATE_ID,
+  dateInIndia,
   formatDisplayDate,
   formatTimeRange,
   locationLineOf,
+  parseConfiguredMpNumbers,
   parseScheduleRequest,
   toPublicScheduleEvent,
   toScheduleItem,
@@ -365,7 +367,8 @@ export class ChatbotService {
     const hasDept = messages.some((event) =>
       this.deptOpsService.isDepartmentUser(event.sender_wa_id || '', env),
     );
-    if (!allowed.length && !filing && !hasDept) {
+    const configuredMps = parseConfiguredMpNumbers(env);
+    if (!allowed.length && !configuredMps.length && !filing && !hasDept) {
       this.logger.warn(
         staffDirectoryLoaded()
           ? 'Chatbot replies are off because no admin numbers are set.'
@@ -375,13 +378,14 @@ export class ChatbotService {
     }
     for (const event of messages) {
       const sender = event.sender_wa_id || '';
+      const isEnvMp = configuredMps.includes(digits(sender));
       const isDept = this.deptOpsService.isDepartmentUser(sender, env);
       const departmentAction = this.deptOpsService.isDepartmentEvent(
         event,
         sender,
         env,
       );
-      if (isDept || departmentAction) {
+      if (isEnvMp || isDept || departmentAction) {
         await this.enqueue(sender, () => this.replyTo(event, env, deps));
         continue;
       }
@@ -660,11 +664,11 @@ export class ChatbotService {
     if (!senderDigits) {
       return { allowed: false, workspaceId: '', reason: 'invalid_sender' };
     }
-    const envMp = digits(env.MP_WHATSAPP_NUMBER || '');
+    const envMps = parseConfiguredMpNumbers(env);
     const envWs = (env.MP_WHATSAPP_WORKSPACE_ID || 'default').trim() || 'default';
 
-    // Explicit env MP match is always allowed for its configured workspace
-    if (envMp && senderDigits === envMp) {
+    // Explicit env MP list match (MP_WHATSAPP_NUMBERS / MP_WHATSAPP_NUMBER)
+    if (envMps.includes(senderDigits)) {
       return { allowed: true, workspaceId: envWs, reason: 'env_mp' };
     }
 
@@ -765,7 +769,7 @@ export class ChatbotService {
       );
       await sendTextMessage(
         sender,
-        'Your schedule is temporarily unavailable. Please try again shortly.',
+        'Unable to retrieve your schedule at the moment. Please try again shortly.',
         fetchImpl,
         env,
       );
@@ -773,9 +777,12 @@ export class ChatbotService {
     }
 
     if (!items.length) {
+      const isToday = date === dateInIndia(now);
       await sendTextMessage(
         sender,
-        `No scheduled events are available for ${displayDate}.`,
+        isToday
+          ? 'Sir, no schedule has been recorded for today.'
+          : `Sir, no schedule has been recorded for ${displayDate}.`,
         fetchImpl,
         env,
       );

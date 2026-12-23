@@ -179,6 +179,9 @@ export class ScheduleController {
         scheduleId: typeof body?.scheduleId === 'string' ? body.scheduleId : undefined,
         templateId,
         confirmed: body?.confirmed === true,
+        recipientIds: Array.isArray(body?.recipientIds)
+          ? body.recipientIds.map((id) => String(id).trim()).filter(Boolean)
+          : undefined,
         idempotencyKey:
           typeof body?.idempotencyKey === 'string' ? body.idempotencyKey : undefined,
       },

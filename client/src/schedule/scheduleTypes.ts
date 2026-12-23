@@ -119,16 +119,35 @@ export interface SharePreviewResponse {
   templates: SchedulePreviewSet[];
 }
 
+export interface PublicMpRecipient {
+  id: string;
+  label: string;
+  last4: string;
+  freeTextWindowOpen: boolean;
+}
+
 export interface ShareMetaResponse {
   mode: "daily" | "single";
   date: string;
   displayDate: string;
   eventCount: number;
   mpConfigured: boolean;
+  recipients: PublicMpRecipient[];
   whatsappReady: boolean;
   freeTextWindowOpen: boolean;
   approvedMediaTemplate: string | null;
   templates: Array<{ id: number; slug: string; label: string }>;
+}
+
+export interface PerRecipientSendResult {
+  recipientId: string;
+  label: string;
+  recipientMasked: string;
+  status: "accepted" | "sent" | "delivered" | "read" | "failed" | "configuration_required";
+  messageIds: string[];
+  usedTemplate: boolean;
+  error: string | null;
+  userMessage: string;
 }
 
 export interface ScheduleSendLog {
@@ -146,6 +165,7 @@ export interface ScheduleSendLog {
   error: string | null;
   userMessage?: string;
   metaTemplateStatus?: string | null;
+  results?: PerRecipientSendResult[];
   sentBy: string;
   at: string;
   idempotencyKey: string | null;

@@ -84,6 +84,7 @@ export function ShareScheduleModal({
   const [busyAction, setBusyAction] = useState<"" | "download" | "share" | "send">("");
   const [notice, setNotice] = useState<{ kind: "info" | "success" | "error"; text: string } | null>(null);
   const [confirmSendOpen, setConfirmSendOpen] = useState(false);
+  const [recipientChoice, setRecipientChoice] = useState<string>("");
   const sendKeyRef = useRef<string>(makeIdempotencyKey("wa-send"));
 
   useEffect(() => {
@@ -93,6 +94,7 @@ export function ShareScheduleModal({
     setError("");
     setNotice(null);
     setConfirmSendOpen(false);
+    setRecipientChoice("");
     setSelectedPage(1);
     sendKeyRef.current = makeIdempotencyKey("wa-send");
 
@@ -111,6 +113,11 @@ export function ShareScheduleModal({
         if (cancelled) return;
         setPreviews(previewRes.templates || []);
         setMeta(metaRes);
+        if (metaRes.recipients?.length === 1) {
+          setRecipientChoice(metaRes.recipients[0].id);
+        } else {
+          setRecipientChoice("");
+        }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
@@ -249,8 +256,18 @@ export function ShareScheduleModal({
     }
   };
 
+  const selectedRecipientIds = (): string[] => {
+    const list = meta?.recipients || [];
+    if (recipientChoice === "both") return list.map((r) => r.id);
+    if (recipientChoice && list.some((r) => r.id === recipientChoice)) {
+      return [recipientChoice];
+    }
+    return [];
+  };
+
   const handleConfirmSendToMp = async () => {
-    if (busyAction) return;
+    const recipientIds = selectedRecipientIds();
+    if (busyAction || !recipientIds.length) return;
     setBusyAction("send");
     setNotice(null);
     try {
@@ -262,6 +279,7 @@ export function ShareScheduleModal({
           date,
           scheduleId: mode === "single" ? scheduleId : undefined,
           templateId: selectedTemplate,
+          recipientIds,
           confirmed: true,
           idempotencyKey: sendKeyRef.current,
         },
@@ -530,14 +548,72 @@ export function ShareScheduleModal({
               <p className="mt-2 text-sm text-muted-foreground">
                 Send this schedule image to the MP via WhatsApp?
               </p>
-              {meta && !meta.mpConfigured ? (
+              {meta && meta.mpConfigured && meta.recipients.length > 0 ? (
+                <div className="mt-4 space-y-2">
+                  <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                    Select authorized recipient
+                  </p>
+                  {meta.recipients.map((recipient) => (
+                    <label
+                      key={recipient.id}
+                      className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm transition-colors ${
+                        recipientChoice === recipient.id
+                          ? "border-primary bg-primary/10 text-foreground"
+                          : "border-border bg-background text-foreground hover:bg-muted/50"
+                      }`}
+                    >
+                      <span className="flex items-center gap-2">
+                        <input
+                          type="radio"
+                          name="mpRecipient"
+                          value={recipient.id}
+                          checked={recipientChoice === recipient.id}
+                          onChange={() => setRecipientChoice(recipient.id)}
+                          className="size-4"
+                        />
+                        <span>
+                          {recipient.label} — ending {recipient.last4}
+                        </span>
+                      </span>
+                      <span className="text-[11px] text-muted-foreground">
+                        {recipient.freeTextWindowOpen ? "Window open" : "Template"}
+                      </span>
+                    </label>
+                  ))}
+                  {meta.recipients.length > 1 ? (
+                    <label
+                      className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm transition-colors ${
+                        recipientChoice === "both"
+                          ? "border-primary bg-primary/10 text-foreground"
+                          : "border-border bg-background text-foreground hover:bg-muted/50"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="mpRecipient"
+                        value="both"
+                        checked={recipientChoice === "both"}
+                        onChange={() => setRecipientChoice("both")}
+                        className="size-4"
+                      />
+                      <span>Both authorized numbers</span>
+                    </label>
+                  ) : null}
+                </div>
+              ) : (
                 <p className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
                   MP WhatsApp number is not configured on the server yet.
                 </p>
-              ) : null}
-              {meta && meta.mpConfigured && !meta.freeTextWindowOpen && activeSet && activeSet.totalPages > 1 ? (
+              )}
+              {meta &&
+              meta.mpConfigured &&
+              activeSet &&
+              activeSet.totalPages > 1 &&
+              selectedRecipientIds().some(
+                (id) => !meta.recipients.find((r) => r.id === id)?.freeTextWindowOpen,
+              ) ? (
                 <p className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
-                  The 24-hour WhatsApp window is closed. Sending all {activeSet.totalPages} pages will use {activeSet.totalPages} template messages and may incur messaging charges.
+                  The 24-hour WhatsApp window is closed for at least one selected recipient. Sending all {activeSet.totalPages} pages will use {activeSet.totalPages} template messages per closed-window recipient and may incur messaging charges.
                 </p>
               ) : null}
               <div className="mt-5 flex justify-end gap-2">
@@ -552,7 +628,11 @@ export function ShareScheduleModal({
                 <button
                   type="button"
                   onClick={() => void handleConfirmSendToMp()}
-                  disabled={busyAction === "send"}
+                  disabled={
+                    busyAction === "send" ||
+                    !meta?.mpConfigured ||
+                    selectedRecipientIds().length === 0
+                  }
                   className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-60"
                 >
                   {busyAction === "send" ? (

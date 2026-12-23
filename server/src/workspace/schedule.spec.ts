@@ -783,6 +783,75 @@ describe('ScheduleService persistence, filtering, RBAC, and Send to MP', () => {
     });
     const ambiguous = await service.resolveAuthorizedMpPhone('default');
     expect(ambiguous).toBeNull();
+
+    // Multi-number MP_WHATSAPP_NUMBERS with independent 24-hour windows
+    const multiEnv = {
+      ...pendingEnv,
+      MP_WHATSAPP_NUMBERS: '919000001111,919000002222',
+    } as NodeJS.ProcessEnv;
+    db.store.birthday_contacts.push(
+      { _id: 'e1', phone: '919000001111', role: 'superadmin', lastInboundAt: new Date().toISOString() },
+      { _id: 'e2', phone: '919000002222', role: 'mp', lastInboundAt: '2026-10-01T00:00:00Z' },
+    );
+    const list = await service.resolveAuthorizedMpRecipients('default', multiEnv);
+    expect(list).toHaveLength(2);
+    expect(list[0].last4).toBe('1111');
+    expect(list[0].freeTextWindowOpen).toBe(true);
+    expect(list[1].last4).toBe('2222');
+    expect(list[1].freeTextWindowOpen).toBe(false);
+
+    // Reject arbitrary phone numbers or unknown recipient IDs
+    await expect(
+      service.sendScheduleToMp(
+        {
+          mode: 'daily',
+          date: '2026-12-23',
+          templateId: 1,
+          confirmed: true,
+          recipientIds: ['919999999999'],
+          idempotencyKey: 'send-arbitrary',
+        },
+        paUser,
+        approvedFetch,
+        multiEnv,
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    // Require explicit recipient choice when multiple MP numbers are configured
+    await expect(
+      service.sendScheduleToMp(
+        {
+          mode: 'daily',
+          date: '2026-12-23',
+          templateId: 1,
+          confirmed: true,
+          idempotencyKey: 'send-no-choice',
+        },
+        paUser,
+        approvedFetch,
+        multiEnv,
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    // Sending to BOTH checks each recipient window independently (image for open, template for closed)
+    sentCalls.length = 0;
+    const bothLog = await service.sendScheduleToMp(
+      {
+        mode: 'daily',
+        date: '2026-12-23',
+        templateId: 1,
+        confirmed: true,
+        recipientIds: ['mp-1', 'mp-2'],
+        idempotencyKey: 'send-both',
+      },
+      paUser,
+      approvedFetch,
+      multiEnv,
+    );
+    expect(bothLog.status).toBe('accepted');
+    expect(bothLog.results).toHaveLength(2);
+    expect(bothLog.results?.[0].usedTemplate).toBe(false);
+    expect(bothLog.results?.[1].usedTemplate).toBe(true);
   }, 30000);
 });
 
@@ -1032,8 +1101,41 @@ describe('ChatbotService schedule integration', () => {
       now: () => new Date('2026-12-23T05:00:00Z'),
     });
     expect(String(calls[0]?.body || '')).toContain(
-      'No scheduled events are available for Thursday, 24 December 2026.',
+      'Sir, no schedule has been recorded for Thursday, 24 December 2026.',
     );
+
+    // Today with no schedules returns exact required message
+    const emptyDb = createMockDb({ jv_records: [] });
+    const emptyBot = new ChatbotService(
+      undefined,
+      emptyDb,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      new ScheduleService(emptyDb),
+    );
+    calls.length = 0;
+    await emptyBot.handle(makePayload('SCHEDULE', 'm-empty-today'), {
+      env: { ...env, MP_WHATSAPP_NUMBERS: '919000001111,919000002222' },
+      fetchImpl: mockFetch,
+      now: () => new Date('2026-12-23T05:00:00Z'),
+    });
+    expect(String(calls[0]?.body || '')).toContain(
+      'Sir, no schedule has been recorded for today.',
+    );
+
+    // MP Number 2 gets reply ONLY to MP Number 2 in same chat (even when MP_WHATSAPP_NUMBERS has both)
+    calls.length = 0;
+    await bot.handle(makePayload('షెడ్యూల్', 'm-mp2-only', '919000002222'), {
+      env: { ...env, MP_WHATSAPP_NUMBERS: '919000001111,919000002222' },
+      fetchImpl: mockFetch,
+      now: () => new Date('2026-12-23T05:00:00Z'),
+    });
+    const mp2Msgs = calls.filter((c) => c.url.includes('/messages'));
+    expect(mp2Msgs).toHaveLength(1);
+    expect(JSON.parse(String(mp2Msgs[0].body || '{}')).to).toBe('919000002222');
+    expect(JSON.parse(String(mp2Msgs[0].body || '{}')).type).toBe('image');
 
     // Edit schedule then request again -> reflects latest edited data
     await scheduleService.updateSchedule(
@@ -1065,7 +1167,7 @@ describe('ChatbotService schedule integration', () => {
       now: () => new Date('2026-12-23T05:00:00Z'),
     });
     expect(String(calls[0]?.body || '')).toContain(
-      'Your schedule is temporarily unavailable. Please try again shortly.',
+      'Unable to retrieve your schedule at the moment. Please try again shortly.',
     );
 
     // Directory unloaded -> fails closed (unless explicit env MP_WHATSAPP_NUMBER)

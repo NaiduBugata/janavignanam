@@ -141,6 +141,36 @@ export function normalizeRole(role?: string): string {
   return (role || '').trim().toLowerCase();
 }
 
+/**
+ * Parses authorized MP WhatsApp numbers from MP_WHATSAPP_NUMBERS (comma-separated)
+ * and backward-compatible singular MP_WHATSAPP_NUMBER. Normalizes Indian 10-digit
+ * numbers to 91XXXXXXXXXX, deduplicates, and ignores invalid entries safely.
+ */
+export function parseConfiguredMpNumbers(
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const rawParts = [
+    ...(env.MP_WHATSAPP_NUMBERS || '').split(','),
+    ...(env.MP_WHATSAPP_NUMBER || '').split(','),
+  ];
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const part of rawParts) {
+    const cleaned = part.trim().replace(/[\s()+-]/g, '');
+    if (!cleaned) continue;
+    let digits = '';
+    if (/^[6-9]\d{9}$/.test(cleaned)) digits = `91${cleaned}`;
+    else if (/^0[6-9]\d{9}$/.test(cleaned)) digits = `91${cleaned.slice(1)}`;
+    else if (/^\d{8,15}$/.test(cleaned)) digits = cleaned;
+    else continue;
+    if (!seen.has(digits)) {
+      seen.add(digits);
+      normalized.push(digits);
+    }
+  }
+  return normalized;
+}
+
 /** Fail-closed: missing or unknown role never grants access. */
 export function canViewSchedule(user?: ScheduleAuthUser | null): boolean {
   if (!user) return false;
@@ -724,7 +754,9 @@ export function parseScheduleRequest(
   rawText: string,
   now: Date = new Date(),
 ): ParsedScheduleRequest | null {
-  const text = asText(rawText);
+  const text = asText(rawText)
+    .replace(/^[\s.,!?;:'"()[\]{}]+|[\s.,!?;:'"()[\]{}]+$/g, '')
+    .trim();
   if (!text) return null;
 
   const hasScheduleIntent =

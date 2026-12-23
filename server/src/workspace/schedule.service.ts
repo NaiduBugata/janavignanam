@@ -36,6 +36,7 @@ import {
   formatDisplayDate,
   getAuthorizedWorkspaceId,
   isValidIsoDate,
+  parseConfiguredMpNumbers,
   SCHEDULE_TEMPLATES,
   sortSchedules,
   toPublicScheduleEvent,
@@ -142,7 +143,36 @@ export interface SendToMpRequest {
   scheduleId?: string;
   templateId: number;
   confirmed: boolean;
+  recipientIds?: string[];
   idempotencyKey?: string;
+}
+
+export interface AuthorizedMpRecipient {
+  id: string;
+  label: string;
+  last4: string;
+  phone: string;
+  lastInboundAt: string | null;
+  freeTextWindowOpen: boolean;
+  source: 'env' | 'directory';
+}
+
+export interface PublicMpRecipient {
+  id: string;
+  label: string;
+  last4: string;
+  freeTextWindowOpen: boolean;
+}
+
+export interface PerRecipientSendResult {
+  recipientId: string;
+  label: string;
+  recipientMasked: string;
+  status: DeliveryState | 'configuration_required' | 'failed';
+  messageIds: string[];
+  usedTemplate: boolean;
+  error: string | null;
+  userMessage: string;
 }
 
 export interface ScheduleSendLog {
@@ -160,6 +190,7 @@ export interface ScheduleSendLog {
   error: string | null;
   userMessage?: string;
   metaTemplateStatus?: string | null;
+  results?: PerRecipientSendResult[];
   sentBy: string;
   at: string;
   idempotencyKey: string | null;
@@ -837,64 +868,103 @@ export class ScheduleService {
   }
 
   /**
-   * Resolves the authorized MP WhatsApp number strictly for the given workspace
-   * from secure server configuration or birthday_contacts (role: 'mp').
-   * Never hardcoded in frontend or source code.
+   * Resolves all authorized MP WhatsApp recipients strictly for the given workspace.
+   * Prefers explicit MP_WHATSAPP_NUMBERS / MP_WHATSAPP_NUMBER env configuration
+   * (with per-recipient lastInboundAt looked up from birthday_contacts); falls back
+   * to a single unambiguous role:'mp' birthday_contacts record only when env is unset.
+   * Never exposes raw phone numbers in public metadata.
    */
-  async resolveAuthorizedMpPhone(
+  async resolveAuthorizedMpRecipients(
     workspaceId: string,
-  ): Promise<{
-    phone: string;
-    lastInboundAt: string | null;
-    source: 'env' | 'directory';
-  } | null> {
-    const envWorkspace = (process.env.MP_WHATSAPP_WORKSPACE_ID || 'default').trim() || 'default';
-    const envPhone = (process.env.MP_WHATSAPP_NUMBER || '').trim();
-    if (envPhone && workspaceId === envWorkspace) {
+    env: NodeJS.ProcessEnv = process.env,
+  ): Promise<AuthorizedMpRecipient[]> {
+    const envWorkspace =
+      (env.MP_WHATSAPP_WORKSPACE_ID || 'default').trim() || 'default';
+    const envNumbers = parseConfiguredMpNumbers(env);
+
+    const lookupLastInbound = async (
+      normalizedPhone: string,
+    ): Promise<string | null> => {
       try {
-        const normalized = normalizeContactPhone(envPhone);
-        const contact = await this.db
+        const direct = await this.db
           .collection(BIRTHDAYS)
-          .findOne({ phone: normalized })
-          .catch(() => null);
-        return {
-          phone: normalized,
-          lastInboundAt:
-            contact && typeof contact.lastInboundAt === 'string'
-              ? contact.lastInboundAt
-              : null,
-          source: 'env',
-        };
+          .findOne({ phone: normalizedPhone });
+        if (direct && typeof direct.lastInboundAt === 'string') {
+          return direct.lastInboundAt;
+        }
+        const all = await this.db.collection(BIRTHDAYS).find({}).toArray();
+        const match = all.find((row) => {
+          const digits = String(row.phone || '').replace(/\D/g, '');
+          return digits === normalizedPhone || `91${digits}` === normalizedPhone;
+        });
+        return match && typeof match.lastInboundAt === 'string'
+          ? match.lastInboundAt
+          : null;
       } catch {
-        this.logger.warn('MP_WHATSAPP_NUMBER is configured but invalid.');
+        return null;
       }
+    };
+
+    if (envNumbers.length && workspaceId === envWorkspace) {
+      const recipients: AuthorizedMpRecipient[] = [];
+      for (let i = 0; i < envNumbers.length; i += 1) {
+        const phone = envNumbers[i];
+        const lastInboundAt = await lookupLastInbound(phone);
+        recipients.push({
+          id: `mp-${i + 1}`,
+          label: `MP Number ${i + 1}`,
+          last4: phone.slice(-4),
+          phone,
+          lastInboundAt,
+          freeTextWindowOpen: freeTextOpen(lastInboundAt),
+          source: 'env',
+        });
+      }
+      return recipients;
     }
 
     try {
       await this.ensureDb();
-      const rows = await this.db.collection(BIRTHDAYS).find({ role: 'mp' }).toArray();
+      const rows = await this.db
+        .collection(BIRTHDAYS)
+        .find({ role: 'mp' })
+        .toArray();
       const matchedRows = rows.filter((row) => {
         const rowWs =
           typeof row.workspaceId === 'string' && row.workspaceId.trim()
             ? row.workspaceId.trim()
             : 'default';
-        return rowWs === workspaceId && typeof row.phone === 'string' && row.phone.trim();
+        return (
+          rowWs === workspaceId &&
+          typeof row.phone === 'string' &&
+          row.phone.trim()
+        );
       });
-      // Fail safely when MP recipient is ambiguous (>1 contacts with role 'mp' in the same workspace)
+      // Fail safely when >1 contacts have role:'mp' and no explicit env list is set
       if (matchedRows.length > 1) {
         this.logger.warn(
-          `Ambiguous MP recipient configuration for workspace "${workspaceId}": ${matchedRows.length} contacts have role "mp". Set MP_WHATSAPP_NUMBER or assign workspaceId to only the intended MP contact.`,
+          `Ambiguous MP recipient configuration for workspace "${workspaceId}": ${matchedRows.length} contacts have role "mp". Set MP_WHATSAPP_NUMBERS or assign workspaceId to only the intended MP contact.`,
         );
-        return null;
+        return [];
       }
       if (matchedRows.length === 1) {
         const matched = matchedRows[0];
-        return {
-          phone: normalizeContactPhone(String(matched.phone)),
-          lastInboundAt:
-            typeof matched.lastInboundAt === 'string' ? matched.lastInboundAt : null,
-          source: 'directory',
-        };
+        const phone = normalizeContactPhone(String(matched.phone));
+        const lastInboundAt =
+          typeof matched.lastInboundAt === 'string'
+            ? matched.lastInboundAt
+            : null;
+        return [
+          {
+            id: 'mp-1',
+            label: 'MP Number 1',
+            last4: phone.slice(-4),
+            phone,
+            lastInboundAt,
+            freeTextWindowOpen: freeTextOpen(lastInboundAt),
+            source: 'directory',
+          },
+        ];
       }
     } catch {
       // ignore fallback lookup errors
@@ -904,18 +974,18 @@ export class ScheduleService {
       const fromDirectory = mpPhones();
       if (fromDirectory.length === 1) {
         const normalized = fromDirectory[0];
-        const contact = await this.db
-          .collection(BIRTHDAYS)
-          .findOne({ phone: normalized })
-          .catch(() => null);
-        return {
-          phone: normalized,
-          lastInboundAt:
-            contact && typeof contact.lastInboundAt === 'string'
-              ? contact.lastInboundAt
-              : null,
-          source: 'directory',
-        };
+        const lastInboundAt = await lookupLastInbound(normalized);
+        return [
+          {
+            id: 'mp-1',
+            label: 'MP Number 1',
+            last4: normalized.slice(-4),
+            phone: normalized,
+            lastInboundAt,
+            freeTextWindowOpen: freeTextOpen(lastInboundAt),
+            source: 'directory',
+          },
+        ];
       }
       if (fromDirectory.length > 1) {
         this.logger.warn(
@@ -924,7 +994,25 @@ export class ScheduleService {
       }
     }
 
-    return null;
+    return [];
+  }
+
+  /** Backward-compatible single-recipient resolver (returns null if 0 or >1). */
+  async resolveAuthorizedMpPhone(
+    workspaceId: string,
+    env: NodeJS.ProcessEnv = process.env,
+  ): Promise<{
+    phone: string;
+    lastInboundAt: string | null;
+    source: 'env' | 'directory';
+  } | null> {
+    const list = await this.resolveAuthorizedMpRecipients(workspaceId, env);
+    if (list.length !== 1) return null;
+    return {
+      phone: list[0].phone,
+      lastInboundAt: list[0].lastInboundAt,
+      source: list[0].source,
+    };
   }
 
   async getShareMeta(params: {
@@ -940,6 +1028,7 @@ export class ScheduleService {
     displayDate: string;
     eventCount: number;
     mpConfigured: boolean;
+    recipients: PublicMpRecipient[];
     whatsappReady: boolean;
     freeTextWindowOpen: boolean;
     approvedMediaTemplate: string | null;
@@ -948,21 +1037,29 @@ export class ScheduleService {
     const workspaceId = params.user
       ? assertCanView(params.user)
       : (params.workspaceId || '').trim();
-    if (!workspaceId) throw new ForbiddenException('Workspace assignment is required.');
+    if (!workspaceId)
+      throw new ForbiddenException('Workspace assignment is required.');
     const resolved = await this.resolveEventsForShare({
       ...params,
       workspaceId,
     });
-    const mp = await this.resolveAuthorizedMpPhone(workspaceId);
-    const mediaTemplate = (process.env.WHATSAPP_SCHEDULE_TEMPLATE_NAME || '').trim() || null;
+    const recipients = await this.resolveAuthorizedMpRecipients(workspaceId);
+    const mediaTemplate =
+      (process.env.WHATSAPP_SCHEDULE_TEMPLATE_NAME || '').trim() || null;
     return {
       mode: params.mode,
       date: resolved.date,
       displayDate: formatDisplayDate(resolved.date),
       eventCount: resolved.events.length,
-      mpConfigured: Boolean(mp),
+      mpConfigured: recipients.length > 0,
+      recipients: recipients.map((r) => ({
+        id: r.id,
+        label: r.label,
+        last4: r.last4,
+        freeTextWindowOpen: r.freeTextWindowOpen,
+      })),
       whatsappReady: whatsappSenderReady(),
-      freeTextWindowOpen: Boolean(mp && freeTextOpen(mp.lastInboundAt)),
+      freeTextWindowOpen: recipients.some((r) => r.freeTextWindowOpen),
       approvedMediaTemplate: mediaTemplate,
       templates: SCHEDULE_TEMPLATES,
     };
@@ -976,7 +1073,9 @@ export class ScheduleService {
   ): Promise<ScheduleSendLog> {
     const workspaceId = assertCanSend(user);
     if (!req.confirmed) {
-      throw new BadRequestException('Explicit confirmation is required before sending to the MP.');
+      throw new BadRequestException(
+        'Explicit confirmation is required before sending to the MP.',
+      );
     }
     if (!whatsappSenderReady(env)) {
       throw new ServiceUnavailableException(
@@ -985,174 +1084,211 @@ export class ScheduleService {
     }
 
     await this.ensureDb();
-    const idempotencyKey = (req.idempotencyKey || '').trim().slice(0, 120) || null;
+    const idempotencyKey =
+      (req.idempotencyKey || '').trim().slice(0, 120) || null;
     return this.withWriteLock(`send:${workspaceId}`, async () => {
-    if (idempotencyKey) {
-      const prior = await this.db
-        .collection(SEND_LOGS)
-        .findOne({ workspaceId, idempotencyKey });
-      if (prior) {
-        return this.toSendLog(prior);
-      }
-    }
-
-    const mp = await this.resolveAuthorizedMpPhone(workspaceId);
-    if (!mp) {
-      throw new ServiceUnavailableException(
-        'No authorized MP WhatsApp number is configured. Set MP_WHATSAPP_NUMBER or assign role "mp" to the MP contact.',
-      );
-    }
-
-    const rendered = await this.renderScheduleImages({
-      mode: req.mode,
-      date: req.date,
-      scheduleId: req.scheduleId,
-      templateId: req.templateId,
-      workspaceId,
-    });
-
-    const windowOpen = freeTextOpen(mp.lastInboundAt);
-    const mediaTemplate = (env.WHATSAPP_SCHEDULE_TEMPLATE_NAME || '').trim();
-    const mediaTemplateLang = (env.WHATSAPP_SCHEDULE_TEMPLATE_LANGUAGE || 'en').trim() || 'en';
-    const displayDate = formatDisplayDate(rendered.date);
-    const templateDateParam = formatDateParam(rendered.date);
-
-    // Respect Meta's 24-hour customer-care window and template approval status strictly
-    let metaTemplateStatus: string | null = null;
-    if (!windowOpen) {
-      let configError: string | null = null;
-      if (!mediaTemplate) {
-        configError =
-          'WhatsApp schedule template configuration is missing. Please contact the administrator.';
-      } else {
-        const tplInfo = await fetchScheduleTemplateStatus(
-          mediaTemplate,
-          mediaTemplateLang,
-          fetchImpl,
-          env,
-        ).catch(() => ({
-          found: false,
-          status: null,
-          category: null,
-          rejectedReason: null,
-          id: null,
-        }));
-        metaTemplateStatus = tplInfo.status;
-        if (tplInfo.status === 'PENDING') {
-          configError =
-            'Schedule sharing is temporarily unavailable because the WhatsApp message template is awaiting Meta approval.';
-        } else if (
-          tplInfo.status === 'REJECTED' ||
-          tplInfo.status === 'PAUSED' ||
-          tplInfo.status === 'DISABLED'
-        ) {
-          configError =
-            'Schedule sharing is unavailable because the WhatsApp message template requires correction and approval.';
-        } else if (!tplInfo.found || tplInfo.status !== 'APPROVED') {
-          configError =
-            'WhatsApp schedule template configuration is missing. Please contact the administrator.';
+      if (idempotencyKey) {
+        const prior = await this.db
+          .collection(SEND_LOGS)
+          .findOne({ workspaceId, idempotencyKey });
+        if (prior) {
+          return this.toSendLog(prior);
         }
       }
 
-      if (configError) {
-        const entry = {
-          ...(idempotencyKey
-            ? { _id: deterministicId('ssend', `${workspaceId}:${idempotencyKey}`) }
-            : {}),
-          workspaceId,
-          mode: req.mode,
-          date: rendered.date,
-          scheduleId: req.mode === 'single' ? req.scheduleId || null : null,
-          templateId: rendered.templateId,
-          templateLabel: rendered.templateLabel,
-          pages: rendered.totalPages,
-          revisionHash: rendered.revisionHash,
-          recipientMasked: maskPhone(mp.phone),
-          status: 'configuration_required',
-          messageIds: [],
-          error: configError,
-          userMessage: configError,
-          metaTemplateStatus,
-          sentBy: user.email,
-          at: new Date().toISOString(),
-          idempotencyKey,
-          usedTemplate: false,
-        };
-        const inserted = await this.db.collection(SEND_LOGS).insertOne(entry);
-        return this.toSendLog({ ...entry, _id: inserted.insertedId });
+      const authorized = await this.resolveAuthorizedMpRecipients(
+        workspaceId,
+        env,
+      );
+      if (!authorized.length) {
+        throw new ServiceUnavailableException(
+          'No authorized MP WhatsApp number is configured. Set MP_WHATSAPP_NUMBERS or assign workspaceId to the intended MP contact.',
+        );
       }
-    }
 
-    const messageIds: string[] = [];
-    let sendError: string | null = null;
-    let usedTemplate = false;
+      let targets: AuthorizedMpRecipient[];
+      if (Array.isArray(req.recipientIds) && req.recipientIds.length > 0) {
+        const requested = [...new Set(req.recipientIds.map((id) => String(id).trim()))];
+        const invalid = requested.filter(
+          (id) => !authorized.some((a) => a.id === id),
+        );
+        if (invalid.length) {
+          throw new BadRequestException(
+            'One or more selected recipients are not authorized MP contacts.',
+          );
+        }
+        targets = authorized.filter((a) => requested.includes(a.id));
+      } else if (authorized.length === 1) {
+        targets = [authorized[0]];
+      } else {
+        throw new BadRequestException(
+          'Please explicitly select MP Number 1, MP Number 2, or both authorized numbers.',
+        );
+      }
 
-    for (const page of rendered.pages) {
-      if (!page.png) continue;
-      const caption =
-        rendered.totalPages > 1
-          ? `Please find your schedule for ${displayDate}. (Page ${page.page} of ${rendered.totalPages})`
-          : `Please find your schedule for ${displayDate}.`;
-      try {
-        let mediaId: string;
-        try {
-          mediaId = await uploadWhatsAppMedia(
-            page.png,
-            'image/png',
-            page.filename,
+      const rendered = await this.renderScheduleImages({
+        mode: req.mode,
+        date: req.date,
+        scheduleId: req.scheduleId,
+        templateId: req.templateId,
+        workspaceId,
+      });
+
+      const mediaTemplate = (env.WHATSAPP_SCHEDULE_TEMPLATE_NAME || '').trim();
+      const mediaTemplateLang =
+        (env.WHATSAPP_SCHEDULE_TEMPLATE_LANGUAGE || 'en').trim() || 'en';
+      const displayDate = formatDisplayDate(rendered.date);
+      const templateDateParam = formatDateParam(rendered.date);
+
+      // Check Meta template status ONCE only if at least one selected recipient has a closed 24-hour window
+      let metaTemplateStatus: string | null = null;
+      let closedWindowError: string | null = null;
+      const needsTemplate = targets.some((t) => !t.freeTextWindowOpen);
+      if (needsTemplate) {
+        if (!mediaTemplate) {
+          closedWindowError =
+            'WhatsApp schedule template configuration is missing. Please contact the administrator.';
+        } else {
+          const tplInfo = await fetchScheduleTemplateStatus(
+            mediaTemplate,
+            mediaTemplateLang,
             fetchImpl,
             env,
-          );
-        } catch (uploadErr) {
-          this.logger.warn(
-            `Schedule media upload failed: ${uploadErr instanceof Error ? uploadErr.message : 'upload error'}`,
-          );
-          throw new Error('Unable to upload the schedule image. Please try again.');
+          ).catch(() => ({
+            found: false,
+            status: null,
+            category: null,
+            rejectedReason: null,
+            id: null,
+          }));
+          metaTemplateStatus = tplInfo.status;
+          if (tplInfo.status === 'PENDING') {
+            closedWindowError =
+              'Schedule sharing is temporarily unavailable because the WhatsApp message template is awaiting Meta approval.';
+          } else if (
+            tplInfo.status === 'REJECTED' ||
+            tplInfo.status === 'PAUSED' ||
+            tplInfo.status === 'DISABLED'
+          ) {
+            closedWindowError =
+              'Schedule sharing is unavailable because the WhatsApp message template requires correction and approval.';
+          } else if (!tplInfo.found || tplInfo.status !== 'APPROVED') {
+            closedWindowError =
+              'WhatsApp schedule template configuration is missing. Please contact the administrator.';
+          }
+        }
+      }
+
+      const results: PerRecipientSendResult[] = [];
+      const allMessageIds: string[] = [];
+      let anyUsedTemplate = false;
+
+      for (const target of targets) {
+        const masked = maskPhone(target.phone);
+        if (!target.freeTextWindowOpen && closedWindowError) {
+          results.push({
+            recipientId: target.id,
+            label: target.label,
+            recipientMasked: masked,
+            status: 'configuration_required',
+            messageIds: [],
+            usedTemplate: false,
+            error: closedWindowError,
+            userMessage: closedWindowError,
+          });
+          continue;
         }
 
-        let data: Record<string, unknown>;
-        if (windowOpen) {
+        const recipientMsgIds: string[] = [];
+        let recipientError: string | null = null;
+        let recipientUsedTemplate = false;
+
+        for (const page of rendered.pages) {
+          if (!page.png) continue;
+          const caption =
+            rendered.totalPages > 1
+              ? `Please find your schedule for ${displayDate}. (Page ${page.page} of ${rendered.totalPages})`
+              : `Please find your schedule for ${displayDate}.`;
           try {
-            data = await sendImageMessage(
-              mp.phone,
-              mediaId,
-              caption,
-              fetchImpl,
-              env,
-            );
-          } catch (err) {
-            // Handle Meta 131047 if window closed since last check (only when template is approved)
-            if (
-              err instanceof WhatsAppSendError &&
-              err.metaErrorCode === 131047 &&
-              mediaTemplate
-            ) {
-              const tplInfo = await fetchScheduleTemplateStatus(
-                mediaTemplate,
-                mediaTemplateLang,
+            let mediaId: string;
+            try {
+              mediaId = await uploadWhatsAppMedia(
+                page.png,
+                'image/png',
+                page.filename,
                 fetchImpl,
                 env,
-              ).catch(() => ({
-                found: false,
-                status: null,
-                category: null,
-                rejectedReason: null,
-                id: null,
-              }));
-              metaTemplateStatus = tplInfo.status;
-              if (tplInfo.status === 'PENDING') {
-                throw new Error(
-                  'Schedule sharing is temporarily unavailable because the WhatsApp message template is awaiting Meta approval.',
+              );
+            } catch (uploadErr) {
+              this.logger.warn(
+                `Schedule media upload failed: ${uploadErr instanceof Error ? uploadErr.message : 'upload error'}`,
+              );
+              throw new Error(
+                'Unable to upload the schedule image. Please try again.',
+              );
+            }
+
+            let data: Record<string, unknown>;
+            if (target.freeTextWindowOpen) {
+              try {
+                data = await sendImageMessage(
+                  target.phone,
+                  mediaId,
+                  caption,
+                  fetchImpl,
+                  env,
                 );
+              } catch (err) {
+                if (
+                  err instanceof WhatsAppSendError &&
+                  err.metaErrorCode === 131047 &&
+                  mediaTemplate
+                ) {
+                  const tplInfo = await fetchScheduleTemplateStatus(
+                    mediaTemplate,
+                    mediaTemplateLang,
+                    fetchImpl,
+                    env,
+                  ).catch(() => ({
+                    found: false,
+                    status: null,
+                    category: null,
+                    rejectedReason: null,
+                    id: null,
+                  }));
+                  metaTemplateStatus = tplInfo.status;
+                  if (tplInfo.status === 'PENDING') {
+                    throw new Error(
+                      'Schedule sharing is temporarily unavailable because the WhatsApp message template is awaiting Meta approval.',
+                    );
+                  }
+                  if (tplInfo.status !== 'APPROVED') {
+                    throw new Error(
+                      'Schedule sharing is unavailable because the WhatsApp message template requires correction and approval.',
+                    );
+                  }
+                  recipientUsedTemplate = true;
+                  anyUsedTemplate = true;
+                  data = await sendImageTemplateMessage(
+                    target.phone,
+                    mediaTemplate,
+                    mediaId,
+                    {
+                      language: mediaTemplateLang,
+                      bodyParameters: [templateDateParam],
+                      fetchImpl,
+                      env,
+                    },
+                  );
+                } else {
+                  throw err;
+                }
               }
-              if (tplInfo.status !== 'APPROVED') {
-                throw new Error(
-                  'Schedule sharing is unavailable because the WhatsApp message template requires correction and approval.',
-                );
-              }
-              usedTemplate = true;
+            } else {
+              recipientUsedTemplate = true;
+              anyUsedTemplate = true;
               data = await sendImageTemplateMessage(
-                mp.phone,
+                target.phone,
                 mediaTemplate,
                 mediaId,
                 {
@@ -1162,72 +1298,90 @@ export class ScheduleService {
                   env,
                 },
               );
-            } else {
-              throw err;
             }
+            const msgId = extractMessageId(data);
+            if (msgId) {
+              recipientMsgIds.push(msgId);
+              allMessageIds.push(msgId);
+            }
+            await recordOutboundAttempt({
+              accepted: true,
+              messageId: msgId,
+              httpCode: 200,
+              notificationType: 'mp_schedule_image',
+            });
+          } catch (err) {
+            recipientError = (
+              err instanceof Error ? err.message : String(err)
+            ).slice(0, 400);
+            await recordOutboundAttempt({
+              accepted: false,
+              error: recipientError,
+              notificationType: 'mp_schedule_image',
+            });
+            break;
           }
-        } else {
-          usedTemplate = true;
-          data = await sendImageTemplateMessage(
-            mp.phone,
-            mediaTemplate,
-            mediaId,
-            {
-              language: mediaTemplateLang,
-              bodyParameters: [templateDateParam],
-              fetchImpl,
-              env,
-            },
-          );
         }
-        const msgId = extractMessageId(data);
-        if (msgId) messageIds.push(msgId);
-        await recordOutboundAttempt({
-          accepted: true,
-          messageId: msgId,
-          httpCode: 200,
-          notificationType: 'mp_schedule_image',
-        });
-      } catch (err) {
-        sendError = (err instanceof Error ? err.message : String(err)).slice(0, 400);
-        await recordOutboundAttempt({
-          accepted: false,
-          error: sendError,
-          notificationType: 'mp_schedule_image',
-        });
-        break;
-      }
-    }
 
-    const status = sendError ? 'failed' : 'accepted';
-    const userMessage = sendError
-      ? sendError
-      : 'Schedule submitted to WhatsApp successfully.';
-    const entry = {
-      ...(idempotencyKey
-        ? { _id: deterministicId('ssend', `${workspaceId}:${idempotencyKey}`) }
-        : {}),
-      workspaceId,
-      mode: req.mode,
-      date: rendered.date,
-      scheduleId: req.mode === 'single' ? req.scheduleId || null : null,
-      templateId: rendered.templateId,
-      templateLabel: rendered.templateLabel,
-      pages: rendered.totalPages,
-      revisionHash: rendered.revisionHash,
-      recipientMasked: maskPhone(mp.phone),
-      status,
-      messageIds,
-      error: sendError,
-      userMessage,
-      metaTemplateStatus,
-      sentBy: user.email,
-      at: new Date().toISOString(),
-      idempotencyKey,
-      usedTemplate,
-    };
-    const inserted = await this.db.collection(SEND_LOGS).insertOne(entry);
-    return this.toSendLog({ ...entry, _id: inserted.insertedId });
+        results.push({
+          recipientId: target.id,
+          label: target.label,
+          recipientMasked: masked,
+          status: recipientError ? 'failed' : 'accepted',
+          messageIds: recipientMsgIds,
+          usedTemplate: recipientUsedTemplate,
+          error: recipientError,
+          userMessage: recipientError
+            ? recipientError
+            : 'Schedule submitted to WhatsApp successfully.',
+        });
+      }
+
+      const anyAccepted = results.some((r) => r.status === 'accepted');
+      const allConfigRequired = results.every(
+        (r) => r.status === 'configuration_required',
+      );
+      const status: ScheduleSendLog['status'] = anyAccepted
+        ? 'accepted'
+        : allConfigRequired
+          ? 'configuration_required'
+          : 'failed';
+      const firstError =
+        results.find((r) => r.error)?.error || null;
+      const userMessage = anyAccepted
+        ? results.every((r) => r.status === 'accepted')
+          ? 'Schedule submitted to WhatsApp successfully.'
+          : results
+              .map((r) => `${r.label} (ending ${r.recipientMasked.slice(-4)}): ${r.userMessage}`)
+              .join(' | ')
+        : firstError || 'WhatsApp could not send the schedule image.';
+
+      const entry = {
+        ...(idempotencyKey
+          ? { _id: deterministicId('ssend', `${workspaceId}:${idempotencyKey}`) }
+          : {}),
+        workspaceId,
+        mode: req.mode,
+        date: rendered.date,
+        scheduleId: req.mode === 'single' ? req.scheduleId || null : null,
+        templateId: rendered.templateId,
+        templateLabel: rendered.templateLabel,
+        pages: rendered.totalPages,
+        revisionHash: rendered.revisionHash,
+        recipientMasked: results.map((r) => r.recipientMasked).join(', '),
+        status,
+        messageIds: allMessageIds,
+        error: anyAccepted ? null : firstError,
+        userMessage,
+        metaTemplateStatus,
+        results,
+        sentBy: user.email,
+        at: new Date().toISOString(),
+        idempotencyKey,
+        usedTemplate: anyUsedTemplate,
+      };
+      const inserted = await this.db.collection(SEND_LOGS).insertOne(entry);
+      return this.toSendLog({ ...entry, _id: inserted.insertedId });
     });
   }
 
@@ -1297,6 +1451,9 @@ export class ScheduleService {
       error: row.error ? String(row.error) : null,
       userMessage: row.userMessage ? String(row.userMessage) : undefined,
       metaTemplateStatus: row.metaTemplateStatus ? String(row.metaTemplateStatus) : null,
+      results: Array.isArray(row.results)
+        ? (row.results as PerRecipientSendResult[])
+        : undefined,
       sentBy: String(row.sentBy || ''),
       at: String(row.at || ''),
       idempotencyKey: row.idempotencyKey ? String(row.idempotencyKey) : null,
