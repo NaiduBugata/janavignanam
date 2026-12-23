@@ -1,4 +1,5 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import type { ConfigService } from '@nestjs/config';
 import { ChatbotService } from '../chatbot/chatbot.service';
 import type { DatabaseService } from '../database/database.service';
 import {
@@ -1118,7 +1119,7 @@ describe('ChatbotService schedule integration', () => {
       new ScheduleService(emptyDb),
     );
     calls.length = 0;
-    await emptyBot.handle(makePayload('SCHEDULE', 'm-empty-today'), {
+    await emptyBot.handle(makePayload('SCHEDULE', 'm-empty-today', '919000001111'), {
       env: { ...env, MP_WHATSAPP_NUMBERS: '919000001111,919000002222' },
       fetchImpl: mockFetch,
       now: () => new Date('2026-12-23T05:00:00Z'),
@@ -1318,5 +1319,206 @@ describe('MP WhatsApp recipient parsing & sanitized diagnostics', () => {
     });
     expect(ambiguousMeta.mpConfigured).toBe(false);
     expect(ambiguousMeta.diagnostics.resolutionStatus).toBe('ambiguous_directory');
+    expect(ambiguousMeta.diagnostics.recipientAmbiguity).toBe(true);
   });
+
+  it('resolves two explicit MP recipients cleanly despite 3 role:mp DB contacts and excludes the third contact', async () => {
+    const db = createMockDb({
+      jv_records: [
+        {
+          _id: 'sc-3mp',
+          section: 'schedules',
+          title: 'Constituency Review',
+          scheduleDate: '2026-12-23',
+          startTime: '10:00',
+          venue: 'Camp Office',
+          status: 'Confirmed',
+          revision: 1,
+          updatedAt: '2026-12-23T04:00:00Z',
+        },
+      ],
+      birthday_contacts: [
+        { _id: 'c1', phone: '919000001111', role: 'superadmin', allowReplies: true, lastInboundAt: new Date().toISOString() },
+        { _id: 'c2', phone: '919000002222', role: 'mp', allowReplies: true, lastInboundAt: '2026-10-01T00:00:00Z' },
+        { _id: 'c3', phone: '919000003333', role: 'mp', allowReplies: true, lastInboundAt: '2026-10-01T00:00:00Z' },
+        { _id: 'c4', phone: '919000004444', role: 'mp', allowReplies: true, lastInboundAt: '2026-10-01T00:00:00Z' },
+      ],
+    });
+    setStaffDirectory([
+      { phone: '919000001111', role: 'superadmin', name: 'MP 1' },
+      { phone: '919000002222', role: 'mp', name: 'MP 2' },
+      { phone: '919000003333', role: 'mp', name: 'Third MP DB Contact' },
+      { phone: '919000004444', role: 'mp', name: 'Fourth MP DB Contact' },
+    ]);
+
+    try {
+      const env = {
+        MP_WHATSAPP_NUMBERS: '919000001111,919000002222',
+        WHATSAPP_ENABLED: 'true',
+        CHATBOT_ENABLED: 'true',
+        WHATSAPP_ACCESS_TOKEN: 'tok',
+        WHATSAPP_PHONE_NUMBER_ID: '12345',
+        WHATSAPP_WABA_ID: '1669971407595004',
+        WHATSAPP_SCHEDULE_TEMPLATE_NAME: 'jv_mp_daily_schedule',
+        WHATSAPP_SCHEDULE_TEMPLATE_LANGUAGE: 'en',
+      } as NodeJS.ProcessEnv;
+
+      const service = new ScheduleService(db);
+      const meta = await service.getShareMeta({
+        mode: 'daily',
+        date: '2026-12-23',
+        user: paUser,
+        env,
+      });
+
+      expect(meta.mpConfigured).toBe(true);
+      expect(meta.recipients).toHaveLength(2);
+      expect(meta.recipients.map((r) => `${r.label}:${r.last4}`)).toEqual([
+        'MP Number 1:1111',
+        'MP Number 2:2222',
+      ]);
+      expect(meta.diagnostics).toMatchObject({
+        configPresent: true,
+        configuredCount: 2,
+        validCount: 2,
+        invalidCount: 0,
+        authorizedCount: 2,
+        workspaceMatched: true,
+        recipientAmbiguity: false,
+        configSource: 'env',
+        resolutionStatus: 'resolved',
+      });
+
+      // Mixed valid + invalid explicit config must fail safely without selecting DB fallback
+      const partialInvalidMeta = await service.getShareMeta({
+        mode: 'daily',
+        date: '2026-12-23',
+        user: paUser,
+        env: { ...env, MP_WHATSAPP_NUMBERS: '919000001111,invalid-number' },
+      });
+      expect(partialInvalidMeta.mpConfigured).toBe(false);
+      expect(partialInvalidMeta.recipients).toEqual([]);
+      expect(partialInvalidMeta.diagnostics.resolutionStatus).toBe('invalid_format');
+
+      // Opted-out configured contact is rejected
+      db.store.birthday_contacts[1].optedOut = true;
+      const optOutMeta = await service.getShareMeta({
+        mode: 'daily',
+        date: '2026-12-23',
+        user: paUser,
+        env,
+      });
+      expect(optOutMeta.recipients.map((r) => r.last4)).toEqual(['1111']);
+      delete db.store.birthday_contacts[1].optedOut;
+
+      // Both configured MP numbers independently receive Schedule PNG only in their own chat,
+      // while the 3rd role:'mp' DB contact is excluded from schedule sharing.
+      const calls: Array<{ url: string; body: unknown }> = [];
+      const mockFetch = (async (url: string, init?: RequestInit) => {
+        calls.push({ url: String(url), body: init?.body });
+        if (String(url).includes('/media')) {
+          return new Response(JSON.stringify({ id: 'media-mp-img' }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ messages: [{ id: 'wamid-ok' }] }), {
+          status: 200,
+        });
+      }) as typeof fetch;
+
+      const bot = new ChatbotService(
+        undefined,
+        db,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        service,
+      );
+      const makeMsg = (from: string, id: string) => ({
+        object: 'whatsapp_business_account',
+        entry: [
+          {
+            id: 'waba',
+            changes: [
+              {
+                field: 'messages',
+                value: {
+                  metadata: { phone_number_id: '12345' },
+                  messages: [{ id, from, type: 'text', text: { body: 'Schedule' } }],
+                },
+              },
+            ],
+          },
+        ],
+      });
+      const parseBody = (raw: unknown) =>
+        JSON.parse(typeof raw === 'string' ? raw : '{}') as {
+          to?: string;
+          type?: string;
+          text?: { body?: string };
+        };
+
+      await bot.handle(makeMsg('919000001111', 'msg-mp1'), {
+        env,
+        fetchImpl: mockFetch,
+        now: () => new Date('2026-12-23T05:00:00Z'),
+      });
+      const mp1Msgs = calls.filter((c) => c.url.includes('/messages'));
+      expect(mp1Msgs).toHaveLength(1);
+      expect(parseBody(mp1Msgs[0].body).to).toBe('919000001111');
+      expect(parseBody(mp1Msgs[0].body).type).toBe('image');
+
+      calls.length = 0;
+      await bot.handle(makeMsg('919000002222', 'msg-mp2'), {
+        env,
+        fetchImpl: mockFetch,
+        now: () => new Date('2026-12-23T05:00:00Z'),
+      });
+      const mp2Msgs = calls.filter((c) => c.url.includes('/messages'));
+      expect(mp2Msgs).toHaveLength(1);
+      expect(parseBody(mp2Msgs[0].body).to).toBe('919000002222');
+      expect(parseBody(mp2Msgs[0].body).type).toBe('image');
+
+      calls.length = 0;
+      await bot.handle(makeMsg('919000003333', 'msg-mp3-excluded'), {
+        env,
+        fetchImpl: mockFetch,
+        now: () => new Date('2026-12-23T05:00:00Z'),
+      });
+      expect(calls.some((c) => c.url.includes('/media'))).toBe(false);
+      const mp3Msgs = calls.filter((c) => c.url.includes('/messages'));
+      expect(mp3Msgs).toHaveLength(1);
+      expect(parseBody(mp3Msgs[0].body).type).toBe('text');
+      expect(parseBody(mp3Msgs[0].body).text?.body).toContain('not authorized');
+
+      // ConfigService fallback works when keys live in ConfigService instead of process.env
+      const configValues: Record<string, string> = {
+        MP_WHATSAPP_NUMBERS: '919000001111,919000002222',
+        WHATSAPP_SCHEDULE_TEMPLATE_NAME: 'jv_mp_daily_schedule',
+        WHATSAPP_SCHEDULE_TEMPLATE_LANGUAGE: 'en',
+      };
+      const fakeConfig = {
+        get: (key: string) => configValues[key],
+      } as unknown as ConfigService;
+      const cfgService = new ScheduleService(db, fakeConfig);
+      const origEnv = process.env.MP_WHATSAPP_NUMBERS;
+      const origSingle = process.env.MP_WHATSAPP_NUMBER;
+      delete process.env.MP_WHATSAPP_NUMBERS;
+      delete process.env.MP_WHATSAPP_NUMBER;
+      try {
+        const cfgMeta = await cfgService.getShareMeta({
+          mode: 'daily',
+          date: '2026-12-23',
+          user: paUser,
+        });
+        expect(cfgMeta.mpConfigured).toBe(true);
+        expect(cfgMeta.recipients).toHaveLength(2);
+        expect(cfgMeta.approvedMediaTemplate).toBe('jv_mp_daily_schedule');
+      } finally {
+        if (origEnv !== undefined) process.env.MP_WHATSAPP_NUMBERS = origEnv;
+        if (origSingle !== undefined) process.env.MP_WHATSAPP_NUMBER = origSingle;
+      }
+    } finally {
+      clearStaffDirectory();
+    }
+  }, 30000);
 });

@@ -181,6 +181,7 @@ export interface ShareMetaDiagnostics {
   invalidCount: number;
   authorizedCount: number;
   workspaceMatched: boolean;
+  recipientAmbiguity: boolean;
   configSource: 'env' | 'directory' | 'none';
   sourceVars: string[];
   resolutionStatus: MpResolutionStatus;
@@ -949,44 +950,79 @@ export class ScheduleService implements OnModuleInit {
 
     const baseDiagnostics = (
       overrides: Partial<ShareMetaDiagnostics>,
-    ): ShareMetaDiagnostics => ({
-      configPresent: info.envVarPresent,
-      configuredCount: info.rawCount,
-      validCount: info.validCount,
-      invalidCount: info.invalidCount,
-      authorizedCount: 0,
-      workspaceMatched: workspaceId === info.workspaceId,
-      configSource: 'none',
-      sourceVars: info.sourceVars,
-      resolutionStatus: 'unconfigured',
-      resolutionReason: 'No authorized MP WhatsApp numbers are configured.',
-      deployedCommit,
-      ...overrides,
-    });
+    ): ShareMetaDiagnostics => {
+      const resolutionStatus = overrides.resolutionStatus ?? 'unconfigured';
+      return {
+        configPresent: info.envVarPresent,
+        configuredCount: info.rawCount,
+        validCount: info.validCount,
+        invalidCount: info.invalidCount,
+        authorizedCount: 0,
+        workspaceMatched: workspaceId === info.workspaceId,
+        recipientAmbiguity: resolutionStatus === 'ambiguous_directory',
+        configSource: 'none',
+        sourceVars: info.sourceVars,
+        resolutionStatus,
+        resolutionReason: 'No authorized MP WhatsApp numbers are configured.',
+        deployedCommit,
+        ...overrides,
+      };
+    };
 
-    const lookupLastInbound = async (
+    const isOptedOutContact = (row?: Record<string, unknown> | null): boolean => {
+      if (!row) return false;
+      return (
+        row.optedOut === true ||
+        row.consent === false ||
+        row.allowReplies === false
+      );
+    };
+
+    const lookupContact = async (
       normalizedPhone: string,
-    ): Promise<string | null> => {
+    ): Promise<Record<string, unknown> | null> => {
       try {
         await this.ensureDb();
         const direct = await this.db
           .collection(BIRTHDAYS)
           .findOne({ phone: normalizedPhone });
-        if (direct && typeof direct.lastInboundAt === 'string') {
-          return direct.lastInboundAt;
-        }
+        if (direct) return direct;
         const all = await this.db.collection(BIRTHDAYS).find({}).toArray();
         const match = all.find((row) => {
           const digits = String(row.phone || '').replace(/\D/g, '');
           return digits === normalizedPhone || `91${digits}` === normalizedPhone;
         });
-        return match && typeof match.lastInboundAt === 'string'
-          ? match.lastInboundAt
-          : null;
+        return match || null;
       } catch {
         return null;
       }
     };
+
+    const lookupLastInbound = async (
+      normalizedPhone: string,
+    ): Promise<string | null> => {
+      const match = await lookupContact(normalizedPhone);
+      return match && typeof match.lastInboundAt === 'string'
+        ? match.lastInboundAt
+        : null;
+    };
+
+    if (info.envVarPresent && (info.validCount === 0 || info.invalidCount > 0)) {
+      this.logger.warn(
+        `[SCHEDULE_MP_CONFIG] ${info.sourceVars.join(', ')} is set but contains ${info.invalidCount} invalid/unparseable value(s).`,
+      );
+      return {
+        recipients: [],
+        diagnostics: baseDiagnostics({
+          configSource: 'env',
+          resolutionStatus: 'invalid_format',
+          resolutionReason:
+            info.validCount === 0
+              ? `Environment variable (${info.sourceVars.join(', ')}) is set, but no valid phone numbers could be parsed.`
+              : `Environment variable (${info.sourceVars.join(', ')}) contains invalid phone number configuration.`,
+        }),
+      };
+    }
 
     if (info.numbers.length) {
       if (workspaceId !== info.workspaceId) {
@@ -1005,18 +1041,54 @@ export class ScheduleService implements OnModuleInit {
         };
       }
       const recipients: AuthorizedMpRecipient[] = [];
+      let blockedReason: string | null = null;
+      let blockedStatus: MpResolutionStatus = 'workspace_mismatch';
       for (let i = 0; i < info.numbers.length; i += 1) {
         const phone = info.numbers[i];
-        const lastInboundAt = await lookupLastInbound(phone);
+        const contact = await lookupContact(phone);
+        if (contact) {
+          const contactWs =
+            typeof contact.workspaceId === 'string' && contact.workspaceId.trim()
+              ? contact.workspaceId.trim()
+              : '';
+          if (contactWs && contactWs !== workspaceId) {
+            blockedReason =
+              'One or more configured MP contacts belong to a different workspace.';
+            blockedStatus = 'workspace_mismatch';
+            continue;
+          }
+          if (isOptedOutContact(contact)) {
+            blockedReason =
+              'One or more configured MP contacts have opted out of WhatsApp replies.';
+            blockedStatus = 'unconfigured';
+            continue;
+          }
+        }
+        const lastInboundAt =
+          contact && typeof contact.lastInboundAt === 'string'
+            ? contact.lastInboundAt
+            : null;
         recipients.push({
-          id: `mp-${i + 1}`,
-          label: `MP Number ${i + 1}`,
+          id: `mp-${recipients.length + 1}`,
+          label: `MP Number ${recipients.length + 1}`,
           last4: phone.slice(-4),
           phone,
           lastInboundAt,
           freeTextWindowOpen: freeTextOpen(lastInboundAt),
           source: 'env',
         });
+      }
+      if (!recipients.length) {
+        return {
+          recipients: [],
+          diagnostics: baseDiagnostics({
+            workspaceMatched: blockedStatus !== 'workspace_mismatch',
+            configSource: 'env',
+            resolutionStatus: blockedStatus,
+            resolutionReason:
+              blockedReason || 'No authorized MP WhatsApp numbers are configured.',
+          }),
+        };
       }
       return {
         recipients,
@@ -1026,20 +1098,6 @@ export class ScheduleService implements OnModuleInit {
           configSource: 'env',
           resolutionStatus: 'resolved',
           resolutionReason: `Resolved ${recipients.length} authorized MP recipient${recipients.length === 1 ? '' : 's'} from ${info.sourceVars.join(', ')}.`,
-        }),
-      };
-    }
-
-    if (info.envVarPresent && info.validCount === 0) {
-      this.logger.warn(
-        `[SCHEDULE_MP_CONFIG] ${info.sourceVars.join(', ')} is set but contains ${info.invalidCount} invalid/unparseable value(s).`,
-      );
-      return {
-        recipients: [],
-        diagnostics: baseDiagnostics({
-          configSource: 'env',
-          resolutionStatus: 'invalid_format',
-          resolutionReason: `Environment variable (${info.sourceVars.join(', ')}) is set, but no valid phone numbers could be parsed.`,
         }),
       };
     }
@@ -1057,6 +1115,7 @@ export class ScheduleService implements OnModuleInit {
             : 'default';
         return (
           rowWs === workspaceId &&
+          !isOptedOutContact(row) &&
           typeof row.phone === 'string' &&
           row.phone.trim()
         );
@@ -1258,7 +1317,8 @@ export class ScheduleService implements OnModuleInit {
         'Explicit confirmation is required before sending to the MP.',
       );
     }
-    if (!whatsappSenderReady(env)) {
+    const effEnv = this.effectiveEnv(env);
+    if (!whatsappSenderReady(effEnv)) {
       throw new ServiceUnavailableException(
         'WhatsApp Cloud API is not configured (WHATSAPP_ENABLED, WHATSAPP_ACCESS_TOKEN, WHATSAPP_PHONE_NUMBER_ID).',
       );
@@ -1277,7 +1337,6 @@ export class ScheduleService implements OnModuleInit {
         }
       }
 
-      const effEnv = this.effectiveEnv(env);
       const { recipients: authorized, diagnostics: mpDiag } =
         await this.resolveMpRecipientsDetailed(workspaceId, effEnv);
       if (!authorized.length) {
@@ -1315,9 +1374,9 @@ export class ScheduleService implements OnModuleInit {
         workspaceId,
       });
 
-      const mediaTemplate = (env.WHATSAPP_SCHEDULE_TEMPLATE_NAME || '').trim();
+      const mediaTemplate = (effEnv.WHATSAPP_SCHEDULE_TEMPLATE_NAME || '').trim();
       const mediaTemplateLang =
-        (env.WHATSAPP_SCHEDULE_TEMPLATE_LANGUAGE || 'en').trim() || 'en';
+        (effEnv.WHATSAPP_SCHEDULE_TEMPLATE_LANGUAGE || 'en').trim() || 'en';
       const displayDate = formatDisplayDate(rendered.date);
       const templateDateParam = formatDateParam(rendered.date);
 
@@ -1334,7 +1393,7 @@ export class ScheduleService implements OnModuleInit {
             mediaTemplate,
             mediaTemplateLang,
             fetchImpl,
-            env,
+            effEnv,
           ).catch(() => ({
             found: false,
             status: null,
@@ -1398,7 +1457,7 @@ export class ScheduleService implements OnModuleInit {
                 'image/png',
                 page.filename,
                 fetchImpl,
-                env,
+                effEnv,
               );
             } catch (uploadErr) {
               this.logger.warn(
@@ -1417,7 +1476,7 @@ export class ScheduleService implements OnModuleInit {
                   mediaId,
                   caption,
                   fetchImpl,
-                  env,
+                  effEnv,
                 );
               } catch (err) {
                 if (
@@ -1429,7 +1488,7 @@ export class ScheduleService implements OnModuleInit {
                     mediaTemplate,
                     mediaTemplateLang,
                     fetchImpl,
-                    env,
+                    effEnv,
                   ).catch(() => ({
                     found: false,
                     status: null,
@@ -1458,7 +1517,7 @@ export class ScheduleService implements OnModuleInit {
                       language: mediaTemplateLang,
                       bodyParameters: [templateDateParam],
                       fetchImpl,
-                      env,
+                      env: effEnv,
                     },
                   );
                 } else {
@@ -1476,7 +1535,7 @@ export class ScheduleService implements OnModuleInit {
                   language: mediaTemplateLang,
                   bodyParameters: [templateDateParam],
                   fetchImpl,
-                  env,
+                  env: effEnv,
                 },
               );
             }

@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { DatabaseService } from '../database/database.service';
 import { ArticleRepository } from '../database/repositories/article.repository';
 import { hasAssemblySegment } from '../pipeline/native/constituency';
@@ -36,7 +37,6 @@ import {
   formatTimeRange,
   locationLineOf,
   inspectConfiguredMpNumbers,
-  parseConfiguredMpNumbers,
   parseScheduleRequest,
   toPublicScheduleEvent,
   toScheduleItem,
@@ -329,10 +329,37 @@ export class ChatbotService {
     @Optional() private readonly gpm?: GrievanceProgressService,
     @Optional() private readonly deptOps?: DepartmentOperationsService,
     @Optional() private readonly schedules?: ScheduleService,
+    @Optional() private readonly config?: ConfigService,
   ) {
     this.gpmService = gpm || new GrievanceProgressService(workspace, db);
     this.deptOpsService =
       deptOps || new DepartmentOperationsService(workspace, db);
+  }
+
+  private effectiveEnv(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+    if (env && env !== process.env) return env;
+    const merged: NodeJS.ProcessEnv = { ...process.env };
+    if (this.config) {
+      const keys = [
+        'MP_WHATSAPP_NUMBERS',
+        'MP_WHATSAPP_NUMBER',
+        'MP_WHATSAPP_WORKSPACE_ID',
+        'WHATSAPP_SCHEDULE_TEMPLATE_NAME',
+        'WHATSAPP_SCHEDULE_TEMPLATE_LANGUAGE',
+        'WHATSAPP_ENABLED',
+        'WHATSAPP_ACCESS_TOKEN',
+        'WHATSAPP_PHONE_NUMBER_ID',
+        'WHATSAPP_RECIPIENTS',
+        'CHATBOT_ENABLED',
+      ];
+      for (const key of keys) {
+        const val = this.config.get<string>(key);
+        if (typeof val === 'string' && val.trim() && !(merged[key] || '').trim()) {
+          merged[key] = val;
+        }
+      }
+    }
+    return merged;
   }
 
   /** Starts a reply after the webhook has already been acknowledged. Never throws. */
@@ -345,7 +372,7 @@ export class ChatbotService {
   }
 
   async handle(payload: unknown, deps: ChatbotDeps = {}): Promise<void> {
-    const env = deps.env || process.env;
+    const env = this.effectiveEnv(deps.env);
     if (!chatbotEnabled(env)) return;
     const allowed = allowlist(env);
     let events: WhatsAppEvent[] = [];
@@ -368,7 +395,11 @@ export class ChatbotService {
     const hasDept = messages.some((event) =>
       this.deptOpsService.isDepartmentUser(event.sender_wa_id || '', env),
     );
-    const configuredMps = parseConfiguredMpNumbers(env);
+    const mpConfig = inspectConfiguredMpNumbers(env);
+    const configuredMps =
+      mpConfig.envVarPresent && mpConfig.invalidCount === 0
+        ? mpConfig.numbers
+        : [];
     if (!allowed.length && !configuredMps.length && !filing && !hasDept) {
       this.logger.warn(
         staffDirectoryLoaded()
@@ -666,12 +697,78 @@ export class ChatbotService {
       return { allowed: false, workspaceId: '', reason: 'invalid_sender' };
     }
     const mpConfig = inspectConfiguredMpNumbers(env);
-    const envMps = mpConfig.numbers;
+    const envMps =
+      mpConfig.envVarPresent && mpConfig.invalidCount === 0
+        ? mpConfig.numbers
+        : [];
     const envWs = mpConfig.workspaceId;
+
+    const findContactRow = async (): Promise<Record<string, unknown> | null> => {
+      if (!this.db) return null;
+      try {
+        const direct = await this.db
+          .collection('birthday_contacts')
+          .findOne({ phone: senderDigits });
+        if (direct) return direct;
+        const all = await this.db.collection('birthday_contacts').find({}).toArray();
+        return (
+          all.find((row) => {
+            const rowDigits = digits(typeof row.phone === 'string' ? row.phone : '');
+            return rowDigits === senderDigits || `91${rowDigits}` === senderDigits;
+          }) || null
+        );
+      } catch {
+        return null;
+      }
+    };
+
+    const isOptedOut = (contact?: Record<string, unknown> | null): boolean =>
+      Boolean(
+        contact &&
+          (contact.optedOut === true ||
+            contact.consent === false ||
+            contact.allowReplies === false),
+      );
+
+    // Invalid explicit MP env config must fail safely for MP schedule access
+    if (
+      mpConfig.envVarPresent &&
+      (mpConfig.validCount === 0 || mpConfig.invalidCount > 0)
+    ) {
+      return {
+        allowed: false,
+        workspaceId: '',
+        reason: 'invalid_env_mp_config',
+      };
+    }
 
     // Explicit env MP list match (MP_WHATSAPP_NUMBERS / MP_WHATSAPP_NUMBER)
     if (envMps.includes(senderDigits)) {
+      const contact = await findContactRow();
+      if (isOptedOut(contact)) {
+        return { allowed: false, workspaceId: '', reason: 'opted_out' };
+      }
+      const contactWs =
+        contact && typeof contact.workspaceId === 'string' && contact.workspaceId.trim()
+          ? contact.workspaceId.trim()
+          : '';
+      if (contactWs && contactWs !== envWs) {
+        return {
+          allowed: false,
+          workspaceId: '',
+          reason: 'workspace_mismatch',
+        };
+      }
       return { allowed: true, workspaceId: envWs, reason: 'env_mp' };
+    }
+
+    // When explicit MP_WHATSAPP_NUMBERS is configured, exclude any unconfigured DB role:'mp' contacts
+    if (mpConfig.envVarPresent && isMpPhone(sender)) {
+      return {
+        allowed: false,
+        workspaceId: '',
+        reason: 'excluded_mp_contact',
+      };
     }
 
     // Fail closed if the trusted staff directory is not loaded
@@ -685,17 +782,16 @@ export class ChatbotService {
     }
 
     let workspaceId = 'default';
-    if (this.db) {
-      try {
-        const contact = await this.db
-          .collection('birthday_contacts')
-          .findOne({ phone: senderDigits });
-        if (contact && typeof contact.workspaceId === 'string' && contact.workspaceId.trim()) {
-          workspaceId = contact.workspaceId.trim();
-        }
-      } catch {
-        // Keep safe default only after directory role verification succeeded
-      }
+    const contact = await findContactRow();
+    if (isOptedOut(contact)) {
+      return { allowed: false, workspaceId: '', reason: 'opted_out' };
+    }
+    if (
+      contact &&
+      typeof contact.workspaceId === 'string' &&
+      contact.workspaceId.trim()
+    ) {
+      workspaceId = contact.workspaceId.trim();
     }
     return { allowed: true, workspaceId, reason: 'directory_authorized' };
   }

@@ -133,6 +133,7 @@ export interface ShareMetaDiagnostics {
   invalidCount: number;
   authorizedCount: number;
   workspaceMatched: boolean;
+  recipientAmbiguity?: boolean;
   configSource: "env" | "directory" | "none";
   sourceVars: string[];
   resolutionStatus:

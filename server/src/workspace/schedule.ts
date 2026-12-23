@@ -233,7 +233,7 @@ export function inspectConfiguredMpNumbers(
     if (/^[6-9]\d{9}$/.test(cleaned)) digits = `91${cleaned}`;
     else if (/^0[6-9]\d{9}$/.test(cleaned)) digits = `91${cleaned.slice(1)}`;
     else if (/^00(\d{8,15})$/.test(cleaned)) digits = cleaned.slice(2);
-    else if (/^\d{8,15}$/.test(cleaned)) digits = cleaned;
+    else if (/^\d{8,15}$/.test(cleaned) && !/^0+$/.test(cleaned)) digits = cleaned;
     else {
       invalidCount += 1;
       continue;

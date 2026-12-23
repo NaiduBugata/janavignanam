@@ -93,6 +93,8 @@ export function ShareScheduleModal({
     setLoading(true);
     setError("");
     setNotice(null);
+    setMeta(null);
+    setPreviews([]);
     setConfirmSendOpen(false);
     setRecipientChoice("");
     setSelectedPage(1);

@@ -137,5 +137,11 @@ export default () => ({
     accessToken: process.env.WHATSAPP_ACCESS_TOKEN || '',
     phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || '',
     recipients: process.env.WHATSAPP_RECIPIENTS || '',
+    mpNumbers: process.env.MP_WHATSAPP_NUMBERS || '',
+    mpNumber: process.env.MP_WHATSAPP_NUMBER || '',
+    mpWorkspaceId: process.env.MP_WHATSAPP_WORKSPACE_ID || '',
+    scheduleTemplateName: process.env.WHATSAPP_SCHEDULE_TEMPLATE_NAME || '',
+    scheduleTemplateLanguage:
+      process.env.WHATSAPP_SCHEDULE_TEMPLATE_LANGUAGE || 'en',
   },
 });
