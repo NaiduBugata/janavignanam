@@ -35,6 +35,7 @@ import {
   formatDisplayDate,
   formatTimeRange,
   locationLineOf,
+  inspectConfiguredMpNumbers,
   parseConfiguredMpNumbers,
   parseScheduleRequest,
   toPublicScheduleEvent,
@@ -664,8 +665,9 @@ export class ChatbotService {
     if (!senderDigits) {
       return { allowed: false, workspaceId: '', reason: 'invalid_sender' };
     }
-    const envMps = parseConfiguredMpNumbers(env);
-    const envWs = (env.MP_WHATSAPP_WORKSPACE_ID || 'default').trim() || 'default';
+    const mpConfig = inspectConfiguredMpNumbers(env);
+    const envMps = mpConfig.numbers;
+    const envWs = mpConfig.workspaceId;
 
     // Explicit env MP list match (MP_WHATSAPP_NUMBERS / MP_WHATSAPP_NUMBER)
     if (envMps.includes(senderDigits)) {

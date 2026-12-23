@@ -111,10 +111,13 @@ export function ShareScheduleModal({
     ])
       .then(([previewRes, metaRes]) => {
         if (cancelled) return;
+        const safeRecipients = Array.isArray(metaRes?.recipients)
+          ? metaRes.recipients
+          : [];
         setPreviews(previewRes.templates || []);
         setMeta(metaRes);
-        if (metaRes.recipients?.length === 1) {
-          setRecipientChoice(metaRes.recipients[0].id);
+        if (safeRecipients.length === 1) {
+          setRecipientChoice(safeRecipients[0].id);
         } else {
           setRecipientChoice("");
         }
@@ -256,10 +259,12 @@ export function ShareScheduleModal({
     }
   };
 
+  const safeRecipients = Array.isArray(meta?.recipients) ? meta.recipients : [];
+  const hasRecipientSchema = Array.isArray(meta?.recipients);
+
   const selectedRecipientIds = (): string[] => {
-    const list = meta?.recipients || [];
-    if (recipientChoice === "both") return list.map((r) => r.id);
-    if (recipientChoice && list.some((r) => r.id === recipientChoice)) {
+    if (recipientChoice === "both") return safeRecipients.map((r) => r.id);
+    if (recipientChoice && safeRecipients.some((r) => r.id === recipientChoice)) {
       return [recipientChoice];
     }
     return [];
@@ -548,12 +553,12 @@ export function ShareScheduleModal({
               <p className="mt-2 text-sm text-muted-foreground">
                 Send this schedule image to the MP via WhatsApp?
               </p>
-              {meta && meta.mpConfigured && meta.recipients.length > 0 ? (
+              {meta && meta.mpConfigured && safeRecipients.length > 0 ? (
                 <div className="mt-4 space-y-2">
                   <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
                     Select authorized recipient
                   </p>
-                  {meta.recipients.map((recipient) => (
+                  {safeRecipients.map((recipient) => (
                     <label
                       key={recipient.id}
                       className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm transition-colors ${
@@ -580,7 +585,7 @@ export function ShareScheduleModal({
                       </span>
                     </label>
                   ))}
-                  {meta.recipients.length > 1 ? (
+                  {safeRecipients.length > 1 ? (
                     <label
                       className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm transition-colors ${
                         recipientChoice === "both"
@@ -600,17 +605,28 @@ export function ShareScheduleModal({
                     </label>
                   ) : null}
                 </div>
-              ) : (
+              ) : !meta ? (
                 <p className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
-                  MP WhatsApp number is not configured on the server yet.
+                  Unable to verify MP WhatsApp recipient configuration. Please close and try again.
                 </p>
+              ) : !hasRecipientSchema ? (
+                <p className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+                  The backend API response is outdated and missing authorized recipient details. Please ensure the latest backend service is deployed.
+                </p>
+              ) : (
+                <div className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+                  <p>MP WhatsApp number is not configured on the server yet.</p>
+                  {meta.diagnostics?.resolutionReason ? (
+                    <p className="mt-1 opacity-90">{meta.diagnostics.resolutionReason}</p>
+                  ) : null}
+                </div>
               )}
               {meta &&
               meta.mpConfigured &&
               activeSet &&
               activeSet.totalPages > 1 &&
               selectedRecipientIds().some(
-                (id) => !meta.recipients.find((r) => r.id === id)?.freeTextWindowOpen,
+                (id) => !safeRecipients.find((r) => r.id === id)?.freeTextWindowOpen,
               ) ? (
                 <p className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
                   The 24-hour WhatsApp window is closed for at least one selected recipient. Sending all {activeSet.totalPages} pages will use {activeSet.totalPages} template messages per closed-window recipient and may incur messaging charges.

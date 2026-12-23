@@ -141,34 +141,130 @@ export function normalizeRole(role?: string): string {
   return (role || '').trim().toLowerCase();
 }
 
+export interface MpConfigInspection {
+  numbers: string[];
+  envVarPresent: boolean;
+  sourceVars: string[];
+  rawCount: number;
+  validCount: number;
+  invalidCount: number;
+  workspaceId: string;
+}
+
+function stripOuterQuotes(value: string): string {
+  let out = value.trim();
+  while (
+    out.length >= 2 &&
+    ((out.startsWith('"') && out.endsWith('"')) ||
+      (out.startsWith("'") && out.endsWith("'")))
+  ) {
+    out = out.slice(1, -1).trim();
+  }
+  return out;
+}
+
+function splitMpEnvTokens(raw: string): string[] {
+  let unwrapped = stripOuterQuotes(raw);
+  if (!unwrapped) return [];
+  if (unwrapped.includes('\\"')) {
+    unwrapped = unwrapped.replace(/\\"/g, '"');
+  }
+  // Handle JSON array strings such as ["919000001111","919000002222"]
+  if (unwrapped.startsWith('[') && unwrapped.endsWith(']')) {
+    try {
+      const parsed = JSON.parse(unwrapped) as unknown;
+      if (Array.isArray(parsed)) {
+        return parsed
+          .map((entry) => stripOuterQuotes(String(entry ?? '')))
+          .filter(Boolean);
+      }
+    } catch {
+      // Fall through to delimiter splitting below
+    }
+    const inner = unwrapped.slice(1, -1);
+    return inner
+      .split(/[,;|\r\n]+/)
+      .map((part) => stripOuterQuotes(part))
+      .filter(Boolean);
+  }
+  return unwrapped
+    .split(/[,;|\r\n]+/)
+    .flatMap((chunk) => {
+      const trimmed = stripOuterQuotes(chunk);
+      if (!trimmed) return [];
+      // Support whitespace-separated complete phone numbers (without breaking "91 90000 01111")
+      const spaceTokens = trimmed.split(/\s+/).filter(Boolean);
+      if (
+        spaceTokens.length > 1 &&
+        spaceTokens.every((t) => /^\+?\d[\d()-]{9,15}$/.test(t))
+      ) {
+        return spaceTokens;
+      }
+      return [trimmed];
+    })
+    .filter(Boolean);
+}
+
 /**
- * Parses authorized MP WhatsApp numbers from MP_WHATSAPP_NUMBERS (comma-separated)
+ * Inspects MP_WHATSAPP_NUMBERS (plural) and backward-compatible MP_WHATSAPP_NUMBER
+ * (singular) without exposing raw phone numbers. Supports commas, semicolons, newlines,
+ * pipes, quotes, JSON arrays, +91, 0-prefixed, and spaced Indian mobile numbers.
+ */
+export function inspectConfiguredMpNumbers(
+  env: NodeJS.ProcessEnv = process.env,
+): MpConfigInspection {
+  const pluralRaw = typeof env.MP_WHATSAPP_NUMBERS === 'string' ? env.MP_WHATSAPP_NUMBERS : '';
+  const singularRaw = typeof env.MP_WHATSAPP_NUMBER === 'string' ? env.MP_WHATSAPP_NUMBER : '';
+  const sourceVars: string[] = [];
+  if (pluralRaw.trim()) sourceVars.push('MP_WHATSAPP_NUMBERS');
+  if (singularRaw.trim()) sourceVars.push('MP_WHATSAPP_NUMBER');
+
+  const rawParts = [
+    ...splitMpEnvTokens(pluralRaw),
+    ...splitMpEnvTokens(singularRaw),
+  ];
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  let invalidCount = 0;
+  for (const part of rawParts) {
+    const cleaned = stripOuterQuotes(part).replace(/[\s()+-]/g, '');
+    if (!cleaned) continue;
+    let digits = '';
+    if (/^[6-9]\d{9}$/.test(cleaned)) digits = `91${cleaned}`;
+    else if (/^0[6-9]\d{9}$/.test(cleaned)) digits = `91${cleaned.slice(1)}`;
+    else if (/^00(\d{8,15})$/.test(cleaned)) digits = cleaned.slice(2);
+    else if (/^\d{8,15}$/.test(cleaned)) digits = cleaned;
+    else {
+      invalidCount += 1;
+      continue;
+    }
+    if (!seen.has(digits)) {
+      seen.add(digits);
+      normalized.push(digits);
+    }
+  }
+  const rawWs = typeof env.MP_WHATSAPP_WORKSPACE_ID === 'string' ? env.MP_WHATSAPP_WORKSPACE_ID : '';
+  const workspaceId = stripOuterQuotes(rawWs) || 'default';
+  return {
+    numbers: normalized,
+    envVarPresent: sourceVars.length > 0,
+    sourceVars,
+    rawCount: rawParts.length,
+    validCount: normalized.length,
+    invalidCount,
+    workspaceId,
+  };
+}
+
+/**
+ * Parses authorized MP WhatsApp numbers from MP_WHATSAPP_NUMBERS (plural)
  * and backward-compatible singular MP_WHATSAPP_NUMBER. Normalizes Indian 10-digit
  * numbers to 91XXXXXXXXXX, deduplicates, and ignores invalid entries safely.
  */
 export function parseConfiguredMpNumbers(
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
-  const rawParts = [
-    ...(env.MP_WHATSAPP_NUMBERS || '').split(','),
-    ...(env.MP_WHATSAPP_NUMBER || '').split(','),
-  ];
-  const seen = new Set<string>();
-  const normalized: string[] = [];
-  for (const part of rawParts) {
-    const cleaned = part.trim().replace(/[\s()+-]/g, '');
-    if (!cleaned) continue;
-    let digits = '';
-    if (/^[6-9]\d{9}$/.test(cleaned)) digits = `91${cleaned}`;
-    else if (/^0[6-9]\d{9}$/.test(cleaned)) digits = `91${cleaned.slice(1)}`;
-    else if (/^\d{8,15}$/.test(cleaned)) digits = cleaned;
-    else continue;
-    if (!seen.has(digits)) {
-      seen.add(digits);
-      normalized.push(digits);
-    }
-  }
-  return normalized;
+  return inspectConfiguredMpNumbers(env).numbers;
 }
 
 /** Fail-closed: missing or unknown role never grants access. */

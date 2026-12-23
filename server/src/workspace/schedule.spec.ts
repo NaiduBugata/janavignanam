@@ -10,6 +10,8 @@ import {
   findOverlappingSchedules,
   formatDisplayDate,
   formatTimeRange,
+  inspectConfiguredMpNumbers,
+  parseConfiguredMpNumbers,
   parseScheduleRequest,
   SCHEDULE_EVENT_TYPES,
   SCHEDULE_STATUSES,
@@ -1179,5 +1181,142 @@ describe('ChatbotService schedule integration', () => {
       now: () => new Date('2026-12-23T05:00:00Z'),
     });
     expect(String(calls[0]?.body || '')).toContain('not authorized');
+
+    // Quoted JSON-array MP_WHATSAPP_NUMBERS + quoted workspace ID works identically in chatbot
+    db.setConnected(true);
+    calls.length = 0;
+    await bot.handle(makePayload('Schedule', 'm-json-mp', '919000002222'), {
+      env: {
+        ...env,
+        MP_WHATSAPP_NUMBERS: '"[\\"919000001111\\", \\"+91-90000-02222\\"]"',
+        MP_WHATSAPP_WORKSPACE_ID: '"default"',
+      },
+      fetchImpl: mockFetch,
+      now: () => new Date('2026-12-23T05:00:00Z'),
+    });
+    const jsonMpMsgs = calls.filter((c) => c.url.includes('/messages'));
+    expect(jsonMpMsgs).toHaveLength(1);
+    expect(JSON.parse(String(jsonMpMsgs[0].body || '{}')).to).toBe('919000002222');
+    expect(JSON.parse(String(jsonMpMsgs[0].body || '{}')).type).toBe('image');
   }, 30000);
+});
+
+describe('MP WhatsApp recipient parsing & sanitized diagnostics', () => {
+  const paUser: ScheduleUserContext = {
+    id: 'pa-1',
+    email: 'pa@janavignanam.com',
+    name: 'Personal Assistant',
+    role: 'pa',
+    workspaceId: 'default',
+  };
+
+  it('normalizes quoted, JSON array, semicolon, newline, whitespace, +91, 0-prefixed, and spaced formats', () => {
+    expect(
+      parseConfiguredMpNumbers({
+        MP_WHATSAPP_NUMBERS: '"919000001111, 919000002222"',
+      } as NodeJS.ProcessEnv),
+    ).toEqual(['919000001111', '919000002222']);
+
+    expect(
+      parseConfiguredMpNumbers({
+        MP_WHATSAPP_NUMBERS: '["919000001111","919000002222"]',
+      } as NodeJS.ProcessEnv),
+    ).toEqual(['919000001111', '919000002222']);
+
+    expect(
+      parseConfiguredMpNumbers({
+        MP_WHATSAPP_NUMBERS: "'+91 90000 01111; 09000002222\n00919000001111'",
+      } as NodeJS.ProcessEnv),
+    ).toEqual(['919000001111', '919000002222']);
+
+    expect(
+      parseConfiguredMpNumbers({
+        MP_WHATSAPP_NUMBERS: '9000001111 9000002222',
+      } as NodeJS.ProcessEnv),
+    ).toEqual(['919000001111', '919000002222']);
+
+    const inspected = inspectConfiguredMpNumbers({
+      MP_WHATSAPP_NUMBERS: '919000001111, not-a-phone, 919000001111',
+      MP_WHATSAPP_WORKSPACE_ID: ' "default" ',
+    } as NodeJS.ProcessEnv);
+    expect(inspected).toEqual({
+      numbers: ['919000001111'],
+      envVarPresent: true,
+      sourceVars: ['MP_WHATSAPP_NUMBERS'],
+      rawCount: 3,
+      validCount: 1,
+      invalidCount: 1,
+      workspaceId: 'default',
+    });
+  });
+
+  it('returns sanitized diagnostics in getShareMeta without exposing raw phone numbers', async () => {
+    const db = createMockDb({
+      jv_records: [],
+      birthday_contacts: [
+        { _id: 'c1', phone: '919000001111', role: 'mp', lastInboundAt: new Date().toISOString() },
+        { _id: 'c2', phone: '919000002222', role: 'mp', lastInboundAt: '2026-10-01T00:00:00Z' },
+      ],
+    });
+    const service = new ScheduleService(db);
+
+    const resolvedMeta = await service.getShareMeta({
+      mode: 'daily',
+      date: '2026-12-23',
+      user: paUser,
+      env: {
+        MP_WHATSAPP_NUMBERS: '"919000001111,919000002222"',
+        WHATSAPP_SCHEDULE_TEMPLATE_NAME: 'jv_mp_daily_schedule',
+        RAILWAY_GIT_COMMIT_SHA: 'abc123def456',
+      } as NodeJS.ProcessEnv,
+    });
+    expect(resolvedMeta.mpConfigured).toBe(true);
+    expect(resolvedMeta.recipients).toHaveLength(2);
+    expect(resolvedMeta.diagnostics).toMatchObject({
+      configPresent: true,
+      configuredCount: 2,
+      validCount: 2,
+      invalidCount: 0,
+      authorizedCount: 2,
+      workspaceMatched: true,
+      configSource: 'env',
+      sourceVars: ['MP_WHATSAPP_NUMBERS'],
+      resolutionStatus: 'resolved',
+      deployedCommit: 'abc123def456',
+    });
+    expect(JSON.stringify(resolvedMeta)).not.toContain('919000001111');
+    expect(JSON.stringify(resolvedMeta)).not.toContain('919000002222');
+
+    const invalidMeta = await service.getShareMeta({
+      mode: 'daily',
+      date: '2026-12-23',
+      user: paUser,
+      env: { MP_WHATSAPP_NUMBERS: 'invalid-entry' } as NodeJS.ProcessEnv,
+    });
+    expect(invalidMeta.mpConfigured).toBe(false);
+    expect(invalidMeta.diagnostics.resolutionStatus).toBe('invalid_format');
+    expect(invalidMeta.diagnostics.invalidCount).toBe(1);
+
+    const mismatchMeta = await service.getShareMeta({
+      mode: 'daily',
+      date: '2026-12-23',
+      user: paUser,
+      env: {
+        MP_WHATSAPP_NUMBERS: '919000001111,919000002222',
+        MP_WHATSAPP_WORKSPACE_ID: 'other-workspace',
+      } as NodeJS.ProcessEnv,
+    });
+    expect(mismatchMeta.mpConfigured).toBe(false);
+    expect(mismatchMeta.diagnostics.resolutionStatus).toBe('workspace_mismatch');
+    expect(mismatchMeta.diagnostics.workspaceMatched).toBe(false);
+
+    const ambiguousMeta = await service.getShareMeta({
+      mode: 'daily',
+      date: '2026-12-23',
+      user: paUser,
+      env: {} as NodeJS.ProcessEnv,
+    });
+    expect(ambiguousMeta.mpConfigured).toBe(false);
+    expect(ambiguousMeta.diagnostics.resolutionStatus).toBe('ambiguous_directory');
+  });
 });

@@ -6,8 +6,11 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleInit,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { ObjectId } from 'mongodb';
 import { isDemoDataEnabled, isDemoDoc } from '../admin/demo-data';
 import {
@@ -35,8 +38,8 @@ import {
   findOverlappingSchedules,
   formatDisplayDate,
   getAuthorizedWorkspaceId,
+  inspectConfiguredMpNumbers,
   isValidIsoDate,
-  parseConfiguredMpNumbers,
   SCHEDULE_TEMPLATES,
   sortSchedules,
   toPublicScheduleEvent,
@@ -162,6 +165,27 @@ export interface PublicMpRecipient {
   label: string;
   last4: string;
   freeTextWindowOpen: boolean;
+}
+
+export type MpResolutionStatus =
+  | 'resolved'
+  | 'unconfigured'
+  | 'invalid_format'
+  | 'workspace_mismatch'
+  | 'ambiguous_directory';
+
+export interface ShareMetaDiagnostics {
+  configPresent: boolean;
+  configuredCount: number;
+  validCount: number;
+  invalidCount: number;
+  authorizedCount: number;
+  workspaceMatched: boolean;
+  configSource: 'env' | 'directory' | 'none';
+  sourceVars: string[];
+  resolutionStatus: MpResolutionStatus;
+  resolutionReason: string;
+  deployedCommit: string | null;
 }
 
 export interface PerRecipientSendResult {
@@ -308,11 +332,54 @@ function extractMessageId(data: Record<string, unknown>): string | null {
 }
 
 @Injectable()
-export class ScheduleService {
+export class ScheduleService implements OnModuleInit {
   private readonly logger = new Logger(ScheduleService.name);
   private readonly writeLocks = new Map<string, Promise<unknown>>();
 
-  constructor(private readonly db: DatabaseService) {}
+  constructor(
+    private readonly db: DatabaseService,
+    @Optional() private readonly config?: ConfigService,
+  ) {}
+
+  private effectiveEnv(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+    if (env && env !== process.env) return env;
+    const merged: NodeJS.ProcessEnv = { ...process.env };
+    if (this.config) {
+      const keys = [
+        'MP_WHATSAPP_NUMBERS',
+        'MP_WHATSAPP_NUMBER',
+        'MP_WHATSAPP_WORKSPACE_ID',
+        'WHATSAPP_SCHEDULE_TEMPLATE_NAME',
+        'WHATSAPP_SCHEDULE_TEMPLATE_LANGUAGE',
+        'RAILWAY_GIT_COMMIT_SHA',
+        'GIT_COMMIT_SHA',
+      ];
+      for (const key of keys) {
+        const val = this.config.get<string>(key);
+        if (typeof val === 'string' && val.trim() && !(merged[key] || '').trim()) {
+          merged[key] = val;
+        }
+      }
+    }
+    return merged;
+  }
+
+  onModuleInit(): void {
+    const env = this.effectiveEnv();
+    const info = inspectConfiguredMpNumbers(env);
+    const templateSet = Boolean((env.WHATSAPP_SCHEDULE_TEMPLATE_NAME || '').trim());
+    const commit =
+      (env.RAILWAY_GIT_COMMIT_SHA || env.GIT_COMMIT_SHA || '').trim().slice(0, 12) ||
+      'unknown';
+    this.logger.log(
+      `[SCHEDULE_MP_CONFIG] configPresent=${info.envVarPresent} sourceVars=${info.sourceVars.join('+') || 'none'} rawCount=${info.rawCount} validCount=${info.validCount} invalidCount=${info.invalidCount} workspace=${info.workspaceId} templateConfigured=${templateSet} commit=${commit}`,
+    );
+    if (info.envVarPresent && info.validCount === 0) {
+      this.logger.warn(
+        `[SCHEDULE_MP_CONFIG] MP env variable (${info.sourceVars.join(', ')}) is present but no valid phone numbers could be parsed.`,
+      );
+    }
+  }
 
   private async withWriteLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
     const previous = this.writeLocks.get(key) ?? Promise.resolve();
@@ -867,25 +934,41 @@ export class ScheduleService {
     });
   }
 
-  /**
-   * Resolves all authorized MP WhatsApp recipients strictly for the given workspace.
-   * Prefers explicit MP_WHATSAPP_NUMBERS / MP_WHATSAPP_NUMBER env configuration
-   * (with per-recipient lastInboundAt looked up from birthday_contacts); falls back
-   * to a single unambiguous role:'mp' birthday_contacts record only when env is unset.
-   * Never exposes raw phone numbers in public metadata.
-   */
-  async resolveAuthorizedMpRecipients(
+  private async resolveMpRecipientsDetailed(
     workspaceId: string,
     env: NodeJS.ProcessEnv = process.env,
-  ): Promise<AuthorizedMpRecipient[]> {
-    const envWorkspace =
-      (env.MP_WHATSAPP_WORKSPACE_ID || 'default').trim() || 'default';
-    const envNumbers = parseConfiguredMpNumbers(env);
+  ): Promise<{
+    recipients: AuthorizedMpRecipient[];
+    diagnostics: ShareMetaDiagnostics;
+  }> {
+    const effEnv = this.effectiveEnv(env);
+    const info = inspectConfiguredMpNumbers(effEnv);
+    const deployedCommit =
+      (effEnv.RAILWAY_GIT_COMMIT_SHA || effEnv.GIT_COMMIT_SHA || '').trim() ||
+      null;
+
+    const baseDiagnostics = (
+      overrides: Partial<ShareMetaDiagnostics>,
+    ): ShareMetaDiagnostics => ({
+      configPresent: info.envVarPresent,
+      configuredCount: info.rawCount,
+      validCount: info.validCount,
+      invalidCount: info.invalidCount,
+      authorizedCount: 0,
+      workspaceMatched: workspaceId === info.workspaceId,
+      configSource: 'none',
+      sourceVars: info.sourceVars,
+      resolutionStatus: 'unconfigured',
+      resolutionReason: 'No authorized MP WhatsApp numbers are configured.',
+      deployedCommit,
+      ...overrides,
+    });
 
     const lookupLastInbound = async (
       normalizedPhone: string,
     ): Promise<string | null> => {
       try {
+        await this.ensureDb();
         const direct = await this.db
           .collection(BIRTHDAYS)
           .findOne({ phone: normalizedPhone });
@@ -905,10 +988,25 @@ export class ScheduleService {
       }
     };
 
-    if (envNumbers.length && workspaceId === envWorkspace) {
+    if (info.numbers.length) {
+      if (workspaceId !== info.workspaceId) {
+        this.logger.warn(
+          `[SCHEDULE_MP_CONFIG] Workspace mismatch: user workspace "${workspaceId}" does not match configured MP_WHATSAPP_WORKSPACE_ID "${info.workspaceId}".`,
+        );
+        return {
+          recipients: [],
+          diagnostics: baseDiagnostics({
+            workspaceMatched: false,
+            configSource: 'env',
+            resolutionStatus: 'workspace_mismatch',
+            resolutionReason:
+              'MP WhatsApp environment configuration belongs to a different workspace than your account.',
+          }),
+        };
+      }
       const recipients: AuthorizedMpRecipient[] = [];
-      for (let i = 0; i < envNumbers.length; i += 1) {
-        const phone = envNumbers[i];
+      for (let i = 0; i < info.numbers.length; i += 1) {
+        const phone = info.numbers[i];
         const lastInboundAt = await lookupLastInbound(phone);
         recipients.push({
           id: `mp-${i + 1}`,
@@ -920,7 +1018,30 @@ export class ScheduleService {
           source: 'env',
         });
       }
-      return recipients;
+      return {
+        recipients,
+        diagnostics: baseDiagnostics({
+          authorizedCount: recipients.length,
+          workspaceMatched: true,
+          configSource: 'env',
+          resolutionStatus: 'resolved',
+          resolutionReason: `Resolved ${recipients.length} authorized MP recipient${recipients.length === 1 ? '' : 's'} from ${info.sourceVars.join(', ')}.`,
+        }),
+      };
+    }
+
+    if (info.envVarPresent && info.validCount === 0) {
+      this.logger.warn(
+        `[SCHEDULE_MP_CONFIG] ${info.sourceVars.join(', ')} is set but contains ${info.invalidCount} invalid/unparseable value(s).`,
+      );
+      return {
+        recipients: [],
+        diagnostics: baseDiagnostics({
+          configSource: 'env',
+          resolutionStatus: 'invalid_format',
+          resolutionReason: `Environment variable (${info.sourceVars.join(', ')}) is set, but no valid phone numbers could be parsed.`,
+        }),
+      };
     }
 
     try {
@@ -945,7 +1066,14 @@ export class ScheduleService {
         this.logger.warn(
           `Ambiguous MP recipient configuration for workspace "${workspaceId}": ${matchedRows.length} contacts have role "mp". Set MP_WHATSAPP_NUMBERS or assign workspaceId to only the intended MP contact.`,
         );
-        return [];
+        return {
+          recipients: [],
+          diagnostics: baseDiagnostics({
+            configSource: 'directory',
+            resolutionStatus: 'ambiguous_directory',
+            resolutionReason: `${matchedRows.length} contacts have role "mp" in this workspace without explicit MP_WHATSAPP_NUMBERS configuration.`,
+          }),
+        };
       }
       if (matchedRows.length === 1) {
         const matched = matchedRows[0];
@@ -954,17 +1082,27 @@ export class ScheduleService {
           typeof matched.lastInboundAt === 'string'
             ? matched.lastInboundAt
             : null;
-        return [
-          {
-            id: 'mp-1',
-            label: 'MP Number 1',
-            last4: phone.slice(-4),
-            phone,
-            lastInboundAt,
-            freeTextWindowOpen: freeTextOpen(lastInboundAt),
-            source: 'directory',
-          },
-        ];
+        return {
+          recipients: [
+            {
+              id: 'mp-1',
+              label: 'MP Number 1',
+              last4: phone.slice(-4),
+              phone,
+              lastInboundAt,
+              freeTextWindowOpen: freeTextOpen(lastInboundAt),
+              source: 'directory',
+            },
+          ],
+          diagnostics: baseDiagnostics({
+            authorizedCount: 1,
+            workspaceMatched: true,
+            configSource: 'directory',
+            resolutionStatus: 'resolved',
+            resolutionReason:
+              'Resolved 1 authorized MP recipient from the contact directory.',
+          }),
+        };
       }
     } catch {
       // ignore fallback lookup errors
@@ -975,26 +1113,62 @@ export class ScheduleService {
       if (fromDirectory.length === 1) {
         const normalized = fromDirectory[0];
         const lastInboundAt = await lookupLastInbound(normalized);
-        return [
-          {
-            id: 'mp-1',
-            label: 'MP Number 1',
-            last4: normalized.slice(-4),
-            phone: normalized,
-            lastInboundAt,
-            freeTextWindowOpen: freeTextOpen(lastInboundAt),
-            source: 'directory',
-          },
-        ];
+        return {
+          recipients: [
+            {
+              id: 'mp-1',
+              label: 'MP Number 1',
+              last4: normalized.slice(-4),
+              phone: normalized,
+              lastInboundAt,
+              freeTextWindowOpen: freeTextOpen(lastInboundAt),
+              source: 'directory',
+            },
+          ],
+          diagnostics: baseDiagnostics({
+            authorizedCount: 1,
+            workspaceMatched: true,
+            configSource: 'directory',
+            resolutionStatus: 'resolved',
+            resolutionReason:
+              'Resolved 1 authorized MP recipient from the staff directory.',
+          }),
+        };
       }
       if (fromDirectory.length > 1) {
         this.logger.warn(
           `Ambiguous MP recipient configuration in staff directory: ${fromDirectory.length} contacts have role "mp".`,
         );
+        return {
+          recipients: [],
+          diagnostics: baseDiagnostics({
+            configSource: 'directory',
+            resolutionStatus: 'ambiguous_directory',
+            resolutionReason: `${fromDirectory.length} contacts have role "mp" in the staff directory without explicit MP_WHATSAPP_NUMBERS configuration.`,
+          }),
+        };
       }
     }
 
-    return [];
+    return {
+      recipients: [],
+      diagnostics: baseDiagnostics({}),
+    };
+  }
+
+  /**
+   * Resolves all authorized MP WhatsApp recipients strictly for the given workspace.
+   * Prefers explicit MP_WHATSAPP_NUMBERS / MP_WHATSAPP_NUMBER env configuration
+   * (with per-recipient lastInboundAt looked up from birthday_contacts); falls back
+   * to a single unambiguous role:'mp' birthday_contacts record only when env is unset.
+   * Never exposes raw phone numbers in public metadata.
+   */
+  async resolveAuthorizedMpRecipients(
+    workspaceId: string,
+    env: NodeJS.ProcessEnv = process.env,
+  ): Promise<AuthorizedMpRecipient[]> {
+    const detailed = await this.resolveMpRecipientsDetailed(workspaceId, env);
+    return detailed.recipients;
   }
 
   /** Backward-compatible single-recipient resolver (returns null if 0 or >1). */
@@ -1022,6 +1196,7 @@ export class ScheduleService {
     templateId?: number;
     user?: ScheduleUserContext;
     workspaceId?: string;
+    env?: NodeJS.ProcessEnv;
   }): Promise<{
     mode: 'daily' | 'single';
     date: string;
@@ -1033,6 +1208,7 @@ export class ScheduleService {
     freeTextWindowOpen: boolean;
     approvedMediaTemplate: string | null;
     templates: readonly typeof SCHEDULE_TEMPLATES[number][];
+    diagnostics: ShareMetaDiagnostics;
   }> {
     const workspaceId = params.user
       ? assertCanView(params.user)
@@ -1043,9 +1219,13 @@ export class ScheduleService {
       ...params,
       workspaceId,
     });
-    const recipients = await this.resolveAuthorizedMpRecipients(workspaceId);
+    const effEnv = this.effectiveEnv(params.env);
+    const { recipients, diagnostics } = await this.resolveMpRecipientsDetailed(
+      workspaceId,
+      effEnv,
+    );
     const mediaTemplate =
-      (process.env.WHATSAPP_SCHEDULE_TEMPLATE_NAME || '').trim() || null;
+      (effEnv.WHATSAPP_SCHEDULE_TEMPLATE_NAME || '').trim() || null;
     return {
       mode: params.mode,
       date: resolved.date,
@@ -1058,10 +1238,11 @@ export class ScheduleService {
         last4: r.last4,
         freeTextWindowOpen: r.freeTextWindowOpen,
       })),
-      whatsappReady: whatsappSenderReady(),
+      whatsappReady: whatsappSenderReady(effEnv),
       freeTextWindowOpen: recipients.some((r) => r.freeTextWindowOpen),
       approvedMediaTemplate: mediaTemplate,
       templates: SCHEDULE_TEMPLATES,
+      diagnostics,
     };
   }
 
@@ -1096,13 +1277,13 @@ export class ScheduleService {
         }
       }
 
-      const authorized = await this.resolveAuthorizedMpRecipients(
-        workspaceId,
-        env,
-      );
+      const effEnv = this.effectiveEnv(env);
+      const { recipients: authorized, diagnostics: mpDiag } =
+        await this.resolveMpRecipientsDetailed(workspaceId, effEnv);
       if (!authorized.length) {
         throw new ServiceUnavailableException(
-          'No authorized MP WhatsApp number is configured. Set MP_WHATSAPP_NUMBERS or assign workspaceId to the intended MP contact.',
+          mpDiag.resolutionReason ||
+            'No authorized MP WhatsApp number is configured. Set MP_WHATSAPP_NUMBERS or assign workspaceId to the intended MP contact.',
         );
       }
 

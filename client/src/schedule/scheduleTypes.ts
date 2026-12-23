@@ -126,6 +126,25 @@ export interface PublicMpRecipient {
   freeTextWindowOpen: boolean;
 }
 
+export interface ShareMetaDiagnostics {
+  configPresent: boolean;
+  configuredCount: number;
+  validCount: number;
+  invalidCount: number;
+  authorizedCount: number;
+  workspaceMatched: boolean;
+  configSource: "env" | "directory" | "none";
+  sourceVars: string[];
+  resolutionStatus:
+    | "resolved"
+    | "unconfigured"
+    | "invalid_format"
+    | "workspace_mismatch"
+    | "ambiguous_directory";
+  resolutionReason: string;
+  deployedCommit: string | null;
+}
+
 export interface ShareMetaResponse {
   mode: "daily" | "single";
   date: string;
@@ -137,6 +156,7 @@ export interface ShareMetaResponse {
   freeTextWindowOpen: boolean;
   approvedMediaTemplate: string | null;
   templates: Array<{ id: number; slug: string; label: string }>;
+  diagnostics?: ShareMetaDiagnostics;
 }
 
 export interface PerRecipientSendResult {
