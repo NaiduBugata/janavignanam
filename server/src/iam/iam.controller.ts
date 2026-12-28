@@ -172,6 +172,21 @@ export class IamController {
     return this.iam.resendInvitation(req.iamPrincipal!, id);
   }
 
+  @Post('users/:id/resend-credentials')
+  @RequireAnyPermission('iam.users.invite', 'iam.users.reset_password', 'iam.users.create')
+  resendCredentials(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('id') id: string,
+  ) {
+    return this.iam.resendCredentials(req.iamPrincipal!, id);
+  }
+
+  @Post('users/:id/check-delivery')
+  @RequireAnyPermission('iam.users.view', 'iam.users.invite')
+  checkDelivery(@Req() req: IamAuthenticatedRequest, @Param('id') id: string) {
+    return this.iam.checkEmailDeliveryStatus(req.iamPrincipal!, id);
+  }
+
   @Post('users/:id/reset-password')
   @RequirePermissions('iam.users.reset_password')
   resetPassword(@Req() req: IamAuthenticatedRequest, @Param('id') id: string) {

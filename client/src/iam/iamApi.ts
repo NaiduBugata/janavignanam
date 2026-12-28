@@ -2,6 +2,7 @@ import { api } from "@/lib/api";
 import type {
   CreateIamUserInput,
   DepartmentScope,
+  EmailDeliverySummary,
   IamAuditEvent,
   IamLocationHierarchy,
   IamModuleDef,
@@ -68,10 +69,7 @@ export const iamApi = {
   createUser: (token: string, body: CreateIamUserInput) =>
     api<{
       user: IamUserProfile;
-      activationMode: "immediate" | "invitation";
-      temporaryPassword: string | null;
-      inviteUrl: string | null;
-      emailSent: boolean;
+      emailDelivery: EmailDeliverySummary;
     }>("/api/workspace/iam/users", {
       method: "POST",
       token,
@@ -146,20 +144,30 @@ export const iamApi = {
       { method: "PUT", token, body: { departmentScope, recordScope } },
     ),
 
-  resendInvite: (token: string, userId: string) =>
+  resendCredentials: (token: string, userId: string) =>
     api<{
-      expiresAt: string;
-      emailSent: boolean;
-      inviteUrl: string | null;
-    }>(`/api/workspace/iam/users/${encodeURIComponent(userId)}/invite`, {
+      user: IamUserProfile;
+      emailDelivery: EmailDeliverySummary;
+    }>(`/api/workspace/iam/users/${encodeURIComponent(userId)}/resend-credentials`, {
+      method: "POST",
+      token,
+    }),
+
+  checkDelivery: (token: string, userId: string) =>
+    api<{
+      user: IamUserProfile;
+      checked: boolean;
+      lastEvent?: string | null;
+      reason?: string;
+    }>(`/api/workspace/iam/users/${encodeURIComponent(userId)}/check-delivery`, {
       method: "POST",
       token,
     }),
 
   resetPassword: (token: string, userId: string) =>
     api<{
-      temporaryPassword: string;
       mustChangePassword: boolean;
+      emailDelivery: EmailDeliverySummary;
     }>(
       `/api/workspace/iam/users/${encodeURIComponent(userId)}/reset-password`,
       { method: "POST", token },
@@ -272,9 +280,18 @@ export const iamApi = {
 
   changePassword: (
     token: string,
-    body: { currentPassword?: string; newPassword: string },
+    body: {
+      currentPassword: string;
+      newPassword: string;
+      confirmPassword: string;
+    },
   ) =>
-    api<{ changed: true }>("/api/workspace/change-password", {
+    api<{
+      changed: true;
+      message: string;
+      token: string;
+      user: IamUserProfile;
+    }>("/api/workspace/change-password", {
       method: "POST",
       token,
       body,

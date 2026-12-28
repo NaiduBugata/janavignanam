@@ -93,9 +93,44 @@ export function statusBadgeClasses(status: string): string {
       return "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
     case "suspended":
       return "bg-destructive/15 text-destructive border-destructive/30";
+    case "pending":
     case "pending_invitation":
       return "bg-amber-500/15 text-amber-400 border-amber-500/30";
     default:
       return "bg-muted text-muted-foreground border-border";
+  }
+}
+
+export function formatDeliveryStatusLabel(status?: string): string {
+  switch (status) {
+    case "pending":
+      return "Pending";
+    case "submitted":
+      return "Submitted to email provider";
+    case "delivered":
+      return "Delivered";
+    case "failed":
+      return "Failed";
+    case "bounced":
+      return "Bounced";
+    case "expired":
+      return "Expired";
+    default:
+      return "Pending";
+  }
+}
+
+export function deliveryBadgeClasses(status?: string): string {
+  switch (status) {
+    case "delivered":
+      return "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
+    case "submitted":
+      return "bg-sky-500/15 text-sky-400 border-sky-500/30";
+    case "failed":
+    case "bounced":
+    case "expired":
+      return "bg-destructive/15 text-destructive border-destructive/30";
+    default:
+      return "bg-amber-500/15 text-amber-400 border-amber-500/30";
   }
 }

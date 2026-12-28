@@ -2,7 +2,21 @@ export type AccountStatus =
   | "active"
   | "inactive"
   | "suspended"
+  | "pending"
   | "pending_invitation";
+
+export type CredentialDeliveryStatus =
+  | "pending"
+  | "submitted"
+  | "delivered"
+  | "failed"
+  | "bounced"
+  | "expired";
+
+export type FirstLoginStatus =
+  | "Awaiting First Login"
+  | "Password Change Required"
+  | "Onboarding Completed";
 
 export type LocationScopeMode =
   | "workspace"
@@ -36,6 +50,14 @@ export interface IamUserProfile {
   status: AccountStatus;
   accessExpiresAt: string | null;
   mustChangePassword: boolean;
+  temporaryPasswordExpiresAt?: string | null;
+  passwordChangedAt?: string | null;
+  onboardingCompleted?: boolean;
+  firstLoginStatus?: FirstLoginStatus;
+  credentialDeliveryStatus?: CredentialDeliveryStatus;
+  credentialEmailSentAt?: string | null;
+  credentialEmailProviderId?: string | null;
+  credentialDeliveryError?: string | null;
   permissionVersion?: number;
   rolePermissions: string[];
   permissionGrants: string[];
@@ -137,6 +159,14 @@ export interface IamSessionItem {
   status: "active" | "revoked" | "expired";
 }
 
+export interface EmailDeliverySummary {
+  status: CredentialDeliveryStatus;
+  emailSent: boolean;
+  providerId?: string | null;
+  error?: string | null;
+  message: string;
+}
+
 export interface CreateIamUserInput {
   name: string;
   email: string;
@@ -145,10 +175,8 @@ export interface CreateIamUserInput {
   department?: string;
   employeeId?: string;
   role: string;
-  activationMode: "immediate" | "invitation";
-  status?: "active" | "inactive" | "pending_invitation";
-  temporaryPassword?: string;
-  mustChangePassword?: boolean;
+  status?: "active" | "inactive" | "pending";
+  idempotencyKey?: string;
   accessExpiresAt?: string | null;
   permissionGrants?: string[];
   permissionDenials?: string[];

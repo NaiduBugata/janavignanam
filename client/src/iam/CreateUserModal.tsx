@@ -4,6 +4,7 @@ import { iamApi } from "./iamApi";
 import type {
   CreateIamUserInput,
   DepartmentScope,
+  EmailDeliverySummary,
   IamLocationHierarchy,
   IamModuleDef,
   IamRoleItem,
@@ -41,15 +42,17 @@ export function CreateUserModal({
   onClose: () => void;
   onCreated: (result: {
     user: IamUserProfile;
-    activationMode: "immediate" | "invitation";
-    temporaryPassword: string | null;
-    inviteUrl: string | null;
-    emailSent: boolean;
+    emailDelivery: EmailDeliverySummary;
   }) => void;
 }) {
   const [step, setStep] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [idempotencyKey] = useState(() =>
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `req_${Date.now()}_${Math.random().toString(36).slice(2)}`,
+  );
 
   // Section A
   const [name, setName] = useState("");
@@ -88,11 +91,6 @@ export function CreateUserModal({
   const [recordScope, setRecordScope] = useState<RecordOwnershipScope>("all");
 
   // Section E
-  const [activationMode, setActivationMode] = useState<"immediate" | "invitation">(
-    "invitation",
-  );
-  const [temporaryPassword, setTemporaryPassword] = useState("");
-  const [mustChangePassword, setMustChangePassword] = useState(true);
   const [accessExpiresAt, setAccessExpiresAt] = useState("");
 
   const selectedRole = assignableRoles.find((r) => r.id === role);
@@ -143,19 +141,11 @@ export function CreateUserModal({
         return false;
       }
     }
-    if (
-      step === 4 &&
-      activationMode === "immediate" &&
-      temporaryPassword.trim() &&
-      temporaryPassword.trim().length < 8
-    ) {
-      setError("Temporary password must be at least 8 characters long.");
-      return false;
-    }
     return true;
   };
 
   const handleSubmit = async () => {
+    if (submitting) return;
     setError("");
     setSubmitting(true);
     try {
@@ -167,14 +157,8 @@ export function CreateUserModal({
         department: department.trim() || undefined,
         employeeId: employeeId.trim() || undefined,
         role,
-        activationMode,
-        status: activationMode === "invitation" ? "pending_invitation" : status,
-        temporaryPassword:
-          activationMode === "immediate" && temporaryPassword.trim()
-            ? temporaryPassword.trim()
-            : undefined,
-        mustChangePassword:
-          activationMode === "immediate" ? mustChangePassword : true,
+        status,
+        idempotencyKey,
         accessExpiresAt: accessExpiresAt
           ? new Date(`${accessExpiresAt}T23:59:59+05:30`).toISOString()
           : null,
@@ -327,7 +311,7 @@ export function CreateUserModal({
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                  Initial Account Status (for Immediate Activation)
+                  Account Status
                 </label>
                 <select
                   value={status}
@@ -504,70 +488,18 @@ export function CreateUserModal({
 
           {step === 4 && (
             <div className="space-y-4">
-              <div className="grid gap-3 sm:grid-cols-2">
-                <button
-                  type="button"
-                  onClick={() => setActivationMode("invitation")}
-                  className={`rounded-xl border p-4 text-left ${
-                    activationMode === "invitation"
-                      ? "border-primary bg-primary/10"
-                      : "bg-background hover:bg-muted/40"
-                  }`}
-                >
-                  <p className="font-medium text-foreground">
-                    Invitation-Based Activation (Recommended)
-                  </p>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    Generates a cryptographically secure, single-use, 48-hour activation
-                    link for the staff member to set their own password.
-                  </p>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActivationMode("immediate")}
-                  className={`rounded-xl border p-4 text-left ${
-                    activationMode === "immediate"
-                      ? "border-primary bg-primary/10"
-                      : "bg-background hover:bg-muted/40"
-                  }`}
-                >
-                  <p className="font-medium text-foreground">
-                    Immediate Activation with Temporary Password
-                  </p>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    Creates an immediately active account and reveals a one-time temporary
-                    password once after creation.
-                  </p>
-                </button>
+              <div className="rounded-xl border border-primary/30 bg-primary/10 p-4 text-xs text-foreground">
+                <p className="font-semibold text-primary">
+                  Automatic Secure Credential Onboarding
+                </p>
+                <p className="mt-1 text-muted-foreground">
+                  When you click Create User, the server will automatically generate a
+                  cryptographically secure 18-character temporary password (24-hour
+                  validity), store only its scrypt hash, require a mandatory password
+                  change on first login, and email the credentials directly to{" "}
+                  <strong>{email.trim().toLowerCase() || "the user"}</strong>.
+                </p>
               </div>
-
-              {activationMode === "immediate" ? (
-                <div className="grid gap-4 rounded-xl border bg-background/50 p-4 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                      Temporary Password (optional — leave blank to auto-generate)
-                    </label>
-                    <input
-                      type="text"
-                      value={temporaryPassword}
-                      onChange={(e) => setTemporaryPassword(e.target.value)}
-                      className="h-10 w-full rounded-lg border bg-background px-3 text-sm"
-                      placeholder="Auto-generated strong password"
-                    />
-                  </div>
-                  <div className="flex items-center pt-5">
-                    <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground">
-                      <input
-                        type="checkbox"
-                        checked={mustChangePassword}
-                        onChange={(e) => setMustChangePassword(e.target.checked)}
-                        className="accent-primary"
-                      />
-                      Require password change at first sign-in
-                    </label>
-                  </div>
-                </div>
-              ) : null}
 
               <div className="max-w-xs">
                 <label className="mb-1 block text-xs font-medium text-muted-foreground">
@@ -604,11 +536,10 @@ export function CreateUserModal({
                   </p>
                 </div>
                 <div>
-                  <p className="text-muted-foreground">Account Activation & Status</p>
+                  <p className="text-muted-foreground">Onboarding & Security</p>
                   <p className="font-medium text-foreground">
-                    {activationMode === "invitation"
-                      ? "Pending Invitation (48h link)"
-                      : `Immediate (${status}${mustChangePassword ? ", force password change" : ""})`}
+                    Auto-generated 18-char temporary password emailed ({status}, 24h TTL,
+                    mandatory first-login password change)
                   </p>
                 </div>
                 <div>

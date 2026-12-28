@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   Activity,
-  Copy,
   Eye,
   KeyRound,
   Lock,
@@ -10,7 +9,9 @@ import {
   MapPin,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
+  Send,
   ShieldCheck,
   UserCheck,
   UserMinus,
@@ -26,6 +27,8 @@ import type {
   IamUserProfile,
 } from "./iamTypes";
 import {
+  deliveryBadgeClasses,
+  formatDeliveryStatusLabel,
   formatLocationSummary,
   formatStatusLabel,
   statusBadgeClasses,
@@ -80,13 +83,6 @@ export function IamUsersTab({
   const [notice, setNotice] = useState("");
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [credentialReveal, setCredentialReveal] = useState<{
-    title: string;
-    email: string;
-    temporaryPassword?: string | null;
-    inviteUrl?: string | null;
-    emailSent?: boolean;
-  } | null>(null);
 
   const [detailUser, setDetailUser] = useState<IamUserProfile | null>(null);
   const [editUser, setEditUser] = useState<IamUserProfile | null>(null);
@@ -221,26 +217,54 @@ export function IamUsersTab({
     }
   };
 
-  const handleResendInvite = async (u: IamUserProfile) => {
+  const handleResendCredentials = async (u: IamUserProfile) => {
+    if (
+      !window.confirm(
+        `Generate fresh temporary credentials for ${u.name} (${u.email}) and invalidate previous temporary credentials?`,
+      )
+    ) {
+      return;
+    }
     setError("");
     setNotice("");
     try {
-      const res = await iamApi.resendInvite(token, u.id);
-      setCredentialReveal({
-        title: "Invitation Generated",
-        email: u.email,
-        inviteUrl: res.inviteUrl,
-        emailSent: res.emailSent,
-      });
+      const res = await iamApi.resendCredentials(token, u.id);
+      if (res.emailDelivery.emailSent) {
+        setNotice(res.emailDelivery.message);
+      } else {
+        setError(res.emailDelivery.message);
+      }
+      await loadUsers();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not generate invitation.");
+      setError(
+        err instanceof Error ? err.message : "Could not resend credentials.",
+      );
+    }
+  };
+
+  const handleCheckDelivery = async (u: IamUserProfile) => {
+    setError("");
+    try {
+      const res = await iamApi.checkDelivery(token, u.id);
+      setUsers((curr) =>
+        curr.map((row) => (row.id === res.user.id ? res.user : row)),
+      );
+      if (res.checked && res.lastEvent) {
+        setNotice(`Email provider status for ${u.email}: ${res.lastEvent}`);
+      } else if (!res.checked && res.reason) {
+        setNotice(`Delivery tracking check: ${res.reason}`);
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not verify delivery status.",
+      );
     }
   };
 
   const handleResetPassword = async (u: IamUserProfile) => {
     if (
       !window.confirm(
-        `Generate a temporary password for ${u.name}? Existing sessions will be revoked and the user must change their password on next sign-in.`,
+        `Reset password for ${u.name}? A new secure 24-hour temporary password will be emailed to ${u.email}, existing sessions will be revoked, and the user must change their password on next sign-in.`,
       )
     ) {
       return;
@@ -249,11 +273,12 @@ export function IamUsersTab({
     setNotice("");
     try {
       const res = await iamApi.resetPassword(token, u.id);
-      setCredentialReveal({
-        title: "One-Time Temporary Password",
-        email: u.email,
-        temporaryPassword: res.temporaryPassword,
-      });
+      if (res.emailDelivery.emailSent) {
+        setNotice(res.emailDelivery.message);
+      } else {
+        setError(res.emailDelivery.message);
+      }
+      await loadUsers();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not reset password.");
     }
@@ -400,13 +425,14 @@ export function IamUsersTab({
           <thead>
             <tr className="border-b bg-muted/40 text-muted-foreground">
               <th className="p-3 font-semibold">S.No</th>
-              <th className="p-3 font-semibold">Full Name</th>
-              <th className="p-3 font-semibold">Email Address</th>
-              <th className="p-3 font-semibold">Designation</th>
+              <th className="p-3 font-semibold">User Name</th>
+              <th className="p-3 font-semibold">Registered Email</th>
               <th className="p-3 font-semibold">Assigned Role</th>
-              <th className="p-3 font-semibold">Location Scope</th>
-              <th className="p-3 font-semibold">Status</th>
+              <th className="p-3 font-semibold">Account Status</th>
+              <th className="p-3 font-semibold">Credential Email Status</th>
+              <th className="p-3 font-semibold">First-Login Status</th>
               <th className="p-3 font-semibold">Last Login</th>
+              <th className="p-3 font-semibold">Password Changed</th>
               <th className="p-3 font-semibold">Created Date</th>
               <th className="p-3 text-right font-semibold">Actions</th>
             </tr>
@@ -414,13 +440,13 @@ export function IamUsersTab({
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={10} className="p-6 text-center text-muted-foreground">
+                <td colSpan={11} className="p-6 text-center text-muted-foreground">
                   Loading users…
                 </td>
               </tr>
             ) : users.length === 0 ? (
               <tr>
-                <td colSpan={10} className="p-6 text-center text-muted-foreground">
+                <td colSpan={11} className="p-6 text-center text-muted-foreground">
                   No users match the selected filters.
                 </td>
               </tr>
@@ -439,14 +465,18 @@ export function IamUsersTab({
                         </span>
                       ) : null}
                     </div>
+                    {u.designation ? (
+                      <p className="text-[11px] font-normal text-muted-foreground">
+                        {u.designation}
+                      </p>
+                    ) : null}
                   </td>
                   <td className="p-3 text-muted-foreground">{u.email}</td>
-                  <td className="p-3 text-muted-foreground">
-                    {u.designation || u.department || "—"}
-                  </td>
-                  <td className="p-3 font-medium text-foreground">{u.roleName}</td>
-                  <td className="p-3 text-muted-foreground">
-                    {formatLocationSummary(u.locationScope)}
+                  <td className="p-3 font-medium text-foreground">
+                    <p>{u.roleName}</p>
+                    <p className="text-[10px] font-normal text-muted-foreground">
+                      {formatLocationSummary(u.locationScope)}
+                    </p>
                   </td>
                   <td className="p-3">
                     <span
@@ -455,8 +485,46 @@ export function IamUsersTab({
                       {formatStatusLabel(u.status)}
                     </span>
                   </td>
+                  <td className="p-3">
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        title={u.credentialDeliveryError || undefined}
+                        className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold ${deliveryBadgeClasses(u.credentialDeliveryStatus)}`}
+                      >
+                        {formatDeliveryStatusLabel(u.credentialDeliveryStatus)}
+                      </span>
+                      {u.credentialDeliveryStatus === "submitted" &&
+                      u.credentialEmailProviderId ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleCheckDelivery(u)}
+                          className="rounded border p-1 text-muted-foreground hover:bg-muted"
+                          title="Check Delivery Tracking"
+                        >
+                          <RefreshCw className="size-3" />
+                        </button>
+                      ) : null}
+                    </div>
+                  </td>
+                  <td className="p-3 text-muted-foreground">
+                    <span
+                      className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                        u.firstLoginStatus === "Onboarding Completed"
+                          ? "bg-emerald-500/10 text-emerald-400"
+                          : "bg-amber-500/10 text-amber-300"
+                      }`}
+                    >
+                      {u.firstLoginStatus ||
+                        (u.mustChangePassword
+                          ? "Awaiting First Login"
+                          : "Onboarding Completed")}
+                    </span>
+                  </td>
                   <td className="p-3 text-muted-foreground">
                     {formatShortDate(u.lastLoginAt)}
+                  </td>
+                  <td className="p-3 text-muted-foreground">
+                    {formatShortDate(u.passwordChangedAt)}
                   </td>
                   <td className="p-3 text-muted-foreground">
                     {formatShortDate(u.createdAt)}
@@ -497,22 +565,23 @@ export function IamUsersTab({
                       >
                         <MapPin className="size-3.5" />
                       </button>
-                      {canInvite && u.status === "pending_invitation" ? (
+                      {canInvite && !u.isProtectedOwner && u.mustChangePassword ? (
                         <button
                           type="button"
-                          onClick={() => void handleResendInvite(u)}
-                          className="rounded border p-1.5 hover:bg-muted"
-                          title="Resend Invitation"
+                          onClick={() => void handleResendCredentials(u)}
+                          className="inline-flex items-center gap-1 rounded border border-primary/40 px-2 py-1 text-[11px] text-primary hover:bg-primary/10"
+                          title="Resend Credentials"
                         >
-                          <Mail className="size-3.5" />
+                          <Send className="size-3" />
+                          Resend Credentials
                         </button>
                       ) : null}
-                      {canResetPassword && !u.isProtectedOwner ? (
+                      {canResetPassword && !u.isProtectedOwner && !u.mustChangePassword ? (
                         <button
                           type="button"
                           onClick={() => void handleResetPassword(u)}
                           className="rounded border p-1.5 hover:bg-muted"
-                          title="Reset Password"
+                          title="Initiate Password Reset"
                         >
                           <KeyRound className="size-3.5" />
                         </button>
@@ -603,83 +672,14 @@ export function IamUsersTab({
           onClose={() => setCreateOpen(false)}
           onCreated={(res) => {
             setCreateOpen(false);
-            setNotice(`Created user account for ${res.user.name} (${res.user.email}).`);
-            if (res.temporaryPassword || res.inviteUrl) {
-              setCredentialReveal({
-                title:
-                  res.activationMode === "invitation"
-                    ? "Account Invitation Link (Shown Once)"
-                    : "One-Time Temporary Password (Shown Once)",
-                email: res.user.email,
-                temporaryPassword: res.temporaryPassword,
-                inviteUrl: res.inviteUrl,
-                emailSent: res.emailSent,
-              });
+            if (res.emailDelivery.emailSent) {
+              setNotice(res.emailDelivery.message);
+            } else {
+              setError(res.emailDelivery.message);
             }
             void loadUsers();
           }}
         />
-      ) : null}
-
-      {/* One-time credential / invitation reveal modal */}
-      {credentialReveal ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="w-full max-w-lg rounded-2xl border bg-card p-6 shadow-xl">
-            <h3 className="font-display text-lg font-semibold">
-              {credentialReveal.title}
-            </h3>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Account: {credentialReveal.email}. Copy and deliver this securely — it is never
-              stored in plaintext or shown again.
-            </p>
-            {credentialReveal.temporaryPassword ? (
-              <div className="mt-4 flex items-center justify-between gap-2 rounded-lg border bg-background p-3 font-mono text-sm">
-                <span className="truncate">{credentialReveal.temporaryPassword}</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void navigator.clipboard.writeText(
-                      credentialReveal.temporaryPassword || "",
-                    )
-                  }
-                  className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs"
-                >
-                  <Copy className="size-3" />
-                  Copy
-                </button>
-              </div>
-            ) : null}
-            {credentialReveal.inviteUrl ? (
-              <div className="mt-4 flex items-center justify-between gap-2 rounded-lg border bg-background p-3 text-xs">
-                <span className="truncate font-mono">{credentialReveal.inviteUrl}</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void navigator.clipboard.writeText(credentialReveal.inviteUrl || "")
-                  }
-                  className="inline-flex shrink-0 items-center gap-1 rounded border px-2 py-1 text-xs"
-                >
-                  <Copy className="size-3" />
-                  Copy Link
-                </button>
-              </div>
-            ) : null}
-            {credentialReveal.emailSent ? (
-              <p className="mt-3 text-xs text-emerald-400">
-                Invitation email sent automatically.
-              </p>
-            ) : null}
-            <div className="mt-5 flex justify-end">
-              <button
-                type="button"
-                onClick={() => setCredentialReveal(null)}
-                className="h-9 rounded-lg bg-primary px-4 text-xs font-medium text-primary-foreground"
-              >
-                Done
-              </button>
-            </div>
-          </div>
-        </div>
       ) : null}
 
       {/* Details Modal */}
