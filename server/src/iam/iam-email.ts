@@ -32,7 +32,12 @@ export interface SmtpConfig {
  * Strips tokens, keys, and passwords if accidentally present.
  */
 export function sanitizeEmailErrorMessage(rawError: unknown): string {
-  const raw = String(rawError ?? '').trim();
+  const raw =
+    typeof rawError === 'string'
+      ? rawError.trim()
+      : rawError instanceof Error
+        ? rawError.message.trim()
+        : '';
   if (!raw) return 'Email delivery failed due to an unknown provider error.';
 
   const scrubbed = raw
