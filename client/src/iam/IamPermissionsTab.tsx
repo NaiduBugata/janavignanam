@@ -144,7 +144,12 @@ export function IamPermissionsTab({
               value={roleId}
               disabled={!canManage || activeUser?.isProtectedOwner}
               onChange={(e) => {
-                setRoleId(e.target.value);
+                const nextRoleId = e.target.value;
+                const nextRolePerms = new Set(
+                  allRoles.find((r) => r.id === nextRoleId)?.permissions || [],
+                );
+                setRoleId(nextRoleId);
+                setGrants((curr) => curr.filter((p) => !nextRolePerms.has(p)));
                 setDirty(true);
               }}
               className="h-10 w-full rounded-lg border bg-background px-3 text-sm disabled:opacity-50"

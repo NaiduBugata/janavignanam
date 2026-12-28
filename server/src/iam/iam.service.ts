@@ -2021,7 +2021,11 @@ export class IamService implements OnModuleInit {
       actor.workspaceId,
       userId,
     );
-    const prevPrincipal = buildAuthenticatedPrincipal(existing, null);
+    const prevCustom = await this.findCustomRole(
+      String(existing.role || ''),
+      actor.workspaceId,
+    );
+    const prevPrincipal = buildAuthenticatedPrincipal(existing, prevCustom);
     const delegation = validateDelegationAuthority({
       actor,
       targetUserId: userId,

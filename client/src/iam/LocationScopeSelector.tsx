@@ -48,14 +48,42 @@ export function LocationScopeSelector({
     return value.mandals[0] || hierarchy.mandalsByConstituency[firstAc]?.[0] || "";
   });
 
-  const availableMandals = useMemo(() => {
-    if (value.mode === "mandals" && value.constituencies.length > 0) {
-      return value.constituencies.flatMap(
-        (c) => hierarchy.mandalsByConstituency[c] || [],
-      );
+  const findParentConstituenciesForMandals = (mandals: string[]): string[] => {
+    const out = new Set<string>();
+    for (const [ac, mList] of Object.entries(hierarchy.mandalsByConstituency)) {
+      if (mandals.some((m) => mList.includes(m))) {
+        out.add(ac);
+      }
     }
+    return [...out];
+  };
+
+  const findParentMandalsForVillages = (villages: string[]): string[] => {
+    const out = new Set<string>();
+    if (activeMandal) {
+      const activeV = hierarchy.villagesByMandal[activeMandal] || [];
+      if (villages.some((v) => activeV.includes(v))) {
+        out.add(activeMandal);
+      }
+    }
+    for (const v of villages) {
+      const alreadyCovered = [...out].some((m) =>
+        (hierarchy.villagesByMandal[m] || []).includes(v),
+      );
+      if (alreadyCovered) continue;
+      for (const [m, vList] of Object.entries(hierarchy.villagesByMandal)) {
+        if (vList.includes(v)) {
+          out.add(m);
+          break;
+        }
+      }
+    }
+    return [...out];
+  };
+
+  const availableMandals = useMemo(() => {
     return hierarchy.mandalsByConstituency[activeConstituency] || [];
-  }, [hierarchy, activeConstituency, value.mode, value.constituencies]);
+  }, [hierarchy, activeConstituency]);
 
   const availableVillages = useMemo(() => {
     if (activeMandal) {
@@ -75,11 +103,40 @@ export function LocationScopeSelector({
       });
       return;
     }
+    if (mode === "constituencies") {
+      onChange({
+        mode: "constituencies",
+        constituencies: [...new Set(value.constituencies)],
+        mandals: [],
+        villages: [],
+      });
+      return;
+    }
+    if (mode === "mandals") {
+      const validMandals = [...new Set(value.mandals)].filter((m) =>
+        Object.values(hierarchy.mandalsByConstituency).some((list) =>
+          list.includes(m),
+        ),
+      );
+      onChange({
+        mode: "mandals",
+        constituencies: findParentConstituenciesForMandals(validMandals),
+        mandals: validMandals,
+        villages: [],
+      });
+      return;
+    }
+    const validVillages = [...new Set(value.villages)].filter((v) =>
+      Object.values(hierarchy.villagesByMandal).some((list) =>
+        list.includes(v),
+      ),
+    );
+    const derivedMandals = findParentMandalsForVillages(validVillages);
     onChange({
-      mode,
-      constituencies: value.constituencies,
-      mandals: mode === "constituencies" ? [] : value.mandals,
-      villages: mode === "villages" ? value.villages : [],
+      mode: "villages",
+      constituencies: findParentConstituenciesForMandals(derivedMandals),
+      mandals: derivedMandals,
+      villages: validVillages,
     });
   };
 
@@ -92,8 +149,55 @@ export function LocationScopeSelector({
     const exists = current.includes(item);
     const nextList = exists
       ? current.filter((x) => x !== item)
-      : [...current, item];
-    onChange({ ...value, [field]: nextList });
+      : [...new Set([...current, item])];
+
+    if (field === "constituencies") {
+      const allowedMandals = new Set(
+        nextList.flatMap((c) => hierarchy.mandalsByConstituency[c] || []),
+      );
+      const nextMandals = (value.mandals || []).filter((m) =>
+        allowedMandals.has(m),
+      );
+      const allowedVillages = new Set(
+        nextMandals.flatMap((m) => hierarchy.villagesByMandal[m] || []),
+      );
+      const nextVillages = (value.villages || []).filter((v) =>
+        allowedVillages.has(v),
+      );
+      onChange({
+        ...value,
+        constituencies: nextList,
+        mandals: value.mode === "constituencies" ? [] : nextMandals,
+        villages: value.mode === "villages" ? nextVillages : [],
+      });
+      return;
+    }
+
+    if (field === "mandals") {
+      const parentConstituencies = findParentConstituenciesForMandals(nextList);
+      const allowedVillages = new Set(
+        nextList.flatMap((m) => hierarchy.villagesByMandal[m] || []),
+      );
+      const nextVillages = (value.villages || []).filter((v) =>
+        allowedVillages.has(v),
+      );
+      onChange({
+        ...value,
+        constituencies: parentConstituencies,
+        mandals: nextList,
+        villages: value.mode === "villages" ? nextVillages : [],
+      });
+      return;
+    }
+
+    const parentMandals = findParentMandalsForVillages(nextList);
+    const parentConstituencies = findParentConstituenciesForMandals(parentMandals);
+    onChange({
+      ...value,
+      constituencies: parentConstituencies,
+      mandals: parentMandals,
+      villages: nextList,
+    });
   };
 
   return (

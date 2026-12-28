@@ -229,10 +229,13 @@ export function IamUsersTab({
     setNotice("");
     try {
       const res = await iamApi.resendCredentials(token, u.id);
-      if (res.emailDelivery.emailSent) {
+      if (res?.emailDelivery?.emailSent) {
         setNotice(res.emailDelivery.message);
       } else {
-        setError(res.emailDelivery.message);
+        setError(
+          res?.emailDelivery?.message ||
+            "Temporary credentials updated, but email delivery status could not be confirmed.",
+        );
       }
       await loadUsers();
     } catch (err) {
@@ -273,10 +276,13 @@ export function IamUsersTab({
     setNotice("");
     try {
       const res = await iamApi.resetPassword(token, u.id);
-      if (res.emailDelivery.emailSent) {
+      if (res?.emailDelivery?.emailSent) {
         setNotice(res.emailDelivery.message);
       } else {
-        setError(res.emailDelivery.message);
+        setError(
+          res?.emailDelivery?.message ||
+            "Temporary password reset completed, but email delivery status could not be confirmed.",
+        );
       }
       await loadUsers();
     } catch (err) {
@@ -672,10 +678,13 @@ export function IamUsersTab({
           onClose={() => setCreateOpen(false)}
           onCreated={(res) => {
             setCreateOpen(false);
-            if (res.emailDelivery.emailSent) {
+            if (res?.emailDelivery?.emailSent) {
               setNotice(res.emailDelivery.message);
             } else {
-              setError(res.emailDelivery.message);
+              setError(
+                res?.emailDelivery?.message ||
+                  "User account created, but credential email delivery could not be verified.",
+              );
             }
             void loadUsers();
           }}
