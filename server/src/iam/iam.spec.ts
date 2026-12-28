@@ -355,13 +355,13 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     );
     expect(emailer.sent).toHaveLength(2);
 
-    // Verify exact welcome email specification
+    // Verify exact welcome email specification (Section 9)
     const mail = emailer.sent[0];
     expect(mail.subject).toBe('JanaVignanam – Your Account Login Credentials');
     expect(mail.to).toEqual(['pa1@example.com']);
     expect(mail.text).toContain('Dear Kiran Kumar,');
     expect(mail.text).toContain(
-      'Your JanaVignanam account has been created successfully by the authorized administrator.',
+      'Your JanaVignanam account has been created successfully.',
     );
     expect(mail.text).toContain('Your login details are:');
     expect(mail.text).toContain('Full Name: Kiran Kumar');
@@ -370,6 +370,9 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     expect(mail.text).toContain('Login Email: pa1@example.com');
     expect(mail.text).toContain(
       'Your temporary password is valid for 24 hours.',
+    );
+    expect(mail.text).toContain(
+      'For security purposes, you must change your password immediately after your first successful login before accessing the dashboard.',
     );
     expect(mail.text).toContain('https://janavignanam-three.vercel.app');
     expect(mail.text).toContain('JanaVignanam Administration');
@@ -953,14 +956,33 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     expect(persisted.locationScope.mandals).toEqual(['Savalyapuram']);
   });
 
-  it('sanitizes Resend 403 domain restriction errors and falls back to SMTP when configured', async () => {
+  it('isolates IAM recipient from REPORT_RECIPIENTS, classifies failures accurately, and falls back to SMTP on Resend 403', async () => {
     const { deliverCredentialEmail, sanitizeEmailErrorMessage } =
       await import('./iam-email');
+
+    const prevRecipients = process.env.REPORT_RECIPIENTS;
+    process.env.REPORT_RECIPIENTS = 'news-only-digest@gmail.com';
+    const mpLogin = await iam.login('mp@example.com', 'Password123!');
+    const mp = await iam.authenticateToken(mpLogin.token);
+    const emailer = createEmailMock();
+    await iam.createUser(
+      mp,
+      {
+        name: 'Isolated Recipient',
+        email: 'staff-isolated@gmail.com',
+        role: 'viewer',
+      },
+      emailer.fetchMock,
+    );
+    expect(emailer.sent[0].to).toEqual(['staff-isolated@gmail.com']);
+    expect(emailer.sent[0].to).not.toContain('news-only-digest@gmail.com');
+    if (prevRecipients === undefined) delete process.env.REPORT_RECIPIENTS;
+    else process.env.REPORT_RECIPIENTS = prevRecipients;
 
     const sanitized403 = sanitizeEmailErrorMessage(
       'resend_http_403: {"message":"You can only send testing emails to your own email address (owner@gmail.com). To send emails to other recipients, please verify a domain at resend.com/domains"}',
     );
-    expect(sanitized403).toContain('sender domain is not verified');
+    expect(sanitized403).toContain('sender domain onboarding@resend.dev is not verified');
     expect(sanitized403).not.toContain('re_');
 
     // Sandbox 403 from Resend automatically falls back to SMTP when SMTP is configured
@@ -971,14 +993,17 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
         subject: 'JanaVignanam – Your Account Login Credentials',
         text: 'Temp pass test',
         html: '<p>Temp pass test</p>',
+        operationType: 'resend_credentials',
       },
       {
         env: {
           EMAIL_ENABLED: 'true',
           RESEND_API_KEY: 're_test_key',
           SMTP_FROM_EMAIL: 'onboarding@resend.dev',
+          SMTP_FROM_NAME: 'JanaVignanam Administration',
           SMTP_HOST: 'smtp.gmail.com',
           SMTP_PORT: '465',
+          SMTP_USE_SSL: 'true',
           SMTP_USERNAME: 'office@gmail.com',
           SMTP_PASSWORD: 'app-password',
         },
@@ -991,18 +1016,33 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
             { status: 403 },
           ),
         smtpSender: async (cfg, input) => {
+          expect(cfg.secure).toBe(true);
+          expect(cfg.fromName).toBe('JanaVignanam Administration');
           smtpSent.push(`${cfg.fromEmail}->${input.to}`);
           return {
             submitted: true,
             provider: 'smtp',
             providerId: null,
             error: null,
+            errorCode: null,
+            diagnostics: {
+              operationType: 'resend_credentials',
+              emailProvider: 'smtp',
+              errorCode: null,
+              errorMessage: null,
+              providerMessageId: null,
+              attemptTimestamp: new Date().toISOString(),
+              submissionStatus: 'submitted',
+              retryCount: 0,
+            },
           };
         },
       },
     );
     expect(fallbackResult.submitted).toBe(true);
     expect(fallbackResult.provider).toBe('smtp');
+    expect(fallbackResult.diagnostics.emailProvider).toBe('smtp');
+    expect(fallbackResult.diagnostics.operationType).toBe('resend_credentials');
     expect(smtpSent).toEqual(['office@gmail.com->staff.member@gmail.com']);
   });
 });

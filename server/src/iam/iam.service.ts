@@ -61,7 +61,12 @@ import {
   generateTemporaryPassword,
   validateNewPasswordStrength,
 } from './iam-passwords';
-import { deliverCredentialEmail, sanitizeEmailErrorMessage } from './iam-email';
+import {
+  deliverCredentialEmail,
+  sanitizeEmailErrorMessage,
+  type EmailDeliveryDiagnostics,
+  type EmailOperationType,
+} from './iam-email';
 import {
   type AcceptInvitationDto,
   type ChangePasswordDto,
@@ -1459,7 +1464,7 @@ export class IamService implements OnModuleInit {
           throw err;
         }
 
-        // Immediately deliver temporary credentials via existing Resend integration
+        // Immediately deliver temporary credentials via existing email transport
         const delivery = await this.submitWelcomeCredentialEmail(
           {
             userId: createdId,
@@ -1469,6 +1474,7 @@ export class IamService implements OnModuleInit {
             roleName: roleInfo.name,
             temporaryPassword: tempPassword,
             idempotencyKey: `welcome-${createdId}-v1`,
+            operationType: 'create_user',
           },
           fetchImpl,
         );
@@ -1482,6 +1488,7 @@ export class IamService implements OnModuleInit {
           credentialEmailSentAt: emailSentAt,
           credentialEmailProviderId: delivery.providerId || null,
           credentialDeliveryError: delivery.error || null,
+          credentialDeliveryDiagnostics: delivery.diagnostics || null,
           updatedAt: new Date().toISOString(),
         };
         await this.db
@@ -1503,6 +1510,7 @@ export class IamService implements OnModuleInit {
             provider: delivery.provider || 'resend',
             providerId: delivery.providerId || null,
             reason: delivery.error || null,
+            diagnostics: delivery.diagnostics || null,
           },
         });
 
@@ -1525,6 +1533,7 @@ export class IamService implements OnModuleInit {
             emailSent: delivery.submitted,
             providerId: delivery.providerId || null,
             error: sanitizedReason,
+            diagnostics: delivery.diagnostics || null,
             message: delivery.submitted
               ? 'User created successfully. Login credentials have been submitted for email delivery.'
               : 'User account created successfully, but credential email delivery failed. Please use Resend Credentials.',
@@ -1560,6 +1569,7 @@ export class IamService implements OnModuleInit {
       roleName: string;
       temporaryPassword: string;
       idempotencyKey: string;
+      operationType?: EmailOperationType;
     },
     fetchImpl: typeof fetch = fetch,
   ): Promise<{
@@ -1567,6 +1577,7 @@ export class IamService implements OnModuleInit {
     provider?: 'resend' | 'smtp' | 'none';
     providerId?: string | null;
     error?: string;
+    diagnostics?: EmailDeliveryDiagnostics;
   }> {
     const message = buildWelcomeCredentialEmail({
       fullName: params.fullName,
@@ -1584,14 +1595,16 @@ export class IamService implements OnModuleInit {
         text: message.text,
         html: message.html,
         idempotencyKey: params.idempotencyKey,
+        operationType: params.operationType,
       },
-      { fetchImpl },
+      { config: this.config, fetchImpl },
     );
     return {
       submitted: delivery.submitted,
       provider: delivery.provider,
       providerId: delivery.providerId || null,
       error: delivery.error || undefined,
+      diagnostics: delivery.diagnostics,
     };
   }
 
@@ -2292,6 +2305,7 @@ export class IamService implements OnModuleInit {
           roleName: targetPrincipal.roleName,
           temporaryPassword: tempPassword,
           idempotencyKey: `resend-${userId}-v${nextVersion}`,
+          operationType: 'resend_credentials',
         },
         fetchImpl,
       );
@@ -2306,6 +2320,7 @@ export class IamService implements OnModuleInit {
             credentialEmailSentAt: emailSentAt,
             credentialEmailProviderId: delivery.providerId || null,
             credentialDeliveryError: delivery.error || null,
+            credentialDeliveryDiagnostics: delivery.diagnostics || null,
             updatedAt: new Date().toISOString(),
           },
         },
@@ -2343,6 +2358,7 @@ export class IamService implements OnModuleInit {
           provider: delivery.provider || 'resend',
           providerId: delivery.providerId || null,
           reason: sanitizedReason,
+          diagnostics: delivery.diagnostics || null,
         },
       });
 
@@ -2353,6 +2369,7 @@ export class IamService implements OnModuleInit {
           emailSent: delivery.submitted,
           providerId: delivery.providerId || null,
           error: sanitizedReason,
+          diagnostics: delivery.diagnostics || null,
           message: delivery.submitted
             ? 'New temporary credentials have been generated and submitted for email delivery.'
             : 'New temporary credentials generated, but email delivery failed.',
@@ -2539,6 +2556,7 @@ export class IamService implements OnModuleInit {
           roleName: targetPrincipal.roleName,
           temporaryPassword: tempPassword,
           idempotencyKey: `pwreset-${userId}-v${nextVersion}`,
+          operationType: 'password_reset',
         },
         fetchImpl,
       );
@@ -2554,6 +2572,7 @@ export class IamService implements OnModuleInit {
               : null,
             credentialEmailProviderId: delivery.providerId || null,
             credentialDeliveryError: delivery.error || null,
+            credentialDeliveryDiagnostics: delivery.diagnostics || null,
             updatedAt: new Date().toISOString(),
           },
         },
@@ -2576,6 +2595,7 @@ export class IamService implements OnModuleInit {
           provider: delivery.provider || 'resend',
           providerId: delivery.providerId || null,
           reason: sanitizedReason,
+          diagnostics: delivery.diagnostics || null,
         },
       });
 
@@ -2586,6 +2606,7 @@ export class IamService implements OnModuleInit {
           emailSent: delivery.submitted,
           providerId: delivery.providerId || null,
           error: sanitizedReason,
+          diagnostics: delivery.diagnostics || null,
           message: delivery.submitted
             ? 'Password reset initiated. New temporary credentials have been submitted for email delivery.'
             : `Password reset initiated, but email delivery failed: ${sanitizedReason || 'provider error'}`,

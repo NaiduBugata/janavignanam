@@ -185,7 +185,7 @@ export function buildWelcomeCredentialEmail(params: {
   const text = [
     `Dear ${fullName},`,
     '',
-    'Your JanaVignanam account has been created successfully by the authorized administrator.',
+    'Your JanaVignanam account has been created successfully.',
     '',
     'Your login details are:',
     '',
@@ -200,11 +200,12 @@ export function buildWelcomeCredentialEmail(params: {
     `Temporary Password: ${tempPass}`,
     '',
     'Login Portal:',
+    '',
     loginUrl,
     '',
     'Your temporary password is valid for 24 hours.',
     '',
-    'You must change your password immediately after your first successful login before accessing the dashboard.',
+    'For security purposes, you must change your password immediately after your first successful login before accessing the dashboard.',
     '',
     'Please keep your login credentials confidential.',
     '',
@@ -224,7 +225,7 @@ export function buildWelcomeCredentialEmail(params: {
     </div>
     <div style="padding:24px;font-size:14px;line-height:1.6;color:#e4e4e7;">
       <p style="margin:0 0 12px;">Dear <strong>${escapeHtml(fullName)}</strong>,</p>
-      <p style="margin:0 0 16px;">Your JanaVignanam account has been created successfully by the authorized administrator.</p>
+      <p style="margin:0 0 16px;">Your JanaVignanam account has been created successfully.</p>
       <p style="margin:0 0 12px;font-weight:600;color:#eab308;">Your login details are:</p>
       <table role="presentation" style="width:100%;border-collapse:collapse;background-color:#0a0a0b;border:1px solid #27272a;border-radius:8px;margin-bottom:18px;">
         <tr><td style="padding:10px 14px;color:#a1a1aa;border-bottom:1px solid #27272a;width:42%;">Full Name</td><td style="padding:10px 14px;color:#ffffff;font-weight:600;border-bottom:1px solid #27272a;">${escapeHtml(fullName)}</td></tr>
@@ -240,7 +241,7 @@ export function buildWelcomeCredentialEmail(params: {
       </p>
       <p style="margin:0 0 12px;color:#a1a1aa;font-size:12px;">${escapeHtml(loginUrl)}</p>
       <p style="margin:0 0 12px;">Your temporary password is valid for 24 hours.</p>
-      <p style="margin:0 0 12px;">You must change your password immediately after your first successful login before accessing the dashboard.</p>
+      <p style="margin:0 0 12px;">For security purposes, you must change your password immediately after your first successful login before accessing the dashboard.</p>
       <p style="margin:0 0 18px;">Please keep your login credentials confidential.</p>
       <p style="margin:0 0 4px;">Regards,</p>
       <p style="margin:0;font-weight:700;color:#eab308;">JanaVignanam Administration</p>

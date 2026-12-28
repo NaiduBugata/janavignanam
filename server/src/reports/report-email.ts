@@ -92,6 +92,89 @@ function validate(kind: 'resend' | 'smtp', recipients: string[]): void {
   );
 }
 
+export interface ResendEmailRequest {
+  from: string;
+  to: string[];
+  subject: string;
+  html: string;
+  text?: string;
+  attachments?: Array<{ filename?: string; content: string }>;
+  idempotencyKey?: string;
+  timeoutMs?: number;
+}
+
+/**
+ * Shared Resend HTTP submission transport used by news alerts, daily reports,
+ * pipeline failure emails, and IAM credential delivery.
+ */
+export async function postResendEmail(
+  request: ResendEmailRequest,
+  apiKey: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{
+  ok: boolean;
+  status: number;
+  id: string | null;
+  bodyText: string;
+}> {
+  const payload: Record<string, unknown> = {
+    from: request.from,
+    to: request.to,
+    subject: request.subject,
+    html: request.html,
+  };
+  if (request.text) payload.text = request.text;
+  if (request.attachments?.length) payload.attachments = request.attachments;
+
+  const controller = new AbortController();
+  const timer = request.timeoutMs
+    ? setTimeout(() => controller.abort(), request.timeoutMs)
+    : null;
+  let response: Response;
+  try {
+    response = await fetchImpl('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        ...(request.idempotencyKey
+          ? { 'Idempotency-Key': request.idempotencyKey }
+          : {}),
+      },
+      body: JSON.stringify(payload),
+      signal: request.timeoutMs ? controller.signal : undefined,
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+
+  let bodyText = '';
+  let id: string | null = null;
+  if (typeof response.text === 'function') {
+    bodyText = await response.text().catch(() => '');
+    if (response.ok && bodyText) {
+      try {
+        const parsed = JSON.parse(bodyText) as { id?: unknown };
+        if (typeof parsed.id === 'string' && parsed.id.trim()) {
+          id = parsed.id.trim();
+        }
+      } catch {
+        id = null;
+      }
+    }
+  } else if (response.ok && typeof response.json === 'function') {
+    try {
+      const parsed = (await response.json()) as { id?: unknown };
+      if (typeof parsed.id === 'string' && parsed.id.trim()) {
+        id = parsed.id.trim();
+      }
+    } catch {
+      id = null;
+    }
+  }
+  return { ok: response.ok, status: response.status, id, bodyText };
+}
+
 /**
  * Send the daily report. Disabled email never opens a network connection.
  * SMTP is refused so this process cannot open a mail socket while Flask is still the sender.
@@ -128,16 +211,12 @@ export async function sendReportEmail(
   let lastError = 'unknown';
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
-      const payload: Record<string, unknown> = {
-        from: `${fromName} <${fromEmail}>`,
-        to,
-        subject,
-        html: htmlBody,
-      };
+      let attachments:
+        Array<{ filename?: string; content: string }> | undefined;
       if (pdfPath) {
         const { readFileSync, existsSync } = await import('node:fs');
         if (existsSync(pdfPath)) {
-          payload.attachments = [
+          attachments = [
             {
               filename: pdfPath.split(/[\\/]/).pop(),
               content: readFileSync(pdfPath).toString('base64'),
@@ -145,17 +224,21 @@ export async function sendReportEmail(
           ];
         }
       }
-      const response = await fetchImpl('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
-          'Content-Type': 'application/json',
+      const res = await postResendEmail(
+        {
+          from: `${fromName} <${fromEmail}>`,
+          to,
+          subject,
+          html: htmlBody,
+          attachments,
         },
-        body: JSON.stringify(payload),
-      });
-      if (!response.ok) {
-        const text = await response.text();
-        throw new Error(`Resend API ${response.status}: ${text.slice(0, 500)}`);
+        process.env.RESEND_API_KEY || '',
+        fetchImpl,
+      );
+      if (!res.ok) {
+        throw new Error(
+          `Resend API ${res.status}: ${res.bodyText.slice(0, 500)}`,
+        );
       }
       return {
         channel: 'email',
