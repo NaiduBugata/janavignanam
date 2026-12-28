@@ -31,9 +31,9 @@ type Person = {
 type Tab = "events" | "followups";
 
 const FOLLOW_UPS = [
-  { id: "frequent", label: "Frequently contacted" },
-  { id: "recent", label: "Recently contacted" },
-  { id: "pending", label: "Not followed up" },
+  { id: "frequent", label: "Regularly Contacted" },
+  { id: "recent", label: "Recently Contacted" },
+  { id: "pending", label: "Yet to Contact" },
 ] as const;
 
 function nameOf(item: Person): string {
@@ -121,14 +121,14 @@ function OutreachView({ token, view }: { token: string; view: "outreach" | "sche
     <div>
       <div className="mb-8">
         <p className="mb-2 text-sm font-medium uppercase tracking-wider text-primary">MP desk</p>
-        <h1 className="font-display text-3xl font-semibold tracking-tight">{view === "schedule" ? "Schedule" : "Events and follow ups"}</h1>
-        <p className="mt-2 max-w-2xl text-muted-foreground">{view === "schedule" ? "Visits and the things still to be done. Add these records from the upload page under Schedules or Visits." : "People who received a benefit, and who needs a follow up. Add these records from the upload page."}</p>
+        <h1 className="font-display text-3xl font-semibold tracking-tight">{view === "schedule" ? "Schedule" : "Events & Follow-ups"}</h1>
+        <p className="mt-2 max-w-2xl text-muted-foreground">{view === "schedule" ? "Visits and the things still to be done. Add these records from the upload page under Schedules or Visits." : "Track people who received help and those who need further assistance."}</p>
       </div>
       {view === "outreach" && (
       <div className="mb-6 flex flex-wrap gap-2">
         {([
           ["events", "Events", HeartHandshake],
-          ["followups", "Follow ups", ClipboardList],
+          ["followups", "Follow-ups", ClipboardList],
         ] as const).map(([id, label, Icon]) => (
           <button
             key={id}
@@ -208,7 +208,7 @@ function OutreachView({ token, view }: { token: string; view: "outreach" | "sche
                     ))}
                   </div>
                 ) : (
-                  <p className="px-4 py-6 text-sm text-muted-foreground">None in this group. Add the person from the upload page under Follow ups.</p>
+                  <p className="px-4 py-6 text-sm text-muted-foreground">No records yet.</p>
                 )}
               </section>
             );
