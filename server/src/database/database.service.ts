@@ -50,6 +50,17 @@ export function isNeonReachabilityError(err: unknown): boolean {
     : false;
 }
 
+interface RawPoolClient {
+  query: (
+    sql: string,
+    params?: unknown[],
+  ) => Promise<{
+    rows: unknown[];
+    rowCount?: number | null;
+  }>;
+  release: (err?: unknown) => void;
+}
+
 function asSqlPool(pool: {
   query: (
     sql: string,
@@ -58,8 +69,12 @@ function asSqlPool(pool: {
     rows: unknown[];
     rowCount?: number | null;
   }>;
+  connect?: () => Promise<RawPoolClient>;
   end: () => Promise<void>;
-}): SqlPool & { end: () => Promise<void> } {
+}): SqlPool & {
+  end: () => Promise<void>;
+  connect?: () => Promise<RawPoolClient>;
+} {
   return {
     query: async (sql, params) => {
       const result = await pool.query(sql, params);
@@ -68,6 +83,7 @@ function asSqlPool(pool: {
         rowCount: result.rowCount,
       };
     },
+    connect: pool.connect ? () => pool.connect!() : undefined,
     end: () => pool.end(),
   };
 }
@@ -142,7 +158,10 @@ export function describeDbError(err: unknown): string {
 @Injectable()
 export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(DatabaseService.name);
-  private pool: (SqlPool & { end: () => Promise<void> }) | null = null;
+  private pool: (SqlPool & {
+    end: () => Promise<void>;
+    connect?: () => Promise<RawPoolClient>;
+  }) | null = null;
   private connected = false;
   private connectPromise: Promise<void> | null = null;
   private reconnectPromise: Promise<boolean> | null = null;
@@ -314,6 +333,40 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     if (!this.pool) throw new Error('Neon database is not initialized');
     const result = await this.pool.query(sql, params);
     return result.rows as T[];
+  }
+
+  /** Runs a PostgreSQL transaction on a single checked-out client when supported. */
+  async withTransaction<T>(
+    fn: (collection: (name: string) => PgDocumentCollection) => Promise<T>,
+  ): Promise<T> {
+    await this.ensureConnected();
+    if (!this.pool) throw new Error('Neon database is not initialized');
+    if (typeof this.pool.connect !== 'function') {
+      return fn((name) => this.collection(name));
+    }
+    const client = await this.pool.connect();
+    const txPool: SqlPool = {
+      query: async (sql, params) => {
+        const result = await client.query(sql, params);
+        return {
+          rows: result.rows as Array<Record<string, unknown>>,
+          rowCount: result.rowCount,
+        };
+      },
+    };
+    const txCollection = (name: string) =>
+      new PgDocumentCollection(txPool, name, (work) => work());
+    try {
+      await client.query('BEGIN');
+      const result = await fn(txCollection);
+      await client.query('COMMIT');
+      return result;
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 
   articles(): PgDocumentCollection {

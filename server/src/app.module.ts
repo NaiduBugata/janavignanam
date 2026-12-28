@@ -14,6 +14,7 @@ import { WorkspaceModule } from './workspace/workspace.module';
 import { VisitsModule } from './visits/visits.module';
 import { BirthdaysModule } from './birthdays/birthdays.module';
 import { RagModule } from './rag/rag.module';
+import { IamModule } from './iam/iam.module';
 
 @Module({
   imports: [
@@ -26,6 +27,7 @@ import { RagModule } from './rag/rag.module';
     // arms itself when PIPELINE_ON_API=true (single-writer rule).
     ScheduleModule.forRoot(),
     DatabaseModule,
+    IamModule,
     HealthModule,
     NewsModule,
     NotificationsModule,
