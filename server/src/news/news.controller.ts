@@ -7,8 +7,14 @@ import {
   Logger,
   Query,
   Res,
+  UseGuards,
 } from '@nestjs/common';
 import type { Response } from 'express';
+import {
+  AllowPlatformAdminToken,
+  RequireAnyPermission,
+} from '../iam/iam.decorators';
+import { IamAuthGuard } from '../iam/iam.guard';
 import { NewsService } from './news.service';
 import type { ReportFilterOptions } from './news-report';
 
@@ -113,6 +119,9 @@ export class NewsController {
   }
 
   @Get('reports/export')
+  @UseGuards(IamAuthGuard)
+  @AllowPlatformAdminToken()
+  @RequireAnyPermission('news.export', 'reports.export')
   async exportReport(
     @Query('format') format = 'pdf',
     @Query('source') source?: string,

@@ -1,9 +1,11 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -50,6 +52,20 @@ import {
   type GrievanceExtractedData,
   type GrokScanResult,
 } from './grok-scanner.service';
+import { IamService } from '../iam/iam.service';
+import {
+  authorizeRecordAccess,
+  buildAuthenticatedPrincipal,
+  hasAnyPermission,
+  hasPermission,
+  isAccountExpired,
+  recordMatchesDepartmentScope,
+  type AuthenticatedPrincipal,
+} from '../iam/iam.policy';
+import {
+  getDefaultLocationHierarchy,
+  recordMatchesLocationScope,
+} from '../iam/iam-locations';
 import {
   combinedPdf,
   defaultStages,
@@ -68,7 +84,72 @@ export interface WorkspaceUser {
   email: string;
   name: string;
   role?: string;
+  roleName?: string;
   workspaceId?: string;
+  effectivePermissions?: string[];
+  mustChangePassword?: boolean;
+  isProtectedOwner?: boolean;
+  isSuperAdmin?: boolean;
+}
+
+function sectionPerms(section: WorkspaceSection): {
+  view: string;
+  create: string;
+  update: string;
+  updateOwn?: string;
+  delete: string;
+  confidential?: string;
+} {
+  switch (section) {
+    case 'grievances':
+      return {
+        view: 'grievances.view',
+        create: 'grievances.create',
+        update: 'grievances.update',
+        updateOwn: 'grievances.update_own',
+        delete: 'grievances.delete',
+        confidential: 'grievances.confidential',
+      };
+    case 'projects':
+      return {
+        view: 'projects.view',
+        create: 'projects.create',
+        update: 'projects.update',
+        updateOwn: 'projects.update_own',
+        delete: 'projects.delete',
+      };
+    case 'campaigns':
+      return {
+        view: 'campaigns.view',
+        create: 'campaigns.create',
+        update: 'campaigns.update',
+        updateOwn: 'campaigns.update_own',
+        delete: 'campaigns.delete',
+      };
+    case 'events':
+      return {
+        view: 'events.view',
+        create: 'events.create',
+        update: 'events.update',
+        updateOwn: 'events.update_own',
+        delete: 'events.delete',
+      };
+    case 'visits':
+    case 'schedules':
+      return {
+        view: 'schedule.view',
+        create: 'schedule.create',
+        update: 'schedule.update',
+        delete: 'events.delete',
+      };
+    default:
+      return {
+        view: 'dashboard.view',
+        create: 'grievances.create',
+        update: 'grievances.update',
+        delete: 'grievances.delete',
+      };
+  }
 }
 
 export interface ProgressHistoryEntry {
@@ -188,6 +269,7 @@ export class WorkspaceService {
     private readonly grokScanner: GrokScannerService = new GrokScannerService(
       config,
     ),
+    @Optional() private readonly iam?: IamService,
   ) {}
 
   async register(
@@ -220,52 +302,100 @@ export class WorkspaceService {
   async login(
     email: string,
     password: string,
+    userAgent = '',
   ): Promise<{ token: string; user: WorkspaceUser }> {
+    if (this.iam) {
+      return this.iam.login(email, password, userAgent);
+    }
     await this.ready();
     const normalized = email.trim().toLowerCase();
     const doc = await this.db.collection(USERS).findOne({ email: normalized });
     if (!doc || !verifyPassword(password, String(doc.passwordHash || ''))) {
       throw new UnauthorizedException('Email or password is incorrect');
     }
+    const principal = buildAuthenticatedPrincipal(doc, null);
+    if (principal.status !== 'active') {
+      throw new UnauthorizedException('Account is not active');
+    }
+    if (isAccountExpired(principal.accessExpiresAt)) {
+      throw new UnauthorizedException('Account access has expired');
+    }
     const user: WorkspaceUser = {
-      id: String(doc._id),
-      email: normalized,
-      name: String(doc.name || normalized.split('@')[0]),
-      ...(typeof doc.role === 'string' && doc.role.trim()
-        ? { role: doc.role.trim() }
-        : {}),
-      ...(typeof doc.workspaceId === 'string' && doc.workspaceId.trim()
-        ? { workspaceId: doc.workspaceId.trim() }
-        : {}),
+      id: principal.id,
+      email: principal.email,
+      name: principal.name,
+      role: principal.role,
+      roleName: principal.roleName,
+      workspaceId: principal.workspaceId,
+      effectivePermissions: principal.effectivePermissions,
+      mustChangePassword: principal.mustChangePassword,
+      isProtectedOwner: principal.isProtectedOwner,
+      isSuperAdmin: principal.isSuperAdmin,
     };
     return { token: this.sign(user.id), user };
   }
 
-  async me(token: string): Promise<WorkspaceUser> {
+  async authenticate(token: string): Promise<AuthenticatedPrincipal> {
+    if (this.iam) {
+      return this.iam.authenticateToken(token);
+    }
     const id = this.verify(token);
     await this.ready();
     const doc = await this.db.collection(USERS).findOne({ _id: asId(id) });
     if (!doc) throw new UnauthorizedException('Session expired');
-    return {
-      id,
-      email: String(doc.email),
-      name: String(doc.name || ''),
-      ...(typeof doc.role === 'string' && doc.role.trim()
-        ? { role: doc.role.trim() }
-        : {}),
-      ...(typeof doc.workspaceId === 'string' && doc.workspaceId.trim()
-        ? { workspaceId: doc.workspaceId.trim() }
-        : {}),
-    };
+    const principal = buildAuthenticatedPrincipal(doc, null);
+    if (principal.status !== 'active' || isAccountExpired(principal.accessExpiresAt)) {
+      throw new UnauthorizedException('Session expired');
+    }
+    return principal;
   }
 
-  async list(section: WorkspaceSection): Promise<WorkspaceRecord[]> {
+  async logout(token: string): Promise<{ loggedOut: true }> {
+    if (this.iam) {
+      return this.iam.logout(token);
+    }
+    return { loggedOut: true };
+  }
+
+  async me(token: string): Promise<WorkspaceUser> {
+    const principal = await this.authenticate(token);
+    return {
+      id: principal.id,
+      email: principal.email,
+      name: principal.name,
+      role: principal.role,
+      roleName: principal.roleName,
+      workspaceId: principal.workspaceId,
+      effectivePermissions: principal.effectivePermissions,
+      mustChangePassword: principal.mustChangePassword,
+      isProtectedOwner: principal.isProtectedOwner,
+      isSuperAdmin: principal.isSuperAdmin,
+      locationScope: principal.locationScope,
+      departmentScope: principal.departmentScope,
+      recordScope: principal.recordScope,
+      status: principal.status,
+      accessExpiresAt: principal.accessExpiresAt,
+      designation: principal.designation,
+      department: principal.department,
+    } as WorkspaceUser;
+  }
+
+  async list(
+    section: WorkspaceSection,
+    principal?: AuthenticatedPrincipal,
+  ): Promise<WorkspaceRecord[]> {
+    const perms = sectionPerms(section);
+    if (principal && !hasPermission(principal, perms.view)) {
+      throw new ForbiddenException(
+        `You do not have permission (${perms.view}) to view ${section}.`,
+      );
+    }
     await this.ready();
     const rows = await this.db
       .collection(RECORDS)
       .find({ section })
       .sort({ createdAt: -1 })
-      .limit(200)
+      .limit(principal ? 2000 : 200)
       .toArray();
     const visible = isDemoDataEnabled()
       ? rows
@@ -285,10 +415,32 @@ export class WorkspaceService {
               }),
           )
         : shown;
-    return cases.map(toRecord);
+    if (!principal) {
+      return cases.map(toRecord);
+    }
+    const hierarchy = getDefaultLocationHierarchy();
+    return cases
+      .filter((row) =>
+        authorizeRecordAccess(principal, row, {
+          permission: perms.view,
+          confidentialPermission: perms.confidential,
+          hierarchy,
+        }).allowed,
+      )
+      .slice(0, 200)
+      .map(toRecord);
   }
 
-  async savedRecords(section: WorkspaceSection): Promise<WorkspaceRecord[]> {
+  async savedRecords(
+    section: WorkspaceSection,
+    principal?: AuthenticatedPrincipal,
+  ): Promise<WorkspaceRecord[]> {
+    const perms = sectionPerms(section);
+    if (principal && !hasPermission(principal, perms.view)) {
+      throw new ForbiddenException(
+        `You do not have permission (${perms.view}) to view ${section}.`,
+      );
+    }
     await this.ready();
     const rows = await this.db
       .collection(RECORDS)
@@ -308,7 +460,19 @@ export class WorkspaceService {
               }),
           )
         : visible;
-    return shown.map(toRecord);
+    if (!principal) {
+      return shown.map(toRecord);
+    }
+    const hierarchy = getDefaultLocationHierarchy();
+    return shown
+      .filter((row) =>
+        authorizeRecordAccess(principal, row, {
+          permission: perms.view,
+          confidentialPermission: perms.confidential,
+          hierarchy,
+        }).allowed,
+      )
+      .map(toRecord);
   }
 
   async create(
@@ -319,7 +483,34 @@ export class WorkspaceService {
       status?: string;
       createdBy: string;
     } & CaseInput,
+    principal?: AuthenticatedPrincipal,
   ): Promise<WorkspaceRecord> {
+    if (principal) {
+      const perms = sectionPerms(input.section);
+      if (!hasPermission(principal, perms.create)) {
+        throw new ForbiddenException(
+          `You do not have permission (${perms.create}) to create ${input.section}.`,
+        );
+      }
+      if (principal.locationScope.mode !== 'workspace') {
+        const hierarchy = getDefaultLocationHierarchy();
+        if (!recordMatchesLocationScope(principal.locationScope, input, hierarchy)) {
+          throw new ForbiddenException(
+            'You cannot create a record outside your assigned geographical scope.',
+          );
+        }
+      }
+      if (principal.departmentScope.mode === 'selected') {
+        const deptCheck = recordMatchesDepartmentScope(principal.departmentScope, {
+          department: (input as Record<string, unknown>).followUpDepartment,
+        });
+        if (!deptCheck && (input as Record<string, unknown>).followUpDepartment) {
+          throw new ForbiddenException(
+            'You cannot create a record for an unassigned department.',
+          );
+        }
+      }
+    }
     await this.ready();
     const createdAt = new Date().toISOString();
     const visitor = (CASE_SECTIONS as readonly string[]).includes(
@@ -327,12 +518,14 @@ export class WorkspaceService {
     );
     const doc = {
       section: input.section,
+      workspaceId: principal?.workspaceId || 'default',
       title: (visitor ? input.fullName || '' : input.title || '').trim(),
       detail: (input.detail || (visitor ? caseDetail(input) : '')).trim(),
       status:
         (visitor ? input.resolutionStatus : input.status || 'Open') || 'Open',
       createdAt,
-      createdBy: input.createdBy,
+      createdBy: principal?.email || input.createdBy,
+      ...(principal ? { createdByUserId: principal.id } : {}),
       ...(visitor ? storedCase(input) : simpleStored(input)),
       ...((TRACKED_SECTIONS as readonly string[]).includes(input.section)
         ? {
@@ -346,25 +539,81 @@ export class WorkspaceService {
     return toRecord({ ...doc, _id: inserted.insertedId });
   }
 
-  async update(id: string, input: CaseInput): Promise<WorkspaceRecord> {
+  async update(
+    id: string,
+    input: CaseInput,
+    principal?: AuthenticatedPrincipal,
+  ): Promise<WorkspaceRecord> {
     await this.ready();
     const existing = await this.storedRecord(id);
+    const section = String(existing.section || '') as WorkspaceSection;
+    if (principal) {
+      const perms = sectionPerms(section);
+      const decision = authorizeRecordAccess(principal, existing, {
+        permission: perms.update,
+        ownPermission: perms.updateOwn,
+        confidentialPermission: perms.confidential,
+      });
+      if (!decision.allowed) {
+        throw new ForbiddenException(
+          'You are not authorized to update this record.',
+        );
+      }
+      if (principal.locationScope.mode !== 'workspace') {
+        const nextLoc = {
+          assemblyConstituency:
+            input.assemblyConstituency ?? existing.assemblyConstituency,
+          mandal: input.mandal ?? existing.mandal,
+          village: input.village ?? existing.village,
+        };
+        if (
+          !recordMatchesLocationScope(
+            principal.locationScope,
+            nextLoc,
+            getDefaultLocationHierarchy(),
+          )
+        ) {
+          throw new ForbiddenException(
+            'You cannot move a record outside your assigned geographical scope.',
+          );
+        }
+      }
+    }
     const visitor = (CASE_SECTIONS as readonly string[]).includes(
       String(existing.section || ''),
     );
+    const patch = {
+      ...(visitor ? storedCase(input) : simpleStored(input)),
+      ...(principal
+        ? { updatedBy: principal.email, updatedAt: new Date().toISOString() }
+        : {}),
+    };
     const saved = await this.db
       .collection(RECORDS)
-      .findOneAndUpdate(
-        { _id: asId(id) },
-        { $set: visitor ? storedCase(input) : simpleStored(input) },
-      );
+      .findOneAndUpdate({ _id: asId(id) }, { $set: patch });
     if (!saved) throw new NotFoundException('Record not found');
     return toRecord({ ...existing, ...saved });
   }
 
-  async remove(id: string): Promise<{ deleted: true }> {
+  async remove(
+    id: string,
+    principal?: AuthenticatedPrincipal,
+  ): Promise<{ deleted: true }> {
     await this.ready();
-    await this.storedRecord(id);
+    const existing = await this.storedRecord(id);
+    if (principal) {
+      const section = String(existing.section || '') as WorkspaceSection;
+      const perms = sectionPerms(section);
+      const decision = authorizeRecordAccess(principal, existing, {
+        permission: perms.delete,
+        confidentialPermission: perms.confidential,
+      });
+      if (!decision.allowed) {
+        throw new ForbiddenException(
+          'You are not authorized to delete this record.',
+        );
+      }
+    }
     const result = await this.db
       .collection(RECORDS)
       .deleteOne({ _id: asId(id) });
@@ -392,9 +641,23 @@ export class WorkspaceService {
     return existing;
   }
 
-  async get(id: string): Promise<WorkspaceRecord> {
+  async get(
+    id: string,
+    principal?: AuthenticatedPrincipal,
+  ): Promise<WorkspaceRecord> {
     await this.ready();
     let doc = await this.readRecord(id);
+    if (principal) {
+      const section = String(doc.section || '') as WorkspaceSection;
+      const perms = sectionPerms(section);
+      const decision = authorizeRecordAccess(principal, doc, {
+        permission: perms.view,
+        confidentialPermission: perms.confidential,
+      });
+      if (!decision.allowed) {
+        throw new ForbiddenException('You do not have access to this record.');
+      }
+    }
     if (id.startsWith('demo-') || isDemoDoc(doc)) {
       const record = toRecord(doc);
       if (
@@ -433,9 +696,21 @@ export class WorkspaceService {
 
   async approve(
     id: string,
+    principal?: AuthenticatedPrincipal,
   ): Promise<{ record: WorkspaceRecord; notice: string }> {
     await this.ready();
     const existing = await this.readRecord(id);
+    if (principal) {
+      const decision = authorizeRecordAccess(principal, existing, {
+        permission: 'grievances.approve',
+        confidentialPermission: 'grievances.confidential',
+      });
+      if (!decision.allowed) {
+        throw new ForbiddenException(
+          'You are not authorized to approve this grievance.',
+        );
+      }
+    }
     if (String(existing.section || '') !== 'grievances')
       throw new BadRequestException('Only a grievance can be approved');
     if (id.startsWith('demo-') || isDemoDoc(existing))
@@ -580,9 +855,22 @@ export class WorkspaceService {
       extractedText?: string;
       structuredData?: GrievanceExtractedData;
     },
+    principal?: AuthenticatedPrincipal,
   ): Promise<{ document: GrievanceDocument; record: WorkspaceRecord }> {
     await this.ready();
     const raw = await this.storedRecord(id);
+    if (principal) {
+      const decision = authorizeRecordAccess(principal, raw, {
+        permission: 'grievances.upload',
+        alternativePermissions: ['records.upload'],
+        confidentialPermission: 'grievances.confidential',
+      });
+      if (!decision.allowed) {
+        throw new ForbiddenException(
+          'You are not authorized to upload documents to this grievance.',
+        );
+      }
+    }
     if (String(raw.section || '') !== 'grievances') {
       throw new BadRequestException(
         'Document scanning is only supported for grievances.',
@@ -674,9 +962,22 @@ export class WorkspaceService {
   async getDocumentFile(
     recordId: string,
     docId: string,
+    principal?: AuthenticatedPrincipal,
   ): Promise<{ filename: string; mimeType: string; buffer: Buffer }> {
     await this.ready();
     const raw = await this.readRecord(recordId);
+    if (principal) {
+      const decision = authorizeRecordAccess(principal, raw, {
+        permission: 'grievances.download',
+        alternativePermissions: ['records.download', 'projects.download'],
+        confidentialPermission: 'grievances.confidential',
+      });
+      if (!decision.allowed) {
+        throw new ForbiddenException(
+          'You are not authorized to download this document.',
+        );
+      }
+    }
     const docs = (raw.scannedDocuments || raw.documents) as
       Array<Record<string, unknown>> | undefined;
     if (!Array.isArray(docs)) {
@@ -700,9 +1001,23 @@ export class WorkspaceService {
   async removeDocumentFromGrievance(
     recordId: string,
     docId: string,
+    principal?: AuthenticatedPrincipal,
   ): Promise<WorkspaceRecord> {
     await this.ready();
     const raw = await this.storedRecord(recordId);
+    if (principal) {
+      const decision = authorizeRecordAccess(principal, raw, {
+        permission: 'grievances.update',
+        ownPermission: 'grievances.update_own',
+        alternativePermissions: ['grievances.delete'],
+        confidentialPermission: 'grievances.confidential',
+      });
+      if (!decision.allowed) {
+        throw new ForbiddenException(
+          'You are not authorized to remove documents from this grievance.',
+        );
+      }
+    }
     const existingDocs = Array.isArray(raw.scannedDocuments)
       ? (raw.scannedDocuments as Array<Record<string, unknown>>)
       : Array.isArray(raw.documents)
@@ -727,9 +1042,22 @@ export class WorkspaceService {
   async applyExtractedDataToGrievance(
     recordId: string,
     docId: string,
+    principal?: AuthenticatedPrincipal,
   ): Promise<WorkspaceRecord> {
     await this.ready();
     const raw = await this.storedRecord(recordId);
+    if (principal) {
+      const decision = authorizeRecordAccess(principal, raw, {
+        permission: 'grievances.update',
+        ownPermission: 'grievances.update_own',
+        confidentialPermission: 'grievances.confidential',
+      });
+      if (!decision.allowed) {
+        throw new ForbiddenException(
+          'You are not authorized to modify this grievance.',
+        );
+      }
+    }
     const existingDocs = (raw.scannedDocuments || raw.documents) as
       Array<Record<string, unknown>> | undefined;
     const match = Array.isArray(existingDocs)
@@ -1032,19 +1360,61 @@ export class WorkspaceService {
     return await this.get(existing.id);
   }
 
-  async reportFile(id: string): Promise<{ name: string; bytes: Buffer }> {
-    const row = reportOf(await this.get(id));
+  async reportFile(
+    id: string,
+    principal?: AuthenticatedPrincipal,
+  ): Promise<{ name: string; bytes: Buffer }> {
+    const raw = await this.readRecord(id);
+    if (principal) {
+      const section = String(raw.section || '') as WorkspaceSection;
+      const dlPerm =
+        section === 'projects' ? 'projects.download' : 'grievances.download';
+      const decision = authorizeRecordAccess(principal, raw, {
+        permission: dlPerm,
+        alternativePermissions: ['records.download', 'reports.export'],
+        confidentialPermission:
+          section === 'grievances' ? 'grievances.confidential' : undefined,
+      });
+      if (!decision.allowed) {
+        throw new ForbiddenException(
+          'You are not authorized to export this record.',
+        );
+      }
+    }
+    const row = reportOf(await this.get(id, principal));
     return { name: fileName(row.title, 'pdf'), bytes: reportPdf(row) };
   }
 
   async reportBundle(
     section: 'grievances' | 'projects',
     format: 'pdf' | 'xlsx',
+    principal?: AuthenticatedPrincipal,
   ): Promise<{ name: string; type: string; bytes: Buffer }> {
+    if (principal) {
+      const expPerm =
+        section === 'projects' ? 'projects.export' : 'grievances.export';
+      if (!hasAnyPermission(principal, [expPerm, 'reports.export'])) {
+        throw new ForbiddenException(
+          `You are not authorized to export ${section}.`,
+        );
+      }
+    }
     await this.ready();
-    const rows = (await this.list(section))
+    const rows = (await this.list(section, principal))
       .filter((row) => !row.id.startsWith('demo-'))
       .map((row) => reportOf(row));
+    if (principal && this.iam) {
+      await this.iam.recordAudit({
+        actorUserId: principal.id,
+        actorEmail: principal.email,
+        targetId: `${section}:${format}`,
+        targetType: 'export',
+        workspaceId: principal.workspaceId,
+        action: 'export.performed',
+        outcome: 'success',
+        updatedValues: { section, format, count: rows.length },
+      });
+    }
     if (format === 'xlsx') {
       return {
         name: `${section}-reports.xlsx`,
@@ -1071,7 +1441,7 @@ export class WorkspaceService {
     return toRecord(doc);
   }
 
-  async summary(): Promise<{
+  async summary(principal?: AuthenticatedPrincipal): Promise<{
     counts: Record<WorkspaceSection, number>;
     open: number;
     news: number;
@@ -1081,6 +1451,70 @@ export class WorkspaceService {
     engine: 'postgresql';
   }> {
     await this.ready();
+
+    if (principal) {
+      const rows = await this.db
+        .collection(RECORDS)
+        .find({})
+        .limit(5000)
+        .toArray();
+      const visible = isDemoDataEnabled()
+        ? rows
+        : rows.filter((row) => !isDemoDoc(row));
+      const hierarchy = getDefaultLocationHierarchy();
+      const counts = {} as Record<WorkspaceSection, number>;
+      let open = 0;
+
+      for (const s of WORKSPACE_SECTIONS) {
+        const perms = sectionPerms(s);
+        if (!hasPermission(principal, perms.view)) {
+          counts[s] = 0;
+          continue;
+        }
+        const secRows = visible.filter((row) => {
+          if (String(row.section || '') !== s) return false;
+          if (
+            s === 'grievances' &&
+            isMenuFiling({
+              title: String(row.title || ''),
+              fullName: String(row.fullName || ''),
+              srNumber: String(row.srNumber || ''),
+            })
+          ) {
+            return false;
+          }
+          return authorizeRecordAccess(principal, row, {
+            permission: perms.view,
+            confidentialPermission: perms.confidential,
+            hierarchy,
+          }).allowed;
+        });
+        counts[s] = secRows.length;
+        for (const r of secRows) {
+          const st = String(r.status || '');
+          if (st === 'Open' || st === 'Pending' || st === 'In progress') {
+            open += 1;
+          }
+        }
+      }
+
+      const news = hasPermission(principal, 'news.view')
+        ? await this.db
+            .collection(this.db.articlesCollectionName)
+            .countDocuments({})
+            .catch(() => 0)
+        : 0;
+
+      return {
+        counts,
+        open,
+        news,
+        mongo: true,
+        database_ok: true,
+        database: this.db.dbName,
+        engine: 'postgresql',
+      };
+    }
 
     try {
       const rows = await this.db.query<{

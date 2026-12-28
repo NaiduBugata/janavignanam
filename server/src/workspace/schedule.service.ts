@@ -56,6 +56,16 @@ import {
   renderSchedulePngSet,
   type RenderedScheduleImageSet,
 } from './schedule-image';
+import { IamService } from '../iam/iam.service';
+import {
+  hasAnyPermission,
+  hasPermission,
+  type AuthenticatedPrincipal,
+} from '../iam/iam.policy';
+import {
+  getDefaultLocationHierarchy,
+  recordMatchesLocationScope,
+} from '../iam/iam-locations';
 
 const RECORDS = 'jv_records';
 const SEND_LOGS = 'schedule_send_logs';
@@ -86,7 +96,28 @@ function assertWorkspace(user?: ScheduleUserContext): string {
   return ws;
 }
 
+function isPrincipal(
+  user?: ScheduleUserContext,
+): user is ScheduleUserContext & AuthenticatedPrincipal {
+  return Boolean(
+    user &&
+      'effectivePermissions' in user &&
+      Array.isArray(
+        (user as unknown as { effectivePermissions?: unknown })
+          .effectivePermissions,
+      ),
+  );
+}
+
 function assertCanView(user?: ScheduleUserContext): string {
+  if (isPrincipal(user)) {
+    if (!hasPermission(user, 'schedule.view')) {
+      throw new ForbiddenException(
+        'You do not have permission (schedule.view) to view schedules.',
+      );
+    }
+    return assertWorkspace(user);
+  }
   if (!canViewSchedule(user)) {
     throw new ForbiddenException(
       'You are not authorized to view schedules. Contact an administrator to assign your schedule role.',
@@ -95,7 +126,19 @@ function assertCanView(user?: ScheduleUserContext): string {
   return assertWorkspace(user);
 }
 
-function assertCanEdit(user?: ScheduleUserContext): string {
+function assertCanEdit(
+  user?: ScheduleUserContext,
+  action: 'create' | 'update' = 'create',
+): string {
+  if (isPrincipal(user)) {
+    const perm = action === 'update' ? 'schedule.update' : 'schedule.create';
+    if (!hasPermission(user, perm)) {
+      throw new ForbiddenException(
+        `You do not have permission (${perm}) to ${action} schedules.`,
+      );
+    }
+    return assertWorkspace(user);
+  }
   if (!canEditSchedule(user)) {
     throw new ForbiddenException(
       'You are not authorized to create or edit schedules.',
@@ -104,13 +147,56 @@ function assertCanEdit(user?: ScheduleUserContext): string {
   return assertWorkspace(user);
 }
 
+function assertCanGenerateImage(user?: ScheduleUserContext): string {
+  if (isPrincipal(user)) {
+    if (!hasAnyPermission(user, ['schedule.generate_image', 'schedule.share_whatsapp'])) {
+      throw new ForbiddenException(
+        'You do not have permission (schedule.generate_image) to generate schedule images.',
+      );
+    }
+    return assertWorkspace(user);
+  }
+  if (!canViewSchedule(user)) {
+    throw new ForbiddenException(
+      'You are not authorized to generate schedule images.',
+    );
+  }
+  return assertWorkspace(user);
+}
+
 function assertCanSend(user?: ScheduleUserContext): string {
+  if (isPrincipal(user)) {
+    if (!hasPermission(user, 'schedule.share_whatsapp')) {
+      throw new ForbiddenException(
+        'You do not have permission (schedule.share_whatsapp) to share schedules via WhatsApp.',
+      );
+    }
+    return assertWorkspace(user);
+  }
   if (!canSendSchedule(user)) {
     throw new ForbiddenException(
       'You are not authorized to send schedules via WhatsApp.',
     );
   }
   return assertWorkspace(user);
+}
+
+function scheduleMatchesUserLocation(
+  item: ScheduleItem,
+  user?: ScheduleUserContext,
+): boolean {
+  if (!isPrincipal(user) || user.locationScope.mode === 'workspace') {
+    return true;
+  }
+  return recordMatchesLocationScope(
+    user.locationScope,
+    {
+      assemblyConstituency: item.constituency,
+      mandal: item.mandal,
+      village: item.village,
+    },
+    getDefaultLocationHierarchy(),
+  );
 }
 
 export interface ListSchedulesResult {
@@ -340,6 +426,7 @@ export class ScheduleService implements OnModuleInit {
   constructor(
     private readonly db: DatabaseService,
     @Optional() private readonly config?: ConfigService,
+    @Optional() private readonly iam?: IamService,
   ) {}
 
   private effectiveEnv(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -453,7 +540,9 @@ export class ScheduleService implements OnModuleInit {
     const limit = Math.min(200, Math.max(1, Math.floor(Number(params.limit) || 50)));
 
     const docs = await this.loadRawScheduleDocs(workspaceId);
-    const all = docs.map(toScheduleItem);
+    const all = docs
+      .map(toScheduleItem)
+      .filter((item) => scheduleMatchesUserLocation(item, params.user));
 
     let filtered: ScheduleItem[];
     if (explicitDate) {
@@ -522,7 +611,8 @@ export class ScheduleService implements OnModuleInit {
     user: ScheduleUserContext,
   ): Promise<ScheduleItem[]> {
     const workspaceId = assertCanView(user);
-    return this.getSchedulesForDate(date, workspaceId);
+    const items = await this.getSchedulesForDate(date, workspaceId);
+    return items.filter((item) => scheduleMatchesUserLocation(item, user));
   }
 
   async getScheduleById(
@@ -550,20 +640,43 @@ export class ScheduleService implements OnModuleInit {
     user: ScheduleUserContext,
   ): Promise<ScheduleItem> {
     const workspaceId = assertCanView(user);
-    return this.getScheduleById(id, workspaceId);
+    const item = await this.getScheduleById(id, workspaceId);
+    if (!scheduleMatchesUserLocation(item, user)) {
+      throw new ForbiddenException(
+        'You do not have geographical access to this schedule.',
+      );
+    }
+    return item;
   }
 
   async createSchedule(
     input: ScheduleInput,
     user: ScheduleUserContext,
   ): Promise<ScheduleSaveResult> {
-    const workspaceId = assertCanEdit(user);
+    const workspaceId = assertCanEdit(user, 'create');
     const { errors, normalized } = validateScheduleInput(input);
     if (Object.keys(errors).length) {
       throw new BadRequestException({
         message: Object.values(errors)[0],
         fieldErrors: errors,
       });
+    }
+    if (
+      isPrincipal(user) &&
+      user.locationScope.mode !== 'workspace' &&
+      !recordMatchesLocationScope(
+        user.locationScope,
+        {
+          assemblyConstituency: normalized.constituency,
+          mandal: normalized.mandal,
+          village: normalized.village,
+        },
+        getDefaultLocationHierarchy(),
+      )
+    ) {
+      throw new ForbiddenException(
+        'You cannot create a schedule outside your assigned geographical scope.',
+      );
     }
 
     await this.ensureDb();
@@ -713,7 +826,7 @@ export class ScheduleService implements OnModuleInit {
     input: ScheduleInput,
     user: ScheduleUserContext,
   ): Promise<ScheduleSaveResult> {
-    const workspaceId = assertCanEdit(user);
+    const workspaceId = assertCanEdit(user, 'update');
     await this.ensureDb();
     return this.withWriteLock(`update:${workspaceId}:${id}`, async () => {
     const coll = this.db.collection(RECORDS);
@@ -728,6 +841,11 @@ export class ScheduleService implements OnModuleInit {
     const existingItem = toScheduleItem(existingDoc);
     if (existingItem.workspaceId !== workspaceId) {
       throw new ForbiddenException('You do not have access to this schedule.');
+    }
+    if (!scheduleMatchesUserLocation(existingItem, user)) {
+      throw new ForbiddenException(
+        'You do not have geographical access to edit this schedule.',
+      );
     }
 
     // Legacy records may not have a start time initially; allow empty only if preserving untimed legacy record
@@ -830,6 +948,7 @@ export class ScheduleService implements OnModuleInit {
     date?: string;
     scheduleId?: string;
     workspaceId: string;
+    user?: ScheduleUserContext;
   }): Promise<{
     date: string;
     events: PublicScheduleEvent[];
@@ -844,6 +963,11 @@ export class ScheduleService implements OnModuleInit {
         throw new BadRequestException('scheduleId is required when sharing an individual schedule.');
       }
       const item = await this.getScheduleById(params.scheduleId, workspaceId);
+      if (!scheduleMatchesUserLocation(item, params.user)) {
+        throw new ForbiddenException(
+          'You do not have geographical access to this schedule.',
+        );
+      }
       const date = item.scheduleDate || dateInIndia();
       return {
         date,
@@ -855,7 +979,9 @@ export class ScheduleService implements OnModuleInit {
     }
 
     const date = params.date && isValidIsoDate(params.date) ? params.date : dateInIndia();
-    const items = await this.getSchedulesForDate(date, workspaceId);
+    const items = (await this.getSchedulesForDate(date, workspaceId)).filter(
+      (item) => scheduleMatchesUserLocation(item, params.user),
+    );
     return {
       date,
       events: items.map(toPublicScheduleEvent),
@@ -882,7 +1008,7 @@ export class ScheduleService implements OnModuleInit {
     templates: RenderedScheduleImageSet[];
   }> {
     const workspaceId = params.user
-      ? assertCanView(params.user)
+      ? assertCanGenerateImage(params.user)
       : (params.workspaceId || '').trim();
     if (!workspaceId) throw new ForbiddenException('Workspace assignment is required.');
     const resolved = await this.resolveEventsForShare({
@@ -919,7 +1045,7 @@ export class ScheduleService implements OnModuleInit {
     workspaceId?: string;
   }): Promise<RenderedScheduleImageSet> {
     const workspaceId = params.user
-      ? assertCanView(params.user)
+      ? assertCanGenerateImage(params.user)
       : (params.workspaceId || '').trim();
     if (!workspaceId) throw new ForbiddenException('Workspace assignment is required.');
     const resolved = await this.resolveEventsForShare({
@@ -1621,6 +1747,24 @@ export class ScheduleService implements OnModuleInit {
         usedTemplate: anyUsedTemplate,
       };
       const inserted = await this.db.collection(SEND_LOGS).insertOne(entry);
+      if (this.iam && isPrincipal(user)) {
+        await this.iam.recordAudit({
+          actorUserId: user.id,
+          actorEmail: user.email,
+          targetId: String(inserted.insertedId || rendered.date),
+          targetType: 'schedule_whatsapp',
+          workspaceId,
+          action: 'schedule.share_whatsapp',
+          outcome: status === 'accepted' ? 'success' : 'failure',
+          updatedValues: {
+            mode: req.mode,
+            date: rendered.date,
+            templateId: rendered.templateId,
+            recipientMasked: entry.recipientMasked,
+            status,
+          },
+        });
+      }
       return this.toSendLog({ ...entry, _id: inserted.insertedId });
     });
   }

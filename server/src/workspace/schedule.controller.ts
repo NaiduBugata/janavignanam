@@ -62,7 +62,7 @@ export class ScheduleController {
     @Query('limit') limit = '50',
     @Headers('authorization') authorization?: string,
   ) {
-    const user = await this.workspace.me(bearer(authorization));
+    const user = await this.workspace.authenticate(bearer(authorization));
     return this.schedules.listSchedules({
       view,
       date: date || undefined,
@@ -77,7 +77,7 @@ export class ScheduleController {
     @Query('date') date: string,
     @Headers('authorization') authorization?: string,
   ) {
-    const user = await this.workspace.me(bearer(authorization));
+    const user = await this.workspace.authenticate(bearer(authorization));
     const items = await this.schedules.getSchedulesForDateAuthorized(date, user);
     return { date, items };
   }
@@ -90,7 +90,7 @@ export class ScheduleController {
     @Query('template') template = '1',
     @Headers('authorization') authorization?: string,
   ) {
-    const user = await this.workspace.me(bearer(authorization));
+    const user = await this.workspace.authenticate(bearer(authorization));
     return this.schedules.getShareMeta({
       mode: mode === 'single' ? 'single' : 'daily',
       date: date || undefined,
@@ -108,7 +108,7 @@ export class ScheduleController {
     @Query('template') template = 'all',
     @Headers('authorization') authorization?: string,
   ) {
-    const user = await this.workspace.me(bearer(authorization));
+    const user = await this.workspace.authenticate(bearer(authorization));
     const templateId =
       template && template !== 'all' ? Number(template) || 1 : undefined;
     return this.schedules.getSharePreviews({
@@ -131,7 +131,7 @@ export class ScheduleController {
     @Headers('authorization') authorization: string | undefined,
     @Res() res: Response,
   ) {
-    const user = await this.workspace.me(bearer(authorization));
+    const user = await this.workspace.authenticate(bearer(authorization));
     const rendered = await this.schedules.renderScheduleImages({
       mode: mode === 'single' ? 'single' : 'daily',
       date: date || undefined,
@@ -158,7 +158,7 @@ export class ScheduleController {
 
   @Get('share/logs')
   async shareLogs(@Headers('authorization') authorization?: string) {
-    const user = await this.workspace.me(bearer(authorization));
+    const user = await this.workspace.authenticate(bearer(authorization));
     return this.schedules.listSendLogs(user);
   }
 
@@ -167,7 +167,7 @@ export class ScheduleController {
     @Body() body: Record<string, unknown>,
     @Headers('authorization') authorization?: string,
   ) {
-    const user = await this.workspace.me(bearer(authorization));
+    const user = await this.workspace.authenticate(bearer(authorization));
     const templateId = Number(body?.templateId);
     if (!Number.isInteger(templateId) || templateId < 1 || templateId > 5) {
       throw new BadRequestException('Template ID must be an integer between 1 and 5.');
@@ -194,7 +194,7 @@ export class ScheduleController {
     @Param('id') id: string,
     @Headers('authorization') authorization?: string,
   ) {
-    const user = await this.workspace.me(bearer(authorization));
+    const user = await this.workspace.authenticate(bearer(authorization));
     return this.schedules.getScheduleByIdAuthorized(id, user);
   }
 
@@ -203,7 +203,7 @@ export class ScheduleController {
     @Body() body: Record<string, unknown>,
     @Headers('authorization') authorization?: string,
   ) {
-    const user = await this.workspace.me(bearer(authorization));
+    const user = await this.workspace.authenticate(bearer(authorization));
     return this.schedules.createSchedule(sanitizeScheduleBody(body), user);
   }
 
@@ -213,7 +213,7 @@ export class ScheduleController {
     @Body() body: Record<string, unknown>,
     @Headers('authorization') authorization?: string,
   ) {
-    const user = await this.workspace.me(bearer(authorization));
+    const user = await this.workspace.authenticate(bearer(authorization));
     return this.schedules.updateSchedule(id, sanitizeScheduleBody(body), user);
   }
 }

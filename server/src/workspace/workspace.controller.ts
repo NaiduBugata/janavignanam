@@ -3,9 +3,11 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Headers,
   Logger,
+  Optional,
   Param,
   Patch,
   Post,
@@ -14,6 +16,7 @@ import {
   UnauthorizedException,
   UploadedFile,
   UploadedFiles,
+  UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import {
@@ -38,6 +41,21 @@ import {
   GrokScannerService,
   matchIssueCategories,
 } from './grok-scanner.service';
+import { IamService } from '../iam/iam.service';
+import { IamAuthGuard } from '../iam/iam.guard';
+import { RequireAnyPermission, RequirePermissions } from '../iam/iam.decorators';
+import {
+  hasAnyPermission,
+  hasPermission,
+} from '../iam/iam.policy';
+import {
+  getDefaultLocationHierarchy,
+  recordMatchesLocationScope,
+} from '../iam/iam-locations';
+import {
+  AcceptInvitationDto,
+  ChangePasswordDto,
+} from '../iam/iam.dto';
 
 @Controller('api/workspace')
 export class WorkspaceController {
@@ -47,16 +65,50 @@ export class WorkspaceController {
     private readonly workspace: WorkspaceService,
     private readonly grokScanner: GrokScannerService,
     private readonly news: NewsService,
+    @Optional() private readonly iam?: IamService,
   ) {}
 
   @Post('register')
-  register(@Body() body: RegisterDto) {
-    return this.workspace.register(body.email, body.password, body.name);
+  register(@Body() _body: RegisterDto) {
+    throw new ForbiddenException(
+      'Public self-registration is disabled. Contact your workspace administrator for an invitation.',
+    );
   }
 
   @Post('login')
-  login(@Body() body: LoginDto) {
-    return this.workspace.login(body.email, body.password);
+  login(
+    @Body() body: LoginDto,
+    @Headers('user-agent') userAgent?: string,
+  ) {
+    return this.workspace.login(body.email, body.password, userAgent || '');
+  }
+
+  @Post('logout')
+  logout(@Headers('authorization') authorization?: string) {
+    return this.workspace.logout(bearer(authorization));
+  }
+
+  @Post('invitations/accept')
+  acceptInvitation(
+    @Body() body: AcceptInvitationDto,
+    @Headers('user-agent') userAgent?: string,
+  ) {
+    if (!this.iam) {
+      throw new ForbiddenException('Invitation service unavailable.');
+    }
+    return this.iam.acceptInvitation(body, userAgent || '');
+  }
+
+  @Post('change-password')
+  async changePassword(
+    @Body() body: ChangePasswordDto,
+    @Headers('authorization') authorization?: string,
+  ) {
+    if (!this.iam) {
+      throw new ForbiddenException('Password management unavailable.');
+    }
+    const principal = await this.workspace.authenticate(bearer(authorization));
+    return this.iam.changePassword(principal, body);
   }
 
   @Get('me')
@@ -65,13 +117,13 @@ export class WorkspaceController {
   }
 
   @Get('summary')
-  summary(@Headers('authorization') authorization?: string) {
-    this.workspace.verify(bearer(authorization));
-    return this.workspace.summary();
+  async summary(@Headers('authorization') authorization?: string) {
+    const principal = await this.workspace.authenticate(bearer(authorization));
+    return this.workspace.summary(principal);
   }
 
   @Get('contacts')
-  contacts(
+  async contacts(
     @Query('q') q = '',
     @Query('division') division = '',
     @Query('assembly') assembly = '',
@@ -80,7 +132,26 @@ export class WorkspaceController {
     @Query('page') page = '1',
     @Headers('authorization') authorization?: string,
   ) {
-    this.workspace.verify(bearer(authorization));
+    const principal = await this.workspace.authenticate(bearer(authorization));
+    if (!hasPermission(principal, 'constituency.view')) {
+      throw new ForbiddenException(
+        'You do not have permission (constituency.view) to access constituency contacts.',
+      );
+    }
+    const hierarchy = getDefaultLocationHierarchy();
+    const scopeFilter =
+      principal.locationScope.mode !== 'workspace'
+        ? (row: { assembly?: string; mandal?: string; village?: string }) =>
+            recordMatchesLocationScope(
+              principal.locationScope,
+              {
+                assemblyConstituency: row.assembly || '',
+                mandal: row.mandal || '',
+                village: row.village || '',
+              },
+              hierarchy,
+            )
+        : undefined;
     return queryContacts({
       q,
       division,
@@ -88,19 +159,20 @@ export class WorkspaceController {
       mandal,
       role,
       page: Number(page) || 1,
+      scopeFilter,
     });
   }
 
   @Get('records')
-  records(
+  async records(
     @Query('section') section: string,
     @Headers('authorization') authorization?: string,
   ) {
-    this.workspace.verify(bearer(authorization));
+    const principal = await this.workspace.authenticate(bearer(authorization));
     if (!WORKSPACE_SECTIONS.includes(section as WorkspaceSection)) {
       throw new UnauthorizedException('Unknown section');
     }
-    return this.workspace.list(section as WorkspaceSection);
+    return this.workspace.list(section as WorkspaceSection, principal);
   }
 
   @Get('reports/briefing')
@@ -109,11 +181,39 @@ export class WorkspaceController {
     @Headers('authorization') authorization: string | undefined,
     @Res() res: Response,
   ) {
-    this.workspace.verify(bearer(authorization));
+    const principal = await this.workspace.authenticate(bearer(authorization));
+    if (format === 'pdf') {
+      if (
+        !hasAnyPermission(principal, [
+          'reports.export',
+          'grievances.export',
+          'projects.export',
+        ])
+      ) {
+        throw new ForbiddenException(
+          'You do not have permission to export briefing PDFs.',
+        );
+      }
+    } else if (!hasAnyPermission(principal, ['reports.view', 'reports.export'])) {
+      throw new ForbiddenException(
+        'You do not have permission (reports.view) to view briefings.',
+      );
+    }
+
+    const canGrievances = hasPermission(principal, 'grievances.view');
+    const canEvents = hasPermission(principal, 'events.view');
+    const canNews = hasPermission(principal, 'news.view');
+
     const [grievances, events, news] = await Promise.all([
-      this.workspace.savedRecords('grievances'),
-      this.workspace.savedRecords('events'),
-      this.news.collectedProblems(),
+      canGrievances
+        ? this.workspace.savedRecords('grievances', principal)
+        : Promise.resolve([]),
+      canEvents
+        ? this.workspace.savedRecords('events', principal)
+        : Promise.resolve([]),
+      canNews
+        ? this.news.collectedProblems()
+        : Promise.resolve({ articles: 0, problemsCollected: 0, byCategory: [] }),
     ]);
     const briefing = buildBriefing({
       generatedOn: new Date().toISOString().slice(0, 10),
@@ -122,6 +222,18 @@ export class WorkspaceController {
       events,
     });
     if (format === 'pdf') {
+      if (this.iam) {
+        await this.iam.recordAudit({
+          actorUserId: principal.id,
+          actorEmail: principal.email,
+          targetId: 'briefing:pdf',
+          targetType: 'export',
+          workspaceId: principal.workspaceId,
+          action: 'export.performed',
+          outcome: 'success',
+          updatedValues: { section: 'briefing', format: 'pdf' },
+        });
+      }
       sendFile(res, 'one-page-report.pdf', 'application/pdf', briefingPdf(briefing));
       return;
     }
@@ -129,109 +241,134 @@ export class WorkspaceController {
   }
 
   @Get('reports/export')
+  @UseGuards(IamAuthGuard)
+  @RequireAnyPermission('grievances.export', 'projects.export', 'reports.export')
   async export(
     @Query('section') section: string,
     @Query('format') format: string,
     @Headers('authorization') authorization: string | undefined,
     @Res() res: Response,
   ) {
-    this.workspace.verify(bearer(authorization));
+    const principal = await this.workspace.authenticate(bearer(authorization));
     if (section !== 'grievances' && section !== 'projects')
       throw new UnauthorizedException('Unknown section');
     if (format !== 'pdf' && format !== 'xlsx')
       throw new UnauthorizedException('Use pdf or xlsx');
-    const file = await this.workspace.reportBundle(section, format);
+    const file = await this.workspace.reportBundle(section, format, principal);
     sendFile(res, file.name, file.type, file.bytes);
   }
 
   @Get('records/:id/pdf')
+  @UseGuards(IamAuthGuard)
+  @RequireAnyPermission('grievances.download', 'projects.download', 'records.download', 'reports.export')
   async pdf(
     @Param('id') id: string,
     @Headers('authorization') authorization: string | undefined,
     @Res() res: Response,
   ) {
-    this.workspace.verify(bearer(authorization));
-    const file = await this.workspace.reportFile(id);
+    const principal = await this.workspace.authenticate(bearer(authorization));
+    const file = await this.workspace.reportFile(id, principal);
     sendFile(res, file.name, 'application/pdf', file.bytes);
   }
 
   @Get('records/:id')
-  one(
+  async one(
     @Param('id') id: string,
     @Headers('authorization') authorization?: string,
   ) {
-    this.workspace.verify(bearer(authorization));
-    return this.workspace.get(id);
+    const principal = await this.workspace.authenticate(bearer(authorization));
+    return this.workspace.get(id, principal);
   }
 
   @Post('records')
+  @UseGuards(IamAuthGuard)
+  @RequireAnyPermission('grievances.create', 'projects.create', 'campaigns.create', 'events.create', 'schedule.create')
   async create(
     @Body() body: CreateRecordDto,
     @Headers('authorization') authorization?: string,
   ) {
-    const user = await this.workspace.me(bearer(authorization));
-    return this.workspace.create({
-      section: body.section,
-      title: body.title,
-      detail: body.detail,
-      status: body.status,
-      createdBy: user.email,
-      srNumber: body.srNumber,
-      fullName: body.fullName,
-      contactNumber: body.contactNumber,
-      address: body.address,
-      email: body.email,
-      village: body.village,
-      mandal: body.mandal,
-      division: body.division,
-      assemblyConstituency: body.assemblyConstituency,
-      dateOfVisit: body.dateOfVisit,
-      referenceName: body.referenceName,
-      referenceNumber: body.referenceNumber,
-      categories: body.categories,
-      others: body.others,
-      actionTaken: body.actionTaken,
-      actionToBeTaken: body.actionToBeTaken,
-      assignedOfficer: body.assignedOfficer,
-      assignedOfficerPhone: body.assignedOfficerPhone,
-      issueDetail: body.issueDetail,
-      resolutionStatus: body.resolutionStatus,
-      deadline: body.deadline,
-      place: body.place,
-      visitDate: body.visitDate,
-      visitTime: body.visitTime,
-      leadPhone: body.leadPhone,
-      designation: body.designation,
-      followUpKind: body.followUpKind,
-    });
+    const principal = await this.workspace.authenticate(bearer(authorization));
+    return this.workspace.create(
+      {
+        section: body.section,
+        title: body.title,
+        detail: body.detail,
+        status: body.status,
+        createdBy: principal.email,
+        srNumber: body.srNumber,
+        fullName: body.fullName,
+        contactNumber: body.contactNumber,
+        address: body.address,
+        email: body.email,
+        village: body.village,
+        mandal: body.mandal,
+        division: body.division,
+        assemblyConstituency: body.assemblyConstituency,
+        dateOfVisit: body.dateOfVisit,
+        referenceName: body.referenceName,
+        referenceNumber: body.referenceNumber,
+        categories: body.categories,
+        others: body.others,
+        actionTaken: body.actionTaken,
+        actionToBeTaken: body.actionToBeTaken,
+        assignedOfficer: body.assignedOfficer,
+        assignedOfficerPhone: body.assignedOfficerPhone,
+        issueDetail: body.issueDetail,
+        resolutionStatus: body.resolutionStatus,
+        deadline: body.deadline,
+        place: body.place,
+        visitDate: body.visitDate,
+        visitTime: body.visitTime,
+        leadPhone: body.leadPhone,
+        designation: body.designation,
+        followUpKind: body.followUpKind,
+      },
+      principal,
+    );
   }
 
   @Post('records/:id/approve')
+  @UseGuards(IamAuthGuard)
+  @RequirePermissions('grievances.approve')
   async approve(
     @Param('id') id: string,
     @Headers('authorization') authorization?: string,
   ) {
-    await this.workspace.me(bearer(authorization));
-    return this.workspace.approve(id);
+    const principal = await this.workspace.authenticate(bearer(authorization));
+    return this.workspace.approve(id, principal);
   }
 
   @Patch('records/:id')
+  @UseGuards(IamAuthGuard)
+  @RequireAnyPermission(
+    'grievances.update',
+    'grievances.update_own',
+    'projects.update',
+    'projects.update_own',
+    'campaigns.update',
+    'campaigns.update_own',
+    'events.update',
+    'events.update_own',
+    'schedule.update',
+  )
   async update(
     @Param('id') id: string,
     @Body() body: CreateRecordDto,
     @Headers('authorization') authorization?: string,
   ) {
-    await this.workspace.me(bearer(authorization));
-    return this.workspace.update(id, body);
+    const principal = await this.workspace.authenticate(bearer(authorization));
+    return this.workspace.update(id, body, principal);
   }
 
   @Delete('records/:id')
+  @UseGuards(IamAuthGuard)
+  @RequireAnyPermission('grievances.delete', 'projects.delete', 'campaigns.delete', 'events.delete')
   async remove(
     @Param('id') id: string,
     @Headers('authorization') authorization?: string,
   ) {
-    await this.workspace.me(bearer(authorization));
-    return this.workspace.remove(id);
+    const principal = await this.workspace.authenticate(bearer(authorization));
+    return this.workspace.remove(id, principal);
   }
 
   @Post('records/:id/documents')
@@ -256,7 +393,7 @@ export class WorkspaceController {
     },
     @Headers('authorization') authorization?: string,
   ) {
-    await this.workspace.me(bearer(authorization));
+    const principal = await this.workspace.authenticate(bearer(authorization));
     if (!file || !file.buffer) {
       throw new BadRequestException('Please select a document to upload.');
     }
@@ -300,8 +437,12 @@ export class WorkspaceController {
           size: file.size || file.buffer.length,
         },
         preScanned,
+        principal,
       );
     } catch (err: unknown) {
+      if (err instanceof ForbiddenException || err instanceof UnauthorizedException) {
+        throw err;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       this.logger.warn(`Document upload error for grievance ${id}: ${msg}`);
       throw new BadRequestException(`Document upload failed: ${msg}`);
@@ -319,9 +460,9 @@ export class WorkspaceController {
   ) {
     const token = authorization ? bearer(authorization) : queryToken;
     if (!token) throw new UnauthorizedException('Sign in required');
-    await this.workspace.me(token);
+    const principal = await this.workspace.authenticate(token);
 
-    const file = await this.workspace.getDocumentFile(id, docId);
+    const file = await this.workspace.getDocumentFile(id, docId, principal);
     const inline =
       (file.mimeType === 'application/pdf' ||
         file.mimeType.startsWith('image/')) &&
@@ -346,8 +487,8 @@ export class WorkspaceController {
     @Param('docId') docId: string,
     @Headers('authorization') authorization?: string,
   ) {
-    await this.workspace.me(bearer(authorization));
-    return this.workspace.removeDocumentFromGrievance(id, docId);
+    const principal = await this.workspace.authenticate(bearer(authorization));
+    return this.workspace.removeDocumentFromGrievance(id, docId, principal);
   }
 
   @Post('records/:id/documents/:docId/apply')
@@ -356,8 +497,8 @@ export class WorkspaceController {
     @Param('docId') docId: string,
     @Headers('authorization') authorization?: string,
   ) {
-    await this.workspace.me(bearer(authorization));
-    return this.workspace.applyExtractedDataToGrievance(id, docId);
+    const principal = await this.workspace.authenticate(bearer(authorization));
+    return this.workspace.applyExtractedDataToGrievance(id, docId, principal);
   }
 
   @Post('documents/scan-preview')
@@ -376,7 +517,12 @@ export class WorkspaceController {
     },
     @Headers('authorization') authorization?: string,
   ) {
-    await this.workspace.me(bearer(authorization));
+    const principal = await this.workspace.authenticate(bearer(authorization));
+    if (!hasAnyPermission(principal, ['grievances.upload', 'records.upload'])) {
+      throw new ForbiddenException(
+        'You do not have permission to scan or upload documents.',
+      );
+    }
     if (!file || !file.buffer) {
       throw new BadRequestException('Please select a document to scan.');
     }
@@ -453,7 +599,12 @@ export class WorkspaceController {
     },
     @Headers('authorization') authorization?: string,
   ) {
-    await this.workspace.me(bearer(authorization));
+    const principal = await this.workspace.authenticate(bearer(authorization));
+    if (!hasAnyPermission(principal, ['grievances.upload', 'records.upload'])) {
+      throw new ForbiddenException(
+        'You do not have permission to scan or upload documents.',
+      );
+    }
     const gFile = files?.grievanceFile?.[0];
     const sFile = files?.supportingFile?.[0];
 

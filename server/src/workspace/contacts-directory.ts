@@ -146,6 +146,7 @@ export function queryContacts(input: {
   mandal?: string;
   role?: string;
   page?: number;
+  scopeFilter?: (row: DirectoryContact) => boolean;
 }): {
   total: number;
   page: number;
@@ -177,7 +178,12 @@ export function queryContacts(input: {
     if (role === '__none__') return !designation;
     return designation === role;
   };
-  const searched = rows.filter((row, index) => matchesQuery(index, row));
+  const scopedRows = input.scopeFilter ? rows.filter(input.scopeFilter) : rows;
+  const scopedIndex = new Map<DirectoryContact, number>();
+  rows.forEach((row, i) => scopedIndex.set(row, i));
+  const searched = scopedRows.filter((row) =>
+    matchesQuery(scopedIndex.get(row) ?? 0, row),
+  );
   const inDivision = division
     ? searched.filter((row) => row.division === division)
     : searched;

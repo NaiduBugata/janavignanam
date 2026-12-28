@@ -5,7 +5,14 @@ import {
   HttpCode,
   HttpStatus,
   Post,
+  Req,
+  UseGuards,
 } from '@nestjs/common';
+import {
+  AllowPlatformAdminToken,
+  RequirePermissions,
+} from '../iam/iam.decorators';
+import { IamAuthGuard, type IamAuthenticatedRequest } from '../iam/iam.guard';
 import { QueryRagDto, RagResponse } from './rag.dto';
 import { RagService } from './rag.service';
 
@@ -14,12 +21,21 @@ export class RagController {
   constructor(private readonly ragService: RagService) {}
 
   @Post('query')
+  @UseGuards(IamAuthGuard)
+  @AllowPlatformAdminToken()
+  @RequirePermissions('rag.query')
   @HttpCode(HttpStatus.OK)
-  async query(@Body() dto: QueryRagDto): Promise<RagResponse> {
-    return this.ragService.query(dto);
+  async query(
+    @Body() dto: QueryRagDto,
+    @Req() req: IamAuthenticatedRequest,
+  ): Promise<RagResponse> {
+    return this.ragService.query(dto, req.iamPrincipal);
   }
 
   @Get('documents')
+  @UseGuards(IamAuthGuard)
+  @AllowPlatformAdminToken()
+  @RequirePermissions('rag.documents')
   async listDocuments(): Promise<Array<Record<string, unknown>>> {
     return this.ragService.getDocuments();
   }

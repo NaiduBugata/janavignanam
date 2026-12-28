@@ -5,6 +5,11 @@ import { isMenuFiling } from '../chatbot/grievance-priority';
 import { DatabaseService } from '../database/database.service';
 import { discoverGroqApiKeys } from '../ai/groq-keys';
 import {
+  authorizeRecordAccess,
+  hasPermission,
+  type AuthenticatedPrincipal,
+} from '../iam/iam.policy';
+import {
   addFact,
   assistantGreeting,
   buildAssistantSummary,
@@ -104,9 +109,17 @@ export class RagService {
     }
   }
 
-  async query(dto: QueryRagDto): Promise<RagResponse> {
-    // 1. If Python Retrieval Engine is active, query it first
-    const pythonHealth = await this.checkPythonEngineHealth();
+  async query(
+    dto: QueryRagDto,
+    principal?: AuthenticatedPrincipal,
+  ): Promise<RagResponse> {
+    // 1. If Python Retrieval Engine is active and not workspace-restricted, query it first
+    const isRestrictedPrincipal =
+      Boolean(principal) &&
+      (!principal!.isProtectedOwner && !principal!.isSuperAdmin);
+    const pythonHealth = isRestrictedPrincipal
+      ? { available: false }
+      : await this.checkPythonEngineHealth();
     if (pythonHealth.available) {
       try {
         const controller = new AbortController();
@@ -127,7 +140,7 @@ export class RagService {
             has_context?: boolean;
           };
           if (payload.sources && payload.sources.length > 0) {
-            const facts = await this.loadFacts();
+            const facts = await this.loadFacts(principal);
             return this.present(dto.question, payload.answer, payload.sources, facts, 'python-rag', payload.query_id);
           }
         }
@@ -136,8 +149,8 @@ export class RagService {
       }
     }
 
-    // 2. High-precision native constituency intelligence search
-    return this.nativeConstituencyQuery(dto.question);
+    // 2. High-precision native constituency intelligence search (strictly IAM-filtered)
+    return this.nativeConstituencyQuery(dto.question, principal);
   }
 
   async getDocuments(): Promise<Array<Record<string, unknown>>> {
@@ -208,7 +221,39 @@ export class RagService {
     };
   }
 
-  private async nativeConstituencyQuery(question: string): Promise<RagResponse> {
+  private isDocAuthorizedForPrincipal(
+    collection: string,
+    doc: Record<string, unknown>,
+    principal?: AuthenticatedPrincipal,
+  ): boolean {
+    if (!principal) return true;
+    if (collection === 'articles') {
+      return hasPermission(principal, 'news.view');
+    }
+    const section = String(doc.section || '').trim();
+    const sectionPermMap: Record<string, string> = {
+      grievances: 'grievances.view',
+      projects: 'projects.view',
+      people: 'constituency.view',
+      campaigns: 'campaigns.view',
+      events: 'events.view',
+      followups: 'events.view',
+      schedules: 'schedule.view',
+      visits: 'schedule.view',
+    };
+    const required = sectionPermMap[section];
+    if (!required) return false;
+    return authorizeRecordAccess(principal, doc, {
+      permission: required,
+      confidentialPermission:
+        section === 'grievances' ? 'grievances.confidential' : undefined,
+    }).allowed;
+  }
+
+  private async nativeConstituencyQuery(
+    question: string,
+    principal?: AuthenticatedPrincipal,
+  ): Promise<RagResponse> {
     const { cleanQuery, tokens, expanded, isShort } = this.extractSearchTokens(question);
     const page = matchAssistantPage(question);
     const candidateMap = new Map<string, { doc: Record<string, unknown>; collection: string; score: number }>();
@@ -216,7 +261,7 @@ export class RagService {
 
     try {
       await this.db.ensureConnected();
-      facts = await this.loadFacts();
+      facts = await this.loadFacts(principal);
 
       // Step 1: Direct SQL ILIKE search across entire Neon documents table for exact small words and tokens
       const searchTerms = [
@@ -233,6 +278,9 @@ export class RagService {
           [`%${term.replace(/[%_\\]/g, '')}%`],
         );
         for (const r of rows) {
+          if (!this.isDocAuthorizedForPrincipal(r.collection, r.doc, principal)) {
+            continue;
+          }
           const docId = String(r.doc_id || r.doc?.id || r.doc?._id || randomUUID());
           if (!candidateMap.has(docId)) {
             candidateMap.set(docId, { doc: r.doc, collection: r.collection, score: 35 });
@@ -252,18 +300,26 @@ export class RagService {
            LIMIT 40`,
           [page.sections],
         );
-        for (const row of rows) this.remember(candidateMap, row.doc_id, row.collection, row.doc, 45);
+        for (const row of rows) {
+          if (!this.isDocAuthorizedForPrincipal(row.collection, row.doc, principal)) {
+            continue;
+          }
+          this.remember(candidateMap, row.doc_id, row.collection, row.doc, 45);
+        }
       }
 
-      // Step 2: Recent articles and records, kept only when they contain a search term
+      // Step 2: Recent articles and records, kept only when they contain a search term and pass IAM
       const needles = expanded.filter((term) => term.length >= 3 || SHORT_CODES.has(term));
-      const recentArticles = await this.db.articles().find({}).limit(150).toArray();
-      for (const article of recentArticles) {
-        if (!this.docHits(article, needles)) continue;
-        this.remember(candidateMap, String(article.id || article._id || ''), 'articles', article, 0);
+      if (!principal || hasPermission(principal, 'news.view')) {
+        const recentArticles = await this.db.articles().find({}).limit(150).toArray();
+        for (const article of recentArticles) {
+          if (!this.docHits(article, needles)) continue;
+          this.remember(candidateMap, String(article.id || article._id || ''), 'articles', article, 0);
+        }
       }
       const recentRecords = await this.db.collection('jv_records').find({}).limit(150).toArray();
       for (const record of recentRecords) {
+        if (!this.isDocAuthorizedForPrincipal('jv_records', record, principal)) continue;
         if (!this.docHits(record, needles)) continue;
         this.remember(candidateMap, String(record.id || record._id || ''), 'jv_records', record, 0);
       }
@@ -410,19 +466,53 @@ export class RagService {
     };
   }
 
-  private async loadFacts(): Promise<AssistantFacts | null> {
+  private async loadFacts(
+    principal?: AuthenticatedPrincipal,
+  ): Promise<AssistantFacts | null> {
     try {
-      const rows = await this.db.query<{ collection: string; section: string; status: string; count: number }>(
-        `SELECT collection,
-                COALESCE(doc->>'section', '') AS section,
-                COALESCE(doc->>'status', '') AS status,
-                count(*)::int AS count
-         FROM mediasphere.documents
-         WHERE collection IN ('articles', 'jv_records')
-         GROUP BY 1, 2, 3`,
-      );
       const facts = emptyFacts();
-      for (const row of rows) addFact(facts, row.collection, row.section, row.status, Number(row.count) || 0);
+      if (!principal) {
+        const rows = await this.db.query<{ collection: string; section: string; status: string; count: number }>(
+          `SELECT collection,
+                  COALESCE(doc->>'section', '') AS section,
+                  COALESCE(doc->>'status', '') AS status,
+                  count(*)::int AS count
+           FROM mediasphere.documents
+           WHERE collection IN ('articles', 'jv_records')
+           GROUP BY 1, 2, 3`,
+        );
+        for (const row of rows) addFact(facts, row.collection, row.section, row.status, Number(row.count) || 0);
+        return facts;
+      }
+
+      if (hasPermission(principal, 'news.view')) {
+        const artRows = await this.db.query<{ status: string; count: number }>(
+          `SELECT COALESCE(doc->>'status', '') AS status, count(*)::int AS count
+           FROM mediasphere.documents
+           WHERE collection = 'articles'
+           GROUP BY 1`,
+        );
+        for (const row of artRows) {
+          addFact(facts, 'articles', '', row.status, Number(row.count) || 0);
+        }
+      }
+
+      const recRows = await this.db
+        .collection('jv_records')
+        .find({})
+        .toArray();
+      for (const rec of recRows) {
+        if (!this.isDocAuthorizedForPrincipal('jv_records', rec, principal)) {
+          continue;
+        }
+        addFact(
+          facts,
+          'jv_records',
+          String(rec.section || ''),
+          String(rec.status || ''),
+          1,
+        );
+      }
       return facts;
     } catch (err) {
       this.logger.warn(`Could not load assistant counts: ${err}`);

@@ -1,5 +1,11 @@
-import { Body, Controller, Get, Param, Post, Query, Res } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
+import {
+  AllowPlatformAdminToken,
+  RequireAnyPermission,
+  RequirePermissions,
+} from '../iam/iam.decorators';
+import { IamAuthGuard } from '../iam/iam.guard';
 import { previousReportDay } from './report-stats';
 import { ReportsService } from './reports.service';
 
@@ -22,10 +28,13 @@ function parseReportDate(value: unknown): string | null {
 }
 
 @Controller('api/reports')
+@UseGuards(IamAuthGuard)
+@AllowPlatformAdminToken()
 export class ReportsController {
   constructor(private readonly reports: ReportsService) {}
 
   @Get('history')
+  @RequireAnyPermission('reports.view', 'reports.export')
   async history(
     @Query('limit') limit = '60',
     @Res({ passthrough: true }) res: Response,
@@ -41,6 +50,7 @@ export class ReportsController {
   }
 
   @Post('send-now')
+  @RequirePermissions('reports.export')
   async sendNow(
     @Body() body: ReportBody,
     @Res({ passthrough: true }) res: Response,
@@ -66,6 +76,7 @@ export class ReportsController {
   }
 
   @Post('regenerate')
+  @RequirePermissions('reports.export')
   async regenerate(
     @Body() body: ReportBody,
     @Res({ passthrough: true }) res: Response,
@@ -89,6 +100,7 @@ export class ReportsController {
   }
 
   @Get(':reportId')
+  @RequireAnyPermission('reports.view', 'reports.export')
   async detail(
     @Param('reportId') reportId: string,
     @Res({ passthrough: true }) res: Response,
