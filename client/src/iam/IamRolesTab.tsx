@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Copy, Lock, Pencil, Plus, ShieldAlert, ShieldOff } from "lucide-react";
 import { iamApi } from "./iamApi";
 import type { IamModuleDef, IamRoleItem } from "./iamTypes";
+import { PermissionMatrix } from "./PermissionMatrix";
 import { isSensitivePerm } from "./permissions";
 
 export function IamRolesTab({
@@ -65,16 +66,20 @@ export function IamRolesTab({
     setNotice("");
   };
 
-  const togglePerm = (permId: string) => {
-    setSelectedPerms((curr) =>
-      curr.includes(permId) ? curr.filter((p) => p !== permId) : [...curr, permId],
-    );
-  };
-
   const saveRole = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
     setNotice("");
+    const dedupedPerms = [...new Set(selectedPerms)];
+    const sensitive = dedupedPerms.filter(isSensitivePerm);
+    if (
+      sensitive.length > 0 &&
+      !window.confirm(
+        `This role includes sensitive permission(s): ${sensitive.join(", ")}. Confirm saving role?`,
+      )
+    ) {
+      return;
+    }
     if (
       editingRole &&
       editingRole.userCount > 0 &&
@@ -91,7 +96,7 @@ export function IamRolesTab({
         await iamApi.updateRole(token, editingRole.id, {
           name: roleName,
           description: roleDesc,
-          permissions: selectedPerms,
+          permissions: dedupedPerms,
           confirmAffectedUsers: editingRole.userCount > 0,
         });
         setNotice(`Updated custom role "${roleName}".`);
@@ -99,7 +104,7 @@ export function IamRolesTab({
         await iamApi.createRole(token, {
           name: roleName,
           description: roleDesc,
-          permissions: selectedPerms,
+          permissions: dedupedPerms,
         });
         setNotice(`Created custom role "${roleName}".`);
       }
@@ -229,45 +234,16 @@ export function IamRolesTab({
             </div>
           </div>
 
-          <div>
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Module Permissions ({selectedPerms.length} selected)
-            </p>
-            <div className="grid gap-3 md:grid-cols-2">
-              {modules.map((mod) => (
-                <div key={mod.id} className="rounded-lg border bg-background/60 p-3">
-                  <p className="text-xs font-semibold text-foreground">{mod.label}</p>
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    {Object.entries(mod.actions).map(([actionKey, permId]) => {
-                      const checked = selectedPerms.includes(permId);
-                      const sensitive = isSensitivePerm(permId);
-                      return (
-                        <label
-                          key={permId}
-                          className={`inline-flex cursor-pointer items-center gap-1.5 rounded border px-2 py-1 text-xs ${
-                            checked
-                              ? "border-primary/60 bg-primary/10 text-foreground"
-                              : "text-muted-foreground"
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => togglePerm(permId)}
-                            className="accent-primary"
-                          />
-                          <span>{actionKey}</span>
-                          {sensitive ? (
-                            <span className="text-[10px] text-amber-400">*</span>
-                          ) : null}
-                        </label>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
+          <PermissionMatrix
+            modules={modules}
+            rolePermissions={[]}
+            grants={selectedPerms}
+            denials={[]}
+            selectionMode="role"
+            showResetToRole={false}
+            disabled={!canManage}
+            onChange={(next) => setSelectedPerms(next.permissionGrants)}
+          />
 
           <div className="flex justify-end gap-2">
             <button

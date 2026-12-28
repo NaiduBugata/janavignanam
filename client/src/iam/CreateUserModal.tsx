@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Check, ChevronLeft, ChevronRight, ShieldAlert, X } from "lucide-react";
 import { iamApi } from "./iamApi";
 import type {
@@ -99,6 +99,15 @@ export function CreateUserModal({
     [selectedRole],
   );
 
+  // Deduplicate redundant grants that are already inherited when switching base roles
+  useEffect(() => {
+    const roleSet = new Set(rolePermissions);
+    setGrants((curr) => {
+      const filtered = curr.filter((p) => !roleSet.has(p));
+      return filtered.length === curr.length ? curr : filtered;
+    });
+  }, [rolePermissions]);
+
   const effectivePermissions = useMemo(() => {
     const deny = new Set(denials);
     const out = new Set<string>();
@@ -146,6 +155,14 @@ export function CreateUserModal({
 
   const handleSubmit = async () => {
     if (submitting) return;
+    if (
+      sensitivePermissions.length > 0 &&
+      !window.confirm(
+        `This new account includes sensitive permission(s): ${sensitivePermissions.join(", ")}. Confirm creation?`,
+      )
+    ) {
+      return;
+    }
     setError("");
     setSubmitting(true);
     try {
