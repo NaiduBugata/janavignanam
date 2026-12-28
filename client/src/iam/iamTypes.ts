@@ -1,0 +1,158 @@
+export type AccountStatus =
+  | "active"
+  | "inactive"
+  | "suspended"
+  | "pending_invitation";
+
+export type LocationScopeMode =
+  | "workspace"
+  | "constituencies"
+  | "mandals"
+  | "villages"
+  | "records";
+
+export interface LocationScope {
+  mode: LocationScopeMode;
+  constituencies: string[];
+  mandals: string[];
+  villages: string[];
+  recordIds?: string[];
+}
+
+export interface DepartmentScope {
+  mode: "all" | "selected";
+  departments: string[];
+}
+
+export type RecordOwnershipScope = "all" | "own" | "assigned";
+
+export interface IamUserProfile {
+  id: string;
+  email: string;
+  name: string;
+  role: string;
+  roleName: string;
+  workspaceId: string;
+  status: AccountStatus;
+  accessExpiresAt: string | null;
+  mustChangePassword: boolean;
+  permissionVersion?: number;
+  rolePermissions: string[];
+  permissionGrants: string[];
+  permissionDenials: string[];
+  effectivePermissions: string[];
+  locationScope: LocationScope;
+  departmentScope: DepartmentScope;
+  recordScope: RecordOwnershipScope;
+  isProtectedOwner: boolean;
+  isSuperAdmin: boolean;
+  designation?: string;
+  department?: string;
+  mobile?: string;
+  employeeId?: string;
+  lastLoginAt?: string | null;
+  createdAt?: string;
+}
+
+export interface IamRoleItem {
+  id: string;
+  name: string;
+  description: string;
+  permissions: string[];
+  isSystem: boolean;
+  isProtected: boolean;
+  isActive: boolean;
+  delegationAllowed?: boolean;
+  userCount: number;
+}
+
+export interface IamModuleDef {
+  id: string;
+  label: string;
+  description: string;
+  actions: Record<string, string>;
+}
+
+export interface IamPermissionDef {
+  id: string;
+  module: string;
+  action: string;
+  label: string;
+  description: string;
+  sensitive: boolean;
+}
+
+export interface IamAuditEvent {
+  eventId: string;
+  actorUserId: string;
+  actorEmail: string;
+  targetId: string;
+  targetType: string;
+  workspaceId: string;
+  action: string;
+  timestamp: string;
+  timestampIst: string;
+  outcome: string;
+  previousValues?: Record<string, unknown> | null;
+  updatedValues?: Record<string, unknown> | null;
+  correlationId?: string;
+}
+
+export interface IamOverviewData {
+  workspaceId: string;
+  users: {
+    total: number;
+    active: number;
+    inactive: number;
+    suspended: number;
+    pendingInvitations: number;
+    expired: number;
+  };
+  roles: {
+    total: number;
+    system: number;
+    custom: number;
+  };
+  recentActivity: IamAuditEvent[];
+  recentPermissionChanges: IamAuditEvent[];
+}
+
+export interface IamLocationHierarchy {
+  constituencies: string[];
+  mandalsByConstituency: Record<string, string[]>;
+  villagesByMandal: Record<string, string[]>;
+}
+
+export interface IamSessionItem {
+  sessionId: string;
+  userId: string;
+  userEmail: string;
+  userName: string;
+  createdAt: string;
+  createdAtIst: string;
+  lastActivityAt: string;
+  lastActivityAtIst: string;
+  expiresAt: string;
+  userAgent: string;
+  status: "active" | "revoked" | "expired";
+}
+
+export interface CreateIamUserInput {
+  name: string;
+  email: string;
+  mobile?: string;
+  designation?: string;
+  department?: string;
+  employeeId?: string;
+  role: string;
+  activationMode: "immediate" | "invitation";
+  status?: "active" | "inactive" | "pending_invitation";
+  temporaryPassword?: string;
+  mustChangePassword?: boolean;
+  accessExpiresAt?: string | null;
+  permissionGrants?: string[];
+  permissionDenials?: string[];
+  locationScope?: LocationScope;
+  departmentScope?: DepartmentScope;
+  recordScope?: RecordOwnershipScope;
+}

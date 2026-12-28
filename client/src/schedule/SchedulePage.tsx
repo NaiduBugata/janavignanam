@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Pencil, Plus, Share2 } from "lucide-react";
 import { api } from "@/lib/api.ts";
+import { usePermissions } from "@/iam/PermissionsContext";
 import { ScheduleFormModal } from "./ScheduleFormModal.tsx";
 import { ShareScheduleModal } from "./ShareScheduleModal.tsx";
 import {
@@ -22,6 +23,12 @@ const VIEW_TABS: Array<{ id: ScheduleViewFilter; label: string }> = [
 ];
 
 export function SchedulePage({ token }: { token: string }) {
+  const { permissionsLoaded, hasPermission, hasAnyPermission } = usePermissions();
+  const canCreate = !permissionsLoaded || hasPermission("schedule.create");
+  const canUpdate = !permissionsLoaded || hasPermission("schedule.update");
+  const canShare =
+    !permissionsLoaded ||
+    hasAnyPermission(["schedule.share_whatsapp", "schedule.generate_image"]);
   const [view, setView] = useState<ScheduleViewFilter>("today");
   const [selectedDate, setSelectedDate] = useState<string>("");
   const [page, setPage] = useState<number>(1);
@@ -88,31 +95,35 @@ export function SchedulePage({ token }: { token: string }) {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setEditing(null);
-              setFormOpen(true);
-            }}
-            className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90"
-          >
-            <Plus className="size-4" />
-            Create Schedule
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              setShareState({
-                open: true,
-                mode: "daily",
-                date: activeShareDate,
-              })
-            }
-            className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border bg-background px-4 text-sm font-medium hover:bg-muted"
-          >
-            <Share2 className="size-4" />
-            Share Schedule
-          </button>
+          {canCreate ? (
+            <button
+              type="button"
+              onClick={() => {
+                setEditing(null);
+                setFormOpen(true);
+              }}
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+            >
+              <Plus className="size-4" />
+              Create Schedule
+            </button>
+          ) : null}
+          {canShare ? (
+            <button
+              type="button"
+              onClick={() =>
+                setShareState({
+                  open: true,
+                  mode: "daily",
+                  date: activeShareDate,
+                })
+              }
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border bg-background px-4 text-sm font-medium hover:bg-muted"
+            >
+              <Share2 className="size-4" />
+              Share Schedule
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -238,32 +249,36 @@ export function SchedulePage({ token }: { token: string }) {
                   </div>
 
                   <div className="flex shrink-0 items-center gap-2 sm:self-center">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditing(item);
-                        setFormOpen(true);
-                      }}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border bg-background px-3 text-xs font-medium hover:bg-muted"
-                    >
-                      <Pencil className="size-3.5" />
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setShareState({
-                          open: true,
-                          mode: "single",
-                          date: item.scheduleDate || activeShareDate,
-                          scheduleId: item.id,
-                        })
-                      }
-                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border bg-background px-3 text-xs font-medium hover:bg-muted"
-                    >
-                      <Share2 className="size-3.5" />
-                      Share
-                    </button>
+                    {canUpdate ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditing(item);
+                          setFormOpen(true);
+                        }}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border bg-background px-3 text-xs font-medium hover:bg-muted"
+                      >
+                        <Pencil className="size-3.5" />
+                        Edit
+                      </button>
+                    ) : null}
+                    {canShare ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setShareState({
+                            open: true,
+                            mode: "single",
+                            date: item.scheduleDate || activeShareDate,
+                            scheduleId: item.id,
+                          })
+                        }
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border bg-background px-3 text-xs font-medium hover:bg-muted"
+                      >
+                        <Share2 className="size-3.5" />
+                        Share
+                      </button>
+                    ) : null}
                   </div>
                 </div>
               </article>

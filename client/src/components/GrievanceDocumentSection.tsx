@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { api, apiUpload } from "@/lib/api";
 import { apiUrl } from "@/lib/apiBase";
+import { usePermissions } from "@/iam/PermissionsContext";
 
 export interface GrievanceExtractedData {
   applicantName?: string;
@@ -77,6 +78,14 @@ export function GrievanceDocumentSection({
   const [expandedDocId, setExpandedDocId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [deletingDocId, setDeletingDocId] = useState<string | null>(null);
+  const { permissionsLoaded, hasAnyPermission } = usePermissions();
+  const canUploadDoc =
+    !permissionsLoaded || hasAnyPermission(["grievances.upload", "records.upload"]);
+  const canDownloadDoc =
+    !permissionsLoaded || hasAnyPermission(["grievances.download", "records.download"]);
+  const canDeleteDoc =
+    !permissionsLoaded ||
+    hasAnyPermission(["grievances.update", "grievances.update_own", "grievances.delete"]);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -179,34 +188,36 @@ export function GrievanceDocumentSection({
           </div>
         </div>
 
-        <div>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".pdf,.jpg,.jpeg,.png,image/jpeg,image/png,application/pdf"
-            className="hidden"
-            onChange={handleFileChange}
-            disabled={uploading}
-          />
-          <button
-            type="button"
-            disabled={uploading}
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex h-7 items-center gap-1.5 rounded-md bg-primary/10 px-2.5 font-medium text-primary hover:bg-primary/20 disabled:opacity-50"
-          >
-            {uploading ? (
-              <>
-                <Loader2 className="size-3 animate-spin" />
-                Scanning with Grok AI…
-              </>
-            ) : (
-              <>
-                <Upload className="size-3" />
-                Upload Document
-              </>
-            )}
-          </button>
-        </div>
+        {canUploadDoc ? (
+          <div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".pdf,.jpg,.jpeg,.png,image/jpeg,image/png,application/pdf"
+              className="hidden"
+              onChange={handleFileChange}
+              disabled={uploading}
+            />
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex h-7 items-center gap-1.5 rounded-md bg-primary/10 px-2.5 font-medium text-primary hover:bg-primary/20 disabled:opacity-50"
+            >
+              {uploading ? (
+                <>
+                  <Loader2 className="size-3 animate-spin" />
+                  Scanning with Grok AI…
+                </>
+              ) : (
+                <>
+                  <Upload className="size-3" />
+                  Upload Document
+                </>
+              )}
+            </button>
+          </div>
+        ) : null}
       </div>
 
       {/* Uploading Status Banner */}
@@ -281,26 +292,30 @@ export function GrievanceDocumentSection({
 
                   {/* Actions */}
                   <div className="flex items-center gap-1.5 shrink-0">
-                    <a
-                      href={fileUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] text-primary hover:bg-primary/10"
-                      title="View original document"
-                    >
-                      <ExternalLink className="size-3" />
-                      View Original
-                    </a>
+                    {canDownloadDoc ? (
+                      <a
+                        href={fileUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] text-primary hover:bg-primary/10"
+                        title="View original document"
+                      >
+                        <ExternalLink className="size-3" />
+                        View Original
+                      </a>
+                    ) : null}
 
-                    <button
-                      type="button"
-                      disabled={deletingDocId === doc.id}
-                      onClick={() => deleteDoc(doc.id)}
-                      className="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                      title="Delete document"
-                    >
-                      <Trash2 className="size-3" />
-                    </button>
+                    {canDeleteDoc ? (
+                      <button
+                        type="button"
+                        disabled={deletingDocId === doc.id}
+                        onClick={() => deleteDoc(doc.id)}
+                        className="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                        title="Delete document"
+                      >
+                        <Trash2 className="size-3" />
+                      </button>
+                    ) : null}
 
                     {(doc.extractedText || doc.structuredData) && (
                       <button

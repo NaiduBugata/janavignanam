@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "@/lib/api.ts";
 import { apiUrl } from "@/lib/apiBase.ts";
+import { usePermissions } from "@/iam/PermissionsContext";
 
 type Stage = { name: string; status: string; note: string };
 type ProgressHistoryEntry = {
@@ -53,19 +54,39 @@ function sessionToken(): string {
   return "";
 }
 
-export function ReportActions({ token, id }: { token: string; section: "grievances" | "projects"; id: string }) {
+export function ReportActions({ token, section, id }: { token: string; section: "grievances" | "projects"; id: string }) {
   const [error, setError] = useState("");
+  const { permissionsLoaded, hasAnyPermission } = usePermissions();
   if (id.startsWith("demo-")) return null;
+  const canDownload =
+    !permissionsLoaded ||
+    hasAnyPermission([
+      section === "projects" ? "projects.download" : "grievances.download",
+      "records.download",
+      "reports.export",
+    ]);
   return (
     <span className="inline-flex items-center gap-2">
       <Link to={`/reports/${id}`} onClick={() => sessionStorage.setItem(REPORT_TOKEN, token)} className="inline-flex h-8 items-center justify-center rounded-lg border bg-background px-3 text-xs font-medium hover:bg-muted">View</Link>
-      <button type="button" onClick={() => void downloadFile(`/api/workspace/records/${encodeURIComponent(id)}/pdf`, token, "report.pdf").catch(() => setError("Download failed"))} className="inline-flex h-8 items-center justify-center rounded-lg border bg-background px-3 text-xs font-medium hover:bg-muted">Download</button>
+      {canDownload ? (
+        <button type="button" onClick={() => void downloadFile(`/api/workspace/records/${encodeURIComponent(id)}/pdf`, token, "report.pdf").catch(() => setError("Download failed"))} className="inline-flex h-8 items-center justify-center rounded-lg border bg-background px-3 text-xs font-medium hover:bg-muted">Download</button>
+      ) : null}
       {error ? <span className="text-xs text-destructive">{error}</span> : null}
     </span>
   );
 }
 
 export function ReportDownloads({ token, section, compact = false }: { token: string; section: "grievances" | "projects"; compact?: boolean }) {
+  const { permissionsLoaded, hasAnyPermission } = usePermissions();
+  if (
+    permissionsLoaded &&
+    !hasAnyPermission([
+      section === "projects" ? "projects.export" : "grievances.export",
+      "reports.export",
+    ])
+  ) {
+    return null;
+  }
   const buttonClass = compact
     ? "h-10 shrink-0 whitespace-nowrap rounded-lg border px-2.5 text-xs"
     : "h-10 shrink-0 whitespace-nowrap rounded-lg border px-3 text-sm";

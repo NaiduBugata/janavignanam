@@ -1,0 +1,101 @@
+export const IAM_NAV_PERMISSIONS = [
+  "iam.overview.view",
+  "iam.users.view",
+  "iam.users.create",
+  "iam.users.update",
+  "iam.users.suspend",
+  "iam.roles.view",
+  "iam.roles.manage",
+  "iam.permissions.manage",
+  "iam.locations.manage",
+  "iam.sessions.view",
+  "iam.sessions.revoke",
+  "iam.audit.view",
+] as const;
+
+export const SENSITIVE_ACTION_SUFFIXES = [
+  ".delete",
+  ".approve",
+  ".export",
+  ".confidential",
+];
+
+export function isSensitivePerm(permId: string): boolean {
+  if (permId.startsWith("iam.") || permId === "schedule.share_whatsapp") {
+    return true;
+  }
+  return SENSITIVE_ACTION_SUFFIXES.some((s) => permId.endsWith(s));
+}
+
+export function hasPerm(
+  perms: readonly string[] | undefined,
+  permId: string,
+): boolean {
+  if (!Array.isArray(perms)) return false;
+  return perms.includes(permId);
+}
+
+export function hasAnyPerm(
+  perms: readonly string[] | undefined,
+  list: readonly string[],
+): boolean {
+  if (!Array.isArray(perms)) return false;
+  return list.some((id) => perms.includes(id));
+}
+
+export function canViewIamModule(perms: readonly string[] | undefined): boolean {
+  return hasAnyPerm(perms, IAM_NAV_PERMISSIONS);
+}
+
+export function formatLocationSummary(scope?: {
+  mode: string;
+  constituencies?: string[];
+  mandals?: string[];
+  villages?: string[];
+  recordIds?: string[];
+}): string {
+  if (!scope || scope.mode === "workspace") return "Entire Workspace";
+  if (scope.mode === "constituencies") {
+    const count = scope.constituencies?.length || 0;
+    return count === 1
+      ? scope.constituencies![0]
+      : `${count} constituencies`;
+  }
+  if (scope.mode === "mandals") {
+    const count = scope.mandals?.length || 0;
+    return count === 1 ? scope.mandals![0] : `${count} mandals`;
+  }
+  if (scope.mode === "villages") {
+    const count = scope.villages?.length || 0;
+    return count === 1 ? scope.villages![0] : `${count} villages`;
+  }
+  return `${scope.recordIds?.length || 0} records`;
+}
+
+export function formatStatusLabel(status: string): string {
+  switch (status) {
+    case "active":
+      return "Active";
+    case "inactive":
+      return "Inactive";
+    case "suspended":
+      return "Suspended";
+    case "pending_invitation":
+      return "Pending Invitation";
+    default:
+      return status || "Unknown";
+  }
+}
+
+export function statusBadgeClasses(status: string): string {
+  switch (status) {
+    case "active":
+      return "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
+    case "suspended":
+      return "bg-destructive/15 text-destructive border-destructive/30";
+    case "pending_invitation":
+      return "bg-amber-500/15 text-amber-400 border-amber-500/30";
+    default:
+      return "bg-muted text-muted-foreground border-border";
+  }
+}

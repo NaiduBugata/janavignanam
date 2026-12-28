@@ -13,7 +13,7 @@ export interface ReportExportParams {
   periodType?: 'daily' | 'weekly' | 'monthly' | 'custom' | 'all';
 }
 
-export async function downloadNewsReport(params: ReportExportParams, fallbackName: string): Promise<void> {
+export async function downloadNewsReport(params: ReportExportParams, fallbackName: string, token?: string): Promise<void> {
   const query = new URLSearchParams();
   query.set('format', params.format);
   if (params.periodType) query.set('periodType', params.periodType);
@@ -27,7 +27,10 @@ export async function downloadNewsReport(params: ReportExportParams, fallbackNam
   if (params.search) query.set('search', params.search);
 
   const endpoint = apiUrl(`/api/news/reports/export?${query.toString()}`);
-  const response = await fetch(endpoint, { cache: "no-store" });
+  const response = await fetch(endpoint, {
+    cache: "no-store",
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
   if (!response.ok) {
     throw new Error(`Report export failed with status ${response.status}`);
   }

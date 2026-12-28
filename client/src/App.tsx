@@ -1,5 +1,5 @@
 import { GrievanceDocumentSection, type ScannedDocument } from "@/components/GrievanceDocumentSection.tsx";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   BarChart3,
@@ -22,6 +22,7 @@ import {
   Search,
   Send,
   Settings,
+  ShieldCheck,
   Users,
   X,
 } from "lucide-react";
@@ -39,8 +40,13 @@ import { NewsProvider } from "@/mediasphere/context/NewsContext.jsx";
 import AnalyticsDashboard from "@/mediasphere/components/analytics/AnalyticsDashboard.tsx";
 import { MpRetrievalWindow } from "@/components/MpRetrievalWindow.tsx";
 import { OutreachDesk } from "@/OutreachDesk.tsx";
+import { PermissionsProvider, usePermissions } from "@/iam/PermissionsContext.tsx";
+import { canViewIamModule, hasPerm } from "@/iam/permissions.ts";
+import { ForcePasswordChangeModal } from "@/iam/ForcePasswordChangeModal.tsx";
+import { AccessDeniedView } from "@/iam/AccessDeniedView.tsx";
+import { IamPage } from "@/iam/IamPage.tsx";
 
-type Section = "overview" | "grievances" | "projects" | "news" | "people" | "campaigns" | "analytics" | "outreach" | "schedule";
+type Section = "overview" | "grievances" | "projects" | "news" | "people" | "campaigns" | "analytics" | "outreach" | "schedule" | "iam";
 type ListSection = "grievances" | "projects" | "people" | "campaigns";
 type RecordItem = {
   id: string;
@@ -75,7 +81,19 @@ type RecordItem = {
   progressUpdatedAt?: string;
   scannedDocuments?: ScannedDocument[];
 };
-type Session = { token: string; email: string; name: string };
+type Session = {
+  id?: string;
+  token: string;
+  email: string;
+  name: string;
+  role?: string;
+  roleName?: string;
+  workspaceId?: string;
+  effectivePermissions?: string[];
+  mustChangePassword?: boolean;
+  isProtectedOwner?: boolean;
+  isSuperAdmin?: boolean;
+};
 type Summary = { counts: Record<CaseSection, number>; open: number; news: number; mongo: boolean; database_ok?: boolean; database?: string };
 type NewsStats = { total?: number; positive_count?: number; negative_count?: number; problem_count?: number };
 type ChannelStatus = { status?: string; pending_articles?: number; last_error?: string | null };
@@ -93,7 +111,33 @@ const nav: { id: Section; path: string; label: string; icon: typeof LayoutDashbo
   { id: "outreach", path: "/outreach", label: "Events & Follow ups", icon: HeartHandshake },
   { id: "schedule", path: "/schedule", label: "Schedule", icon: CalendarClock },
   { id: "analytics", path: "/analytics", label: "Analytics", icon: BarChart3 },
+  { id: "iam", path: "/iam", label: "Identity & Access Management", icon: ShieldCheck },
 ];
+
+function canViewSection(sec: Section, perms: string[] | undefined): boolean {
+  switch (sec) {
+    case "overview":
+      return hasPerm(perms, "dashboard.view");
+    case "grievances":
+      return hasPerm(perms, "grievances.view");
+    case "projects":
+      return hasPerm(perms, "projects.view");
+    case "news":
+      return hasPerm(perms, "news.view");
+    case "people":
+      return hasPerm(perms, "constituency.view");
+    case "campaigns":
+      return hasPerm(perms, "campaigns.view");
+    case "outreach":
+      return hasPerm(perms, "events.view");
+    case "schedule":
+      return hasPerm(perms, "schedule.view");
+    case "analytics":
+      return hasPerm(perms, "analytics.view");
+    case "iam":
+      return canViewIamModule(perms);
+  }
+}
 
 function sectionFromPath(pathname: string): Section {
   const match = nav.find((item) => item.path !== "/" && pathname.startsWith(item.path));
@@ -110,6 +154,7 @@ const labels: Record<Section, { title: string; description: string; icon: typeof
   outreach: { title: "Events and follow ups", description: "Benefits given and people to follow up, uploaded from the upload page.", icon: HeartHandshake },
   schedule: { title: "Schedule", description: "Visits and tasks uploaded from the upload page.", icon: CalendarClock },
   analytics: { title: "Analytics", description: "Article totals from the news database.", icon: BarChart3 },
+  iam: { title: "Identity & Access Management", description: "Manage users, roles, granular permissions, geographical scope, sessions, and audit logs.", icon: ShieldCheck },
 };
 
 function readSession(): Session | null {
@@ -144,6 +189,7 @@ function App() {
   const [session, setSession] = useState<Session | null>(readSession);
   const [loginNotice, setLoginNotice] = useState("");
   const { pathname } = useLocation();
+  const navigate = useNavigate();
   const section = sectionFromPath(pathname);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -154,26 +200,94 @@ function App() {
   const [panel, setPanel] = useState<"notifications" | "settings" | null>(null);
   const [panelBody, setPanelBody] = useState("");
 
-  const expireOn401 = (err: unknown): boolean => {
-    if (!(err instanceof ApiError) || err.status !== 401) return false;
-    localStorage.removeItem(SESSION_KEY);
-    setLoginNotice("Your session expired. Please sign in again.");
-    setSession(null);
-    return true;
-  };
+  const sectionCacheRef = useRef<Record<string, RecordItem[]>>({});
+
+  const clearWorkspaceState = useCallback(() => {
+    sectionCacheRef.current = {};
+    setRecords([]);
+    setSummary(null);
+    setStats(null);
+    setPanel(null);
+    setPanelBody("");
+    try {
+      sessionStorage.removeItem("janavignanam.reportToken");
+    } catch {
+      // ignore storage errors
+    }
+  }, [setPanel, setPanelBody, setRecords, setStats, setSummary]);
+
+  const expireOn401 = useCallback(
+    (err: unknown): boolean => {
+      if (!(err instanceof ApiError) || err.status !== 401) return false;
+      localStorage.removeItem(SESSION_KEY);
+      clearWorkspaceState();
+      setLoginNotice("Your session expired or was revoked. Please sign in again.");
+      setSession(null);
+      return true;
+    },
+    [clearWorkspaceState, setLoginNotice, setSession],
+  );
+
+  const permissionsLoaded = Array.isArray(session?.effectivePermissions);
+  const visibleNav = useMemo(
+    () =>
+      permissionsLoaded
+        ? nav.filter((item) => canViewSection(item.id, session?.effectivePermissions))
+        : [],
+    [permissionsLoaded, session?.effectivePermissions],
+  );
+  const sectionAllowed = permissionsLoaded && canViewSection(section, session?.effectivePermissions);
+
+  useEffect(() => {
+    if (!session?.token) return;
+    let cancelled = false;
+    api<Session>("/api/workspace/me", { token: session.token })
+      .then((me) => {
+        if (cancelled) return;
+        setSession((prev) => {
+          if (!prev) return prev;
+          const next: Session = {
+            ...prev,
+            id: me.id ?? prev.id,
+            email: me.email ?? prev.email,
+            name: me.name ?? prev.name,
+            role: me.role ?? prev.role,
+            roleName: me.roleName ?? prev.roleName,
+            workspaceId: me.workspaceId ?? prev.workspaceId,
+            effectivePermissions: Array.isArray(me.effectivePermissions)
+              ? me.effectivePermissions
+              : prev.effectivePermissions,
+            mustChangePassword: Boolean(me.mustChangePassword),
+            isProtectedOwner: Boolean(me.isProtectedOwner),
+            isSuperAdmin: Boolean(me.isSuperAdmin),
+          };
+          localStorage.setItem(SESSION_KEY, JSON.stringify(next));
+          return next;
+        });
+      })
+      .catch((err) => {
+        if (!cancelled) expireOn401(err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.token, expireOn401]);
 
   useEffect(() => {
     if (!session) return;
     let cancelled = false;
     const load = async () => {
       try {
+        const canNewsStats =
+          canViewSection("news", session.effectivePermissions) ||
+          canViewSection("overview", session.effectivePermissions);
         const [nextSummary, nextStats] = await Promise.all([
           api<Summary>("/api/workspace/summary", { token: session.token }),
-          api<NewsStats>("/api/news/stats"),
+          canNewsStats ? api<NewsStats>("/api/news/stats") : Promise.resolve(null),
         ]);
         if (!cancelled) {
           setSummary(nextSummary);
-          setStats(nextStats);
+          if (nextStats) setStats(nextStats);
           setNotice(null);
         }
       } catch (err) {
@@ -185,12 +299,13 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [session, records.length]);
-
-  const sectionCacheRef = useRef<Record<string, RecordItem[]>>({});
+  }, [session, records.length, expireOn401]);
 
   useEffect(() => {
-    if (!session || !isListSection(section)) return;
+    if (!session || !isListSection(section) || !sectionAllowed) {
+      setRecords([]);
+      return;
+    }
     let cancelled = false;
     const cached = sectionCacheRef.current[section];
     if (cached) {
@@ -207,6 +322,10 @@ function App() {
         })
         .catch((err: unknown) => {
           if (cancelled || expireOn401(err)) return;
+          if (err instanceof ApiError && err.status === 403) {
+            setRecords([]);
+            return;
+          }
           setNotice(err instanceof Error ? err.message : "Could not load records");
         });
     };
@@ -216,14 +335,44 @@ function App() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [session, section]);
+  }, [session, section, sectionAllowed, expireOn401]);
+
+  useEffect(() => {
+    if (
+      session &&
+      permissionsLoaded &&
+      pathname === "/" &&
+      !canViewSection("overview", session.effectivePermissions) &&
+      visibleNav.length > 0
+    ) {
+      navigate(visibleNav[0].path, { replace: true });
+    }
+  }, [session, permissionsLoaded, pathname, visibleNav, navigate]);
 
   if (!session) return <Login notice={loginNotice} onLogin={(next) => { setLoginNotice(""); setNotice(null); setSession(next); }} />;
 
   const signOut = () => {
+    const tok = session.token;
     localStorage.removeItem(SESSION_KEY);
+    clearWorkspaceState();
     setSession(null);
+    void api("/api/workspace/logout", { method: "POST", token: tok }).catch(() => {});
   };
+
+  if (session.mustChangePassword) {
+    return (
+      <ForcePasswordChangeModal
+        token={session.token}
+        email={session.email}
+        onSignOut={signOut}
+        onSuccess={() => {
+          const updated: Session = { ...session, mustChangePassword: false };
+          localStorage.setItem(SESSION_KEY, JSON.stringify(updated));
+          setSession(updated);
+        }}
+      />
+    );
+  }
 
   const approveRecord = async (id: string) => {
     const result = await api<{ record: RecordItem; notice: string }>(`/api/workspace/records/${encodeURIComponent(id)}/approve`, {
@@ -301,55 +450,77 @@ function App() {
   });
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
-      {sidebarOpen && <button className="fixed inset-0 z-30 bg-black/20 md:hidden" onClick={() => setSidebarOpen(false)} aria-label="Close menu" />}
-      <aside className={`fixed inset-y-0 left-0 z-40 flex w-72 flex-col border-r bg-sidebar transition-transform md:translate-x-0 ${sidebarOpen ? "translate-x-0" : "-translate-x-full"}`}>
-        <div className="flex h-20 items-center justify-between border-b px-6">
-          <div className="flex items-center gap-3"><div className="flex size-10 items-center justify-center rounded-xl bg-primary font-display font-bold text-primary-foreground">JV</div><div><p className="font-display font-semibold">JanaVignanam</p><p className="text-xs text-muted-foreground">Constituency database</p></div></div>
-          <button className="md:hidden" onClick={() => setSidebarOpen(false)} aria-label="Close menu"><X className="size-5" /></button>
-        </div>
-        <nav className="flex-1 space-y-1 overflow-y-auto p-4">
-          {nav.map((item) => {
-            const Icon = item.icon;
-            return (
-              <NavLink
-                key={item.id}
-                to={item.path}
-                end={item.path === "/"}
-                onClick={() => setSidebarOpen(false)}
-                className={({ isActive }) =>
-                  `flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm transition-colors ${
-                    isActive
-                      ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
-                      : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
-                  }`
-                }
-              >
-                <Icon className="size-4" />
-                {item.label}
-              </NavLink>
-            );
-          })}
-        </nav>
-        <div className="border-t p-4"><div className="mb-3 flex items-center gap-3"><div className="flex size-9 items-center justify-center rounded-full bg-primary/10 text-sm font-semibold text-primary">{session.name.slice(0, 2).toUpperCase()}</div><div className="min-w-0"><p className="truncate text-sm font-medium">{session.name}</p><p className="truncate text-xs text-muted-foreground">{session.email}</p></div></div><button onClick={signOut} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"><LogOut className="size-4" />Sign out</button></div>
-      </aside>
-      <main className="md:pl-72">
-        <header className="sticky top-0 z-20 flex h-20 items-center justify-between border-b bg-background/90 px-5 backdrop-blur md:px-10">
-          <button className="md:hidden" onClick={() => setSidebarOpen(true)} aria-label="Open menu"><Menu className="size-5" /></button>
-          <div className="relative hidden w-80 md:block"><Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" /><input value={query} onChange={(event) => setQuery(event.target.value)} className="h-9 w-full rounded-lg border bg-muted/30 pl-9 pr-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="Search saved records" /></div>
-          <div className="flex items-center gap-3">
-            <span className="hidden text-sm text-muted-foreground sm:inline">{(summary?.database_ok ?? summary?.mongo) ? "Database connected" : "Checking database"}</span>
-            <button className="flex size-9 items-center justify-center rounded-lg border text-muted-foreground hover:bg-muted" aria-label="Notifications" onClick={() => void openPanel("notifications")}><Bell className="size-4" /></button>
-            <button className="flex size-9 items-center justify-center rounded-lg border text-muted-foreground hover:bg-muted" aria-label="Settings" onClick={() => void openPanel("settings")}><Settings className="size-4" /></button>
+    <PermissionsProvider
+      token={session.token}
+      user={session}
+      permissions={session.effectivePermissions}
+      permissionsLoaded={permissionsLoaded}
+    >
+      <div className="min-h-screen bg-background text-foreground">
+        {sidebarOpen && <button className="fixed inset-0 z-30 bg-black/20 md:hidden" onClick={() => setSidebarOpen(false)} aria-label="Close menu" />}
+        <aside className={`fixed inset-y-0 left-0 z-40 flex w-72 flex-col border-r bg-sidebar transition-transform md:translate-x-0 ${sidebarOpen ? "translate-x-0" : "-translate-x-full"}`}>
+          <div className="flex h-20 items-center justify-between border-b px-6">
+            <div className="flex items-center gap-3"><div className="flex size-10 items-center justify-center rounded-xl bg-primary font-display font-bold text-primary-foreground">JV</div><div><p className="font-display font-semibold">JanaVignanam</p><p className="text-xs text-muted-foreground">Constituency database</p></div></div>
+            <button className="md:hidden" onClick={() => setSidebarOpen(false)} aria-label="Close menu"><X className="size-5" /></button>
           </div>
-        </header>
-        {panel && <div className="border-b bg-card px-5 py-3 text-sm whitespace-pre-line text-muted-foreground md:px-10">{panelBody}</div>}
-        {notice && <div className="border-b bg-destructive/10 px-5 py-3 text-sm text-destructive md:px-10">{notice}</div>}
-        <div className={section === "news" ? "h-[calc(100vh-5rem)]" : "mx-auto max-w-7xl p-5 md:p-10"}>
-          <Workspace section={section} records={visible} summary={summary} stats={stats} token={session.token} onAdd={(body) => addRecord(section as CaseSection, body)} onApprove={approveRecord} onUpdateRecord={updateRecordItem} onUploaded={refreshSection} />
-        </div>
-      </main>
-    </div>
+          <nav className="flex-1 space-y-1 overflow-y-auto p-4">
+            {visibleNav.map((item) => {
+              const Icon = item.icon;
+              return (
+                <NavLink
+                  key={item.id}
+                  to={item.path}
+                  end={item.path === "/"}
+                  onClick={() => setSidebarOpen(false)}
+                  className={({ isActive }) =>
+                    `flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm transition-colors ${
+                      isActive
+                        ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
+                        : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
+                    }`
+                  }
+                >
+                  <Icon className="size-4 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </NavLink>
+              );
+            })}
+          </nav>
+          <div className="border-t p-4"><div className="mb-3 flex items-center gap-3"><div className="flex size-9 items-center justify-center rounded-full bg-primary/10 text-sm font-semibold text-primary">{session.name.slice(0, 2).toUpperCase()}</div><div className="min-w-0"><p className="truncate text-sm font-medium">{session.name}</p><p className="truncate text-xs text-muted-foreground">{session.roleName || session.email}</p></div></div><button onClick={signOut} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"><LogOut className="size-4" />Sign out</button></div>
+        </aside>
+        <main className="md:pl-72">
+          <header className="sticky top-0 z-20 flex h-20 items-center justify-between border-b bg-background/90 px-5 backdrop-blur md:px-10">
+            <button className="md:hidden" onClick={() => setSidebarOpen(true)} aria-label="Open menu"><Menu className="size-5" /></button>
+            <div className="relative hidden w-80 md:block"><Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" /><input value={query} onChange={(event) => setQuery(event.target.value)} className="h-9 w-full rounded-lg border bg-muted/30 pl-9 pr-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="Search saved records" /></div>
+            <div className="flex items-center gap-3">
+              <span className="hidden text-sm text-muted-foreground sm:inline">{(summary?.database_ok ?? summary?.mongo) ? "Database connected" : "Checking database"}</span>
+              <button className="flex size-9 items-center justify-center rounded-lg border text-muted-foreground hover:bg-muted" aria-label="Notifications" onClick={() => void openPanel("notifications")}><Bell className="size-4" /></button>
+              <button className="flex size-9 items-center justify-center rounded-lg border text-muted-foreground hover:bg-muted" aria-label="Settings" onClick={() => void openPanel("settings")}><Settings className="size-4" /></button>
+            </div>
+          </header>
+          {panel && <div className="border-b bg-card px-5 py-3 text-sm whitespace-pre-line text-muted-foreground md:px-10">{panelBody}</div>}
+          {notice && <div className="border-b bg-destructive/10 px-5 py-3 text-sm text-destructive md:px-10">{notice}</div>}
+          <div className={section === "news" && sectionAllowed ? "h-[calc(100vh-5rem)]" : "mx-auto max-w-7xl p-5 md:p-10"}>
+            {!permissionsLoaded ? (
+              <div className="rounded-xl border bg-card p-8 text-sm text-muted-foreground">
+                Verifying workspace permissions…
+              </div>
+            ) : !sectionAllowed ? (
+              <AccessDeniedView
+                sectionLabel={labels[section].title}
+                onGoHome={
+                  visibleNav.length > 0
+                    ? () => navigate(visibleNav[0].path, { replace: true })
+                    : undefined
+                }
+              />
+            ) : (
+              <Workspace section={section} records={visible} summary={summary} stats={stats} token={session.token} onAdd={(body) => addRecord(section as CaseSection, body)} onApprove={approveRecord} onUpdateRecord={updateRecordItem} onUploaded={refreshSection} />
+            )}
+          </div>
+        </main>
+      </div>
+    </PermissionsProvider>
   );
 }
 
@@ -365,8 +536,20 @@ function Login({ notice, onLogin }: { notice?: string; onLogin: (session: Sessio
     setError("");
     setLoading(true);
     try {
-      const next = await api<{ token: string; user: { email: string; name: string } }>("/api/workspace/login", { method: "POST", body: { email, password } });
-      const saved: Session = { token: next.token, email: next.user.email, name: next.user.name };
+      const next = await api<{ token: string; user: Session }>("/api/workspace/login", { method: "POST", body: { email, password } });
+      const saved: Session = {
+        id: next.user.id,
+        token: next.token,
+        email: next.user.email,
+        name: next.user.name,
+        role: next.user.role,
+        roleName: next.user.roleName,
+        workspaceId: next.user.workspaceId,
+        effectivePermissions: next.user.effectivePermissions,
+        mustChangePassword: next.user.mustChangePassword,
+        isProtectedOwner: next.user.isProtectedOwner,
+        isSuperAdmin: next.user.isSuperAdmin,
+      };
       localStorage.setItem(SESSION_KEY, JSON.stringify(saved));
       onLogin(saved);
     } catch (err) {
@@ -401,6 +584,7 @@ function Login({ notice, onLogin }: { notice?: string; onLogin: (session: Sessio
 
 function Workspace({ section, records, summary, stats, token, onAdd, onApprove, onUpdateRecord, onUploaded }: { section: Section; records: RecordItem[]; summary: Summary | null; stats: NewsStats | null; token: string; onAdd: (body: Record<string, string | string[]>) => Promise<void>; onApprove: (id: string) => Promise<string>; onUpdateRecord: (id: string, updated: Partial<RecordItem>) => void; onUploaded: () => void }) {
   const navigate = useNavigate();
+  const { hasPermission } = usePermissions();
   const [showForm, setShowForm] = useState(false);
   const [showUploadWorkflow, setShowUploadWorkflow] = useState(false);
   const [approving, setApproving] = useState("");
@@ -416,6 +600,10 @@ function Workspace({ section, records, summary, stats, token, onAdd, onApprove, 
     setShowUploadWorkflow(false);
   }, [section]);
   const tracked = useMemo(() => (summary ? Object.values(summary.counts).reduce((sum, value) => sum + value, 0) : 0), [summary]);
+
+  if (section === "iam") {
+    return <IamPage token={token} />;
+  }
 
   if (section === "news") {
     return <NewsDesk />;
@@ -461,27 +649,39 @@ function Workspace({ section, records, summary, stats, token, onAdd, onApprove, 
     );
   }
 
+  const canCreateInSection =
+    section === "grievances"
+      ? hasPermission("grievances.create")
+      : section === "projects"
+        ? hasPermission("projects.create")
+        : section === "campaigns"
+          ? hasPermission("campaigns.create")
+          : false;
+  const canApproveGrievances = hasPermission("grievances.approve");
+
   return (
     <>
       <div className="mb-8 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
         {section !== "grievances" && <SectionHeading meta={meta} />}
         <div className={`flex flex-wrap gap-2 ${section === "grievances" ? "sm:ml-auto" : ""}`}>
           {(section === "grievances" || section === "projects") && <ReportDownloads token={token} section={section} />}
-          <button
-            onClick={() => {
-              if (section === "grievances") {
-                setShowUploadWorkflow((open) => !open);
-                setShowForm(false);
-                return;
-              }
-              setShowForm((open) => !open);
-              setShowUploadWorkflow(false);
-            }}
-            className="flex h-10 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90"
-          >
-            <Plus className="size-4" />
-            Add record
-          </button>
+          {canCreateInSection ? (
+            <button
+              onClick={() => {
+                if (section === "grievances") {
+                  setShowUploadWorkflow((open) => !open);
+                  setShowForm(false);
+                  return;
+                }
+                setShowForm((open) => !open);
+                setShowUploadWorkflow(false);
+              }}
+              className="flex h-10 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+            >
+              <Plus className="size-4" />
+              Add record
+            </button>
+          ) : null}
         </div>
       </div>
       {showUploadWorkflow && section === "grievances" && (
@@ -544,7 +744,7 @@ function Workspace({ section, records, summary, stats, token, onAdd, onApprove, 
               )}
               <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
                 {(section === "grievances" || section === "projects") && <ReportActions token={token} section={section} id={item.id} />}
-                {section === "grievances" && !item.id.startsWith("demo-") && item.status !== "Approved" && (
+                {section === "grievances" && canApproveGrievances && !item.id.startsWith("demo-") && item.status !== "Approved" && (
                   <button
                     type="button"
                     disabled={approving === item.id}

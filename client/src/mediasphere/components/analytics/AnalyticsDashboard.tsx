@@ -574,7 +574,7 @@ export default function AnalyticsDashboard({ token = '' }: { token?: string }) {
         endDate,
       };
 
-      await downloadNewsReport(params, filename);
+      await downloadNewsReport(params, filename, token);
       setDownloadStatus(`${periodicDownloadButtonLabel} downloaded successfully!`);
       setTimeout(() => setDownloadStatus(null), 3500);
     } catch (err: unknown) {
@@ -903,7 +903,7 @@ export default function AnalyticsDashboard({ token = '' }: { token?: string }) {
       const todayStr = new Date().toISOString().slice(0, 10);
       const filename = `Analytics_All_Records_${todayStr}.${format}`;
 
-      await downloadNewsReport(params, filename);
+      await downloadNewsReport(params, filename, token);
       setDownloadStatus(`${format.toUpperCase()} report downloaded successfully!`);
       setTimeout(() => setDownloadStatus(null), 3500);
     } catch (err: unknown) {

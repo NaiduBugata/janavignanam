@@ -22,6 +22,8 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api.ts";
 import { CaseRecordForm, type CaseSection } from "@/CaseRecordForm.tsx";
+import { PermissionsProvider, usePermissions } from "@/iam/PermissionsContext.tsx";
+import { ForcePasswordChangeModal } from "@/iam/ForcePasswordChangeModal.tsx";
 import { GrievanceDocumentSection, type ScannedDocument } from "@/components/GrievanceDocumentSection.tsx";
 import { GrievanceUploadWorkflow } from "@/components/GrievanceUploadWorkflow.tsx";
 import { emptyPlace, PlaceFilters } from "@/PlaceFilters.tsx";
@@ -83,7 +85,36 @@ const UPLOAD_SESSION = "janavignanam.upload";
 const MAIN_SESSION = "janavignanam.session";
 const SLIP: CaseSection[] = ["grievances", "projects", "people", "followups"];
 
-type Session = { token: string; email: string; name: string };
+type Session = {
+  id?: string;
+  token: string;
+  email: string;
+  name: string;
+  role?: string;
+  roleName?: string;
+  workspaceId?: string;
+  effectivePermissions?: string[];
+  mustChangePassword?: boolean;
+};
+
+function uploadSectionPerm(section: CaseSection, action: "view" | "create" | "update" | "delete"): string {
+  switch (section) {
+    case "grievances":
+      return action === "update" ? "grievances.update" : `grievances.${action}`;
+    case "projects":
+      return `projects.${action}`;
+    case "campaigns":
+      return `campaigns.${action}`;
+    case "events":
+      return `events.${action}`;
+    case "people":
+    case "followups":
+      return action === "view" ? "constituency.view" : `events.${action}`;
+    case "schedules":
+    case "visits":
+      return action === "delete" ? "events.delete" : `schedule.${action}`;
+  }
+}
 
 function readSession(): Session | null {
   try {
@@ -124,9 +155,13 @@ function UploadDesk({
   session,
   onSignOut,
 }: {
-  session: { token: string; name: string; email: string };
+  session: Session;
   onSignOut: () => void;
 }) {
+  const { permissionsLoaded, hasPermission, hasAnyPermission } = usePermissions();
+  const visibleTargets = permissionsLoaded
+    ? targets.filter((t) => hasPermission(uploadSectionPerm(t.id, "view")))
+    : targets;
   const [section, setSection] = useState<CaseSection>("grievances");
   const [grievanceTab, setGrievanceTab] = useState<"upload" | "list">("upload");
   const [records, setRecords] = useState<RecordItem[]>([]);
@@ -139,7 +174,19 @@ function UploadDesk({
   const [loading, setLoading] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
   const [place, setPlace] = useState(emptyPlace);
-  const current = targets.find((item) => item.id === section) ?? targets[0];
+  const current = visibleTargets.find((item) => item.id === section) ?? visibleTargets[0] ?? targets[0];
+  const canCreate = !permissionsLoaded || hasPermission(uploadSectionPerm(section, "create"));
+  const canEdit =
+    !permissionsLoaded ||
+    hasAnyPermission([
+      uploadSectionPerm(section, "update"),
+      ...(section === "grievances" ? ["grievances.update_own"] : []),
+      ...(section === "projects" ? ["projects.update_own"] : []),
+      ...(section === "campaigns" ? ["campaigns.update_own"] : []),
+      ...(section === "events" ? ["events.update_own"] : []),
+    ]);
+  const canDelete = !permissionsLoaded || hasPermission(uploadSectionPerm(section, "delete"));
+  const canApprove = !permissionsLoaded || hasPermission("grievances.approve");
   const located = section === "grievances" || section === "projects";
   const shown = located ? records.filter((item) => matchesPlace(item, place)) : records;
 
@@ -290,7 +337,7 @@ function UploadDesk({
           <button className="md:hidden" onClick={() => setMenuOpen(false)} aria-label="Close menu"><X className="size-5" /></button>
         </div>
         <nav className="flex-1 space-y-1 overflow-y-auto p-4">
-          {targets.map((item) => {
+          {visibleTargets.map((item) => {
             const Icon = item.icon;
             const active = item.id === section;
             return (
@@ -333,23 +380,25 @@ function UploadDesk({
             )}
             <div className="flex w-full flex-nowrap items-center gap-2 overflow-x-auto">
               {(section === "grievances" || section === "projects") && <ReportDownloads token={session.token} section={section} compact={section === "grievances"} />}
-              <button
-                onClick={() => {
-                  if (section === "grievances") {
-                    setGrievanceTab("upload");
-                    setAdding(false);
-                    setEditing(null);
-                  } else {
-                    setAdding((open) => !open);
-                    setEditing(null);
-                  }
-                  setNotice("");
-                }}
-                className={`flex h-10 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-primary font-medium text-primary-foreground hover:bg-primary/90 ${section === "grievances" ? "px-2.5 text-xs" : "px-4 text-sm"}`}
-              >
-                <Plus className="size-4" />
-                {section === "grievances" ? "Upload grievance" : "Add record"}
-              </button>
+              {canCreate ? (
+                <button
+                  onClick={() => {
+                    if (section === "grievances") {
+                      setGrievanceTab("upload");
+                      setAdding(false);
+                      setEditing(null);
+                    } else {
+                      setAdding((open) => !open);
+                      setEditing(null);
+                    }
+                    setNotice("");
+                  }}
+                  className={`flex h-10 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-primary font-medium text-primary-foreground hover:bg-primary/90 ${section === "grievances" ? "px-2.5 text-xs" : "px-4 text-sm"}`}
+                >
+                  <Plus className="size-4" />
+                  {section === "grievances" ? "Upload grievance" : "Add record"}
+                </button>
+              ) : null}
               {section === "grievances" && (
                 <>
                   <button
@@ -593,7 +642,7 @@ function UploadDesk({
                         )}
                         <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
                           {(section === "grievances" || section === "projects") && <ReportActions token={session.token} section={section} id={item.id} />}
-                          {section === "grievances" && !isSample(item) && item.status !== "Approved" && (
+                          {section === "grievances" && canApprove && !isSample(item) && item.status !== "Approved" && (
                             <button type="button" disabled={approving === item.id} onClick={() => void approve(item.id)} className="inline-flex h-8 items-center justify-center rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-60">
                               {approving === item.id ? "Approving…" : "Approve"}
                             </button>
@@ -602,30 +651,34 @@ function UploadDesk({
                             <span className="text-xs text-muted-foreground">Sample</span>
                           ) : (
                             <>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditing((curr) => (curr?.id === item.id ? null : item));
-                                  setAdding(false);
-                                  setPendingDelete(null);
-                                  setNotice("");
-                                }}
-                                className="inline-flex h-8 items-center gap-1 rounded-lg border bg-background px-3 text-xs font-medium hover:bg-muted"
-                              >
-                                <Pencil className="size-3.5" />
-                                Edit
-                              </button>
-                              {pendingDelete === item.id ? (
-                                <span className="inline-flex items-center gap-2">
-                                  <button type="button" onClick={() => void remove(item.id)} className="inline-flex h-8 items-center rounded-lg bg-destructive px-3 text-xs font-medium text-white">Delete</button>
-                                  <button type="button" onClick={() => setPendingDelete(null)} className="inline-flex h-8 items-center rounded-lg border bg-background px-3 text-xs font-medium">Cancel</button>
-                                </span>
-                              ) : (
-                                <button type="button" onClick={() => setPendingDelete(item.id)} className="inline-flex h-8 items-center gap-1 rounded-lg border bg-background px-3 text-xs font-medium hover:bg-muted">
-                                  <Trash2 className="size-3.5" />
-                                  Delete
+                              {canEdit ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditing((curr) => (curr?.id === item.id ? null : item));
+                                    setAdding(false);
+                                    setPendingDelete(null);
+                                    setNotice("");
+                                  }}
+                                  className="inline-flex h-8 items-center gap-1 rounded-lg border bg-background px-3 text-xs font-medium hover:bg-muted"
+                                >
+                                  <Pencil className="size-3.5" />
+                                  Edit
                                 </button>
-                              )}
+                              ) : null}
+                              {canDelete ? (
+                                pendingDelete === item.id ? (
+                                  <span className="inline-flex items-center gap-2">
+                                    <button type="button" onClick={() => void remove(item.id)} className="inline-flex h-8 items-center rounded-lg bg-destructive px-3 text-xs font-medium text-white">Delete</button>
+                                    <button type="button" onClick={() => setPendingDelete(null)} className="inline-flex h-8 items-center rounded-lg border bg-background px-3 text-xs font-medium">Cancel</button>
+                                  </span>
+                                ) : (
+                                  <button type="button" onClick={() => setPendingDelete(item.id)} className="inline-flex h-8 items-center gap-1 rounded-lg border bg-background px-3 text-xs font-medium hover:bg-muted">
+                                    <Trash2 className="size-3.5" />
+                                    Delete
+                                  </button>
+                                )
+                              ) : null}
                             </>
                           )}
                         </div>
@@ -666,8 +719,18 @@ function UploadLogin({ onLogin }: { onLogin: (session: Session) => void }) {
     setError("");
     setLoading(true);
     try {
-      const next = await api<{ token: string; user: { email: string; name: string } }>("/api/workspace/login", { method: "POST", body: { email, password } });
-      const saved: Session = { token: next.token, email: next.user.email, name: next.user.name };
+      const next = await api<{ token: string; user: Session }>("/api/workspace/login", { method: "POST", body: { email, password } });
+      const saved: Session = {
+        id: next.user.id,
+        token: next.token,
+        email: next.user.email,
+        name: next.user.name,
+        role: next.user.role,
+        roleName: next.user.roleName,
+        workspaceId: next.user.workspaceId,
+        effectivePermissions: next.user.effectivePermissions,
+        mustChangePassword: next.user.mustChangePassword,
+      };
       localStorage.setItem(UPLOAD_SESSION, JSON.stringify(saved));
       onLogin(saved);
     } catch (err) {
@@ -710,14 +773,63 @@ function UploadLogin({ onLogin }: { onLogin: (session: Session) => void }) {
 
 export default function UploadPage() {
   const [session, setSession] = useState<Session | null>(readSession);
+
+  useEffect(() => {
+    if (!session?.token) return;
+    let cancelled = false;
+    api<Session>("/api/workspace/me", { token: session.token })
+      .then((me) => {
+        if (cancelled) return;
+        setSession((prev) => {
+          if (!prev) return prev;
+          const next = { ...prev, ...me, token: prev.token };
+          localStorage.setItem(UPLOAD_SESSION, JSON.stringify(next));
+          return next;
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          localStorage.removeItem(UPLOAD_SESSION);
+          setSession(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.token]);
+
   if (!session) return <UploadLogin onLogin={setSession} />;
+
+  const signOut = () => {
+    const tok = session.token;
+    localStorage.removeItem(UPLOAD_SESSION);
+    setSession(null);
+    void api("/api/workspace/logout", { method: "POST", token: tok }).catch(() => {});
+  };
+
+  if (session.mustChangePassword) {
+    return (
+      <ForcePasswordChangeModal
+        token={session.token}
+        email={session.email}
+        onSignOut={signOut}
+        onSuccess={() => {
+          const updated = { ...session, mustChangePassword: false };
+          localStorage.setItem(UPLOAD_SESSION, JSON.stringify(updated));
+          setSession(updated);
+        }}
+      />
+    );
+  }
+
   return (
-    <UploadDesk
-      session={session}
-      onSignOut={() => {
-        localStorage.removeItem(UPLOAD_SESSION);
-        setSession(null);
-      }}
-    />
+    <PermissionsProvider
+      token={session.token}
+      user={session}
+      permissions={session.effectivePermissions}
+      permissionsLoaded={Array.isArray(session.effectivePermissions)}
+    >
+      <UploadDesk session={session} onSignOut={signOut} />
+    </PermissionsProvider>
   );
 }

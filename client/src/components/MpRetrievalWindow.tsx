@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
+import { usePermissions } from "@/iam/PermissionsContext";
 import {
   Send,
   BookOpen,
@@ -42,6 +43,7 @@ interface QueryResponse {
 
 export function MpRetrievalWindow() {
   const navigate = useNavigate();
+  const { token: ctxToken, permissionsLoaded, hasPermission } = usePermissions();
   const [question, setQuestion] = useState("");
   const [loading, setLoading] = useState(false);
   const [response, setResponse] = useState<QueryResponse | null>(null);
@@ -50,6 +52,16 @@ export function MpRetrievalWindow() {
   const [copied, setCopied] = useState(false);
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [isCollapsed, setIsCollapsed] = useState(false);
+
+  const authToken = (() => {
+    if (ctxToken) return ctxToken;
+    try {
+      const saved = JSON.parse(localStorage.getItem("janavignanam.session") ?? "null") as { token?: string } | null;
+      return saved?.token || "";
+    } catch {
+      return "";
+    }
+  })();
 
   const handleAsk = async (queryText?: string) => {
     const q = (queryText ?? question).trim();
@@ -67,6 +79,7 @@ export function MpRetrievalWindow() {
       const data = await api<QueryResponse>("/api/rag/query", {
         method: "POST",
         body: { question: q },
+        token: authToken || undefined,
       });
       setResponse(data);
     } catch (err: unknown) {
@@ -105,6 +118,10 @@ export function MpRetrievalWindow() {
   const openPage = (target: AssistantNavigation) => {
     navigate(target.path);
   };
+
+  if (permissionsLoaded && !hasPermission("rag.query")) {
+    return null;
+  }
 
   return (
     <div className="mt-8 rounded-2xl border border-primary/20 bg-gradient-to-br from-card via-card to-primary/5 p-5 shadow-sm transition-all md:p-6">
