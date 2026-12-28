@@ -9,6 +9,7 @@ import type {
   RecordOwnershipScope,
 } from "./iamTypes";
 import { LocationScopeSelector } from "./LocationScopeSelector";
+import { normalizeSavedLocationScope } from "./locationHierarchy";
 
 export function IamLocationsTab({
   token,
@@ -73,12 +74,7 @@ export function IamLocationsTab({
     const match = users.find((u) => u.id === selectedUserId) || null;
     setActiveUser(match);
     if (match) {
-      setLocScope({
-        mode: match.locationScope.mode,
-        constituencies: [...match.locationScope.constituencies],
-        mandals: [...match.locationScope.mandals],
-        villages: [...match.locationScope.villages],
-      });
+      setLocScope(normalizeSavedLocationScope(match.locationScope));
       setDeptScope({
         mode: match.departmentScope.mode,
         departments: [...match.departmentScope.departments],
@@ -112,10 +108,25 @@ export function IamLocationsTab({
     }
   };
 
-  if (loading || !hierarchy) {
+  if (loading) {
     return (
       <div className="rounded-xl border bg-card p-6 text-sm text-muted-foreground">
         Loading workspace constituencies, mandals, and villages…
+      </div>
+    );
+  }
+
+  if (!hierarchy) {
+    return (
+      <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-5 text-sm text-destructive">
+        <p>{error || "Could not load workspace location hierarchy."}</p>
+        <button
+          type="button"
+          onClick={() => void loadBase()}
+          className="mt-3 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted"
+        >
+          Retry
+        </button>
       </div>
     );
   }

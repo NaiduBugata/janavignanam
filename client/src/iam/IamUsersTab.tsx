@@ -27,6 +27,10 @@ import type {
   IamUserProfile,
 } from "./iamTypes";
 import {
+  createEmptyLocationHierarchy,
+  extractLocationLabel,
+} from "./locationHierarchy";
+import {
   deliveryBadgeClasses,
   formatDeliveryStatusLabel,
   formatLocationSummary,
@@ -77,6 +81,7 @@ export function IamUsersTab({
   const [modules, setModules] = useState<IamModuleDef[]>([]);
   const [hierarchy, setHierarchy] = useState<IamLocationHierarchy | null>(null);
   const [departments, setDepartments] = useState<string[]>([]);
+  const [metaError, setMetaError] = useState("");
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -111,8 +116,14 @@ export function IamUsersTab({
       setModules(regRes.modules);
       setHierarchy(locRes);
       setDepartments(deptRes.departments);
-    } catch {
-      // Meta calls degrade safely
+      setMetaError("");
+    } catch (err) {
+      setHierarchy((curr) => curr || createEmptyLocationHierarchy());
+      setMetaError(
+        err instanceof Error
+          ? err.message
+          : "Failed to load roles, permissions, or location hierarchy.",
+      );
     }
   }, [token]);
 
@@ -391,9 +402,20 @@ export function IamUsersTab({
           className="h-9 rounded-lg border bg-background px-2.5 text-xs"
         >
           <option value="">All Constituencies</option>
-          {(hierarchy?.constituencies || []).map((c) => (
-            <option key={c} value={c}>
-              {c}
+          {(hierarchy?.constituencyNodes?.length
+            ? hierarchy.constituencyNodes.map((node) => ({
+                name: node.name,
+                label: node.division
+                  ? `${node.name} (${node.division})`
+                  : node.name,
+              }))
+            : (hierarchy?.constituencies || [])
+                .map(extractLocationLabel)
+                .filter(Boolean)
+                .map((name) => ({ name, label: name }))
+          ).map((ac) => (
+            <option key={ac.name} value={ac.name}>
+              {ac.label}
             </option>
           ))}
         </select>
@@ -414,6 +436,18 @@ export function IamUsersTab({
         </select>
       </div>
 
+      {metaError && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+          <span>{metaError}</span>
+          <button
+            type="button"
+            onClick={() => void loadMeta()}
+            className="rounded border border-amber-400/40 px-2.5 py-1 text-[11px] font-medium hover:bg-amber-500/20"
+          >
+            Retry
+          </button>
+        </div>
+      )}
       {notice && (
         <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-sm text-emerald-300">
           {notice}

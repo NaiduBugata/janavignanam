@@ -139,7 +139,35 @@ export interface IamOverviewData {
   recentPermissionChanges: IamAuditEvent[];
 }
 
+export interface RawMandalNode {
+  name: string;
+  constituency?: string;
+  division?: string;
+  villages?: Array<string | { name?: string }>;
+}
+
+export interface RawConstituencyNode {
+  name: string;
+  division?: string;
+  mandals?: Array<string | RawMandalNode>;
+}
+
+export interface IamMandalItem {
+  name: string;
+  constituency: string;
+  division: string;
+  villages: string[];
+}
+
+export interface IamConstituencyItem {
+  name: string;
+  division: string;
+  mandals: IamMandalItem[];
+}
+
 export interface IamLocationHierarchy {
+  workspaceId: string;
+  constituencyNodes: IamConstituencyItem[];
   constituencies: string[];
   mandalsByConstituency: Record<string, string[]>;
   villagesByMandal: Record<string, string[]>;

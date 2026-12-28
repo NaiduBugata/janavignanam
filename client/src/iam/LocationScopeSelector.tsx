@@ -1,6 +1,11 @@
 import { useMemo, useState } from "react";
-import { Info, MapPin } from "lucide-react";
+import { Info, MapPin, X } from "lucide-react";
 import type { IamLocationHierarchy, LocationScope, LocationScopeMode } from "./iamTypes";
+import {
+  createEmptyLocationHierarchy,
+  normalizeLocationHierarchy,
+  normalizeSavedLocationScope,
+} from "./locationHierarchy";
 
 const SCOPE_MODES: Array<{
   id: LocationScopeMode;
@@ -10,22 +15,26 @@ const SCOPE_MODES: Array<{
   {
     id: "workspace",
     label: "Entire Workspace",
-    description: "Access across all constituencies, mandals, and villages in this MP workspace.",
+    description:
+      "Access across all constituencies, mandals, and villages in this MP workspace.",
   },
   {
     id: "constituencies",
     label: "Selected Constituencies",
-    description: "Includes all mandals and villages inside the selected assembly constituencies.",
+    description:
+      "Includes all mandals and villages inside the selected assembly constituencies.",
   },
   {
     id: "mandals",
     label: "Selected Mandals",
-    description: "Includes villages within the selected mandals only; does not expose the rest of a constituency.",
+    description:
+      "Includes villages within the selected mandals only; does not expose the rest of a constituency.",
   },
   {
     id: "villages",
     label: "Selected Villages / Wards",
-    description: "Restricted strictly to selected villages or wards only; does not expose parent mandals.",
+    description:
+      "Restricted strictly to selected villages or wards only; does not expose parent mandals.",
   },
 ];
 
@@ -40,17 +49,90 @@ export function LocationScopeSelector({
   onChange: (next: LocationScope) => void;
   disabled?: boolean;
 }) {
-  const [activeConstituency, setActiveConstituency] = useState<string>(
-    () => value.constituencies[0] || hierarchy.constituencies[0] || "",
+  // Defensive boundary normalization ensures structured API objects never render directly
+  const normalizedHierarchy = useMemo(() => {
+    try {
+      return normalizeLocationHierarchy(hierarchy);
+    } catch {
+      return createEmptyLocationHierarchy();
+    }
+  }, [hierarchy]);
+
+  const safeValue = useMemo(() => normalizeSavedLocationScope(value), [value]);
+
+  const [selectedAcState, setSelectedAcState] = useState<string>(
+    () =>
+      safeValue.constituencies[0] ||
+      normalizedHierarchy.constituencyNodes[0]?.name ||
+      "",
   );
-  const [activeMandal, setActiveMandal] = useState<string>(() => {
-    const firstAc = value.constituencies[0] || hierarchy.constituencies[0] || "";
-    return value.mandals[0] || hierarchy.mandalsByConstituency[firstAc]?.[0] || "";
+  const [selectedMandalState, setSelectedMandalState] = useState<string>(() => {
+    const firstAc =
+      safeValue.constituencies[0] ||
+      normalizedHierarchy.constituencyNodes[0]?.name ||
+      "";
+    return (
+      safeValue.mandals[0] ||
+      normalizedHierarchy.mandalsByConstituency[firstAc]?.[0] ||
+      ""
+    );
   });
+
+  const activeConstituency = useMemo(() => {
+    if (
+      normalizedHierarchy.constituencyNodes.some(
+        (c) => c.name === selectedAcState,
+      )
+    ) {
+      return selectedAcState;
+    }
+    return (
+      safeValue.constituencies.find((c) =>
+        normalizedHierarchy.constituencies.includes(c),
+      ) ||
+      normalizedHierarchy.constituencyNodes[0]?.name ||
+      ""
+    );
+  }, [normalizedHierarchy, selectedAcState, safeValue.constituencies]);
+
+  const activeAcNode = useMemo(
+    () =>
+      normalizedHierarchy.constituencyNodes.find(
+        (c) => c.name === activeConstituency,
+      ) || null,
+    [normalizedHierarchy, activeConstituency],
+  );
+
+  const availableMandalNodes = useMemo(
+    () => activeAcNode?.mandals || [],
+    [activeAcNode],
+  );
+
+  const activeMandal = useMemo(() => {
+    if (availableMandalNodes.some((m) => m.name === selectedMandalState)) {
+      return selectedMandalState;
+    }
+    return (
+      safeValue.mandals.find((m) =>
+        availableMandalNodes.some((node) => node.name === m),
+      ) ||
+      availableMandalNodes[0]?.name ||
+      ""
+    );
+  }, [availableMandalNodes, selectedMandalState, safeValue.mandals]);
+
+  const availableVillages = useMemo(() => {
+    if (!activeMandal) return [];
+    const nodeMatch = availableMandalNodes.find((m) => m.name === activeMandal);
+    if (nodeMatch) return nodeMatch.villages;
+    return normalizedHierarchy.villagesByMandal[activeMandal] || [];
+  }, [availableMandalNodes, activeMandal, normalizedHierarchy]);
 
   const findParentConstituenciesForMandals = (mandals: string[]): string[] => {
     const out = new Set<string>();
-    for (const [ac, mList] of Object.entries(hierarchy.mandalsByConstituency)) {
+    for (const [ac, mList] of Object.entries(
+      normalizedHierarchy.mandalsByConstituency,
+    )) {
       if (mandals.some((m) => mList.includes(m))) {
         out.add(ac);
       }
@@ -61,17 +143,19 @@ export function LocationScopeSelector({
   const findParentMandalsForVillages = (villages: string[]): string[] => {
     const out = new Set<string>();
     if (activeMandal) {
-      const activeV = hierarchy.villagesByMandal[activeMandal] || [];
+      const activeV = normalizedHierarchy.villagesByMandal[activeMandal] || [];
       if (villages.some((v) => activeV.includes(v))) {
         out.add(activeMandal);
       }
     }
     for (const v of villages) {
       const alreadyCovered = [...out].some((m) =>
-        (hierarchy.villagesByMandal[m] || []).includes(v),
+        (normalizedHierarchy.villagesByMandal[m] || []).includes(v),
       );
       if (alreadyCovered) continue;
-      for (const [m, vList] of Object.entries(hierarchy.villagesByMandal)) {
+      for (const [m, vList] of Object.entries(
+        normalizedHierarchy.villagesByMandal,
+      )) {
         if (vList.includes(v)) {
           out.add(m);
           break;
@@ -80,17 +164,6 @@ export function LocationScopeSelector({
     }
     return [...out];
   };
-
-  const availableMandals = useMemo(() => {
-    return hierarchy.mandalsByConstituency[activeConstituency] || [];
-  }, [hierarchy, activeConstituency]);
-
-  const availableVillages = useMemo(() => {
-    if (activeMandal) {
-      return hierarchy.villagesByMandal[activeMandal] || [];
-    }
-    return [];
-  }, [hierarchy, activeMandal]);
 
   const setMode = (mode: LocationScopeMode) => {
     if (disabled) return;
@@ -104,17 +177,20 @@ export function LocationScopeSelector({
       return;
     }
     if (mode === "constituencies") {
+      const validAc = safeValue.constituencies.filter((c) =>
+        normalizedHierarchy.constituencies.includes(c),
+      );
       onChange({
         mode: "constituencies",
-        constituencies: [...new Set(value.constituencies)],
+        constituencies: validAc,
         mandals: [],
         villages: [],
       });
       return;
     }
     if (mode === "mandals") {
-      const validMandals = [...new Set(value.mandals)].filter((m) =>
-        Object.values(hierarchy.mandalsByConstituency).some((list) =>
+      const validMandals = safeValue.mandals.filter((m) =>
+        Object.values(normalizedHierarchy.mandalsByConstituency).some((list) =>
           list.includes(m),
         ),
       );
@@ -126,8 +202,8 @@ export function LocationScopeSelector({
       });
       return;
     }
-    const validVillages = [...new Set(value.villages)].filter((v) =>
-      Object.values(hierarchy.villagesByMandal).some((list) =>
+    const validVillages = safeValue.villages.filter((v) =>
+      Object.values(normalizedHierarchy.villagesByMandal).some((list) =>
         list.includes(v),
       ),
     );
@@ -144,8 +220,8 @@ export function LocationScopeSelector({
     field: "constituencies" | "mandals" | "villages",
     item: string,
   ) => {
-    if (disabled) return;
-    const current = value[field] || [];
+    if (disabled || !item) return;
+    const current = safeValue[field] || [];
     const exists = current.includes(item);
     const nextList = exists
       ? current.filter((x) => x !== item)
@@ -153,22 +229,26 @@ export function LocationScopeSelector({
 
     if (field === "constituencies") {
       const allowedMandals = new Set(
-        nextList.flatMap((c) => hierarchy.mandalsByConstituency[c] || []),
+        nextList.flatMap(
+          (c) => normalizedHierarchy.mandalsByConstituency[c] || [],
+        ),
       );
-      const nextMandals = (value.mandals || []).filter((m) =>
+      const nextMandals = (safeValue.mandals || []).filter((m) =>
         allowedMandals.has(m),
       );
       const allowedVillages = new Set(
-        nextMandals.flatMap((m) => hierarchy.villagesByMandal[m] || []),
+        nextMandals.flatMap(
+          (m) => normalizedHierarchy.villagesByMandal[m] || [],
+        ),
       );
-      const nextVillages = (value.villages || []).filter((v) =>
+      const nextVillages = (safeValue.villages || []).filter((v) =>
         allowedVillages.has(v),
       );
       onChange({
-        ...value,
+        ...safeValue,
         constituencies: nextList,
-        mandals: value.mode === "constituencies" ? [] : nextMandals,
-        villages: value.mode === "villages" ? nextVillages : [],
+        mandals: safeValue.mode === "constituencies" ? [] : nextMandals,
+        villages: safeValue.mode === "villages" ? nextVillages : [],
       });
       return;
     }
@@ -176,35 +256,57 @@ export function LocationScopeSelector({
     if (field === "mandals") {
       const parentConstituencies = findParentConstituenciesForMandals(nextList);
       const allowedVillages = new Set(
-        nextList.flatMap((m) => hierarchy.villagesByMandal[m] || []),
+        nextList.flatMap((m) => normalizedHierarchy.villagesByMandal[m] || []),
       );
-      const nextVillages = (value.villages || []).filter((v) =>
+      const nextVillages = (safeValue.villages || []).filter((v) =>
         allowedVillages.has(v),
       );
       onChange({
-        ...value,
+        ...safeValue,
         constituencies: parentConstituencies,
         mandals: nextList,
-        villages: value.mode === "villages" ? nextVillages : [],
+        villages: safeValue.mode === "villages" ? nextVillages : [],
       });
       return;
     }
 
     const parentMandals = findParentMandalsForVillages(nextList);
-    const parentConstituencies = findParentConstituenciesForMandals(parentMandals);
+    const parentConstituencies =
+      findParentConstituenciesForMandals(parentMandals);
     onChange({
-      ...value,
+      ...safeValue,
       constituencies: parentConstituencies,
       mandals: parentMandals,
       villages: nextList,
     });
   };
 
+  const focusConstituency = (acName: string) => {
+    setSelectedAcState(acName);
+    const firstM = normalizedHierarchy.mandalsByConstituency[acName]?.[0] || "";
+    setSelectedMandalState(firstM);
+  };
+
+  const activeChips: Array<{
+    field: "constituencies" | "mandals" | "villages";
+    label: string;
+  }> =
+    safeValue.mode === "constituencies"
+      ? safeValue.constituencies.map((label) => ({
+          field: "constituencies",
+          label,
+        }))
+      : safeValue.mode === "mandals"
+        ? safeValue.mandals.map((label) => ({ field: "mandals", label }))
+        : safeValue.mode === "villages"
+          ? safeValue.villages.map((label) => ({ field: "villages", label }))
+          : [];
+
   return (
     <div className="space-y-4">
       <div className="grid gap-2.5 sm:grid-cols-2">
         {SCOPE_MODES.map((m) => {
-          const selected = value.mode === m.id;
+          const selected = safeValue.mode === m.id;
           return (
             <button
               key={m.id}
@@ -221,7 +323,9 @@ export function LocationScopeSelector({
                 <MapPin className="size-4 text-primary" />
                 {m.label}
               </div>
-              <p className="mt-1 text-xs text-muted-foreground">{m.description}</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {m.description}
+              </p>
             </button>
           );
         })}
@@ -230,162 +334,233 @@ export function LocationScopeSelector({
       <div className="flex items-start gap-2 rounded-lg border border-border/80 bg-muted/30 px-3.5 py-2.5 text-xs text-muted-foreground">
         <Info className="mt-0.5 size-4 shrink-0 text-primary" />
         <span>
-          Geographical inheritance is strict: selecting one village never grants access
-          to its parent mandal, and selecting one mandal never grants access to the entire
-          constituency. Records with missing location data remain hidden from scoped staff.
+          Geographical inheritance is strict: selecting one village never grants
+          access to its parent mandal, and selecting one mandal never grants
+          access to the entire constituency. Records with missing location data
+          remain hidden from scoped staff.
         </span>
       </div>
 
-      {value.mode !== "workspace" ? (
-        <div className="grid gap-4 rounded-xl border bg-card p-4 md:grid-cols-3">
-          {/* Column 1: Assembly Constituencies */}
-          <div>
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              1. Assembly Constituencies ({value.constituencies.length} selected)
+      {safeValue.mode !== "workspace" ? (
+        <div className="space-y-3 rounded-xl border bg-card p-4">
+          {normalizedHierarchy.constituencyNodes.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              No constituencies found in this workspace hierarchy.
             </p>
-            <div className="max-h-56 space-y-1 overflow-y-auto pr-1">
-              {hierarchy.constituencies.map((ac) => {
-                const checked = value.constituencies.includes(ac);
-                const focused = activeConstituency === ac;
-                return (
-                  <div
-                    key={ac}
-                    className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-xs ${
-                      focused ? "border-primary/60 bg-primary/5" : "border-border/60"
-                    }`}
-                  >
-                    <label className="flex flex-1 cursor-pointer items-center gap-2">
-                      {value.mode === "constituencies" ? (
-                        <input
-                          type="checkbox"
-                          disabled={disabled}
-                          checked={checked}
-                          onChange={() => toggleItem("constituencies", ac)}
-                          className="accent-primary"
-                        />
-                      ) : null}
-                      <span
-                        onClick={() => {
-                          setActiveConstituency(ac);
-                          const firstM = hierarchy.mandalsByConstituency[ac]?.[0] || "";
-                          setActiveMandal(firstM);
-                        }}
-                        className="flex-1 font-medium text-foreground"
-                      >
-                        {ac}
-                      </span>
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveConstituency(ac);
-                        const firstM = hierarchy.mandalsByConstituency[ac]?.[0] || "";
-                        setActiveMandal(firstM);
-                      }}
-                      className="text-[11px] text-primary hover:underline"
-                    >
-                      Browse
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Column 2: Mandals */}
-          <div className={value.mode === "constituencies" ? "opacity-50" : ""}>
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              2. Mandals ({activeConstituency || "Select constituency"})
-            </p>
-            {value.mode === "constituencies" ? (
-              <p className="text-xs text-muted-foreground">
-                Constituency scope includes all child mandals automatically.
-              </p>
-            ) : (
-              <div className="max-h-56 space-y-1 overflow-y-auto pr-1">
-                {availableMandals.length ? (
-                  [...new Set(availableMandals)].map((m) => {
-                    const checked = value.mandals.includes(m);
-                    const focused = activeMandal === m;
+          ) : (
+            <div className="grid gap-4 md:grid-cols-3">
+              {/* Column 1: Assembly Constituencies */}
+              <div>
+                <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  1. Assembly Constituencies ({safeValue.constituencies.length}{" "}
+                  selected)
+                </p>
+                <div className="max-h-56 space-y-1 overflow-y-auto pr-1">
+                  {normalizedHierarchy.constituencyNodes.map((acNode) => {
+                    const checked = safeValue.constituencies.includes(
+                      acNode.name,
+                    );
+                    const focused = activeConstituency === acNode.name;
                     return (
                       <div
-                        key={m}
-                        className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-xs ${
-                          focused ? "border-primary/60 bg-primary/5" : "border-border/60"
+                        key={acNode.name}
+                        className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs ${
+                          focused
+                            ? "border-primary/60 bg-primary/5"
+                            : "border-border/60"
                         }`}
                       >
-                        <label className="flex flex-1 cursor-pointer items-center gap-2">
-                          {value.mode === "mandals" ? (
+                        <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                          {safeValue.mode === "constituencies" ? (
                             <input
                               type="checkbox"
                               disabled={disabled}
                               checked={checked}
-                              onChange={() => toggleItem("mandals", m)}
+                              onChange={() =>
+                                toggleItem("constituencies", acNode.name)
+                              }
                               className="accent-primary"
                             />
                           ) : null}
                           <span
-                            onClick={() => setActiveMandal(m)}
-                            className="flex-1 text-foreground"
+                            onClick={() => focusConstituency(acNode.name)}
+                            className="min-w-0 flex-1"
                           >
-                            {m}
+                            <span className="block truncate font-medium text-foreground">
+                              {acNode.name}
+                            </span>
+                            {acNode.division ? (
+                              <span className="block truncate text-[10px] text-muted-foreground">
+                                {acNode.division} Division ·{" "}
+                                {acNode.mandals.length} mandal
+                                {acNode.mandals.length === 1 ? "" : "s"}
+                              </span>
+                            ) : null}
                           </span>
                         </label>
-                        {value.mode === "villages" ? (
-                          <button
-                            type="button"
-                            onClick={() => setActiveMandal(m)}
-                            className="text-[11px] text-primary hover:underline"
-                          >
-                            Villages
-                          </button>
-                        ) : null}
+                        <button
+                          type="button"
+                          onClick={() => focusConstituency(acNode.name)}
+                          className="shrink-0 text-[11px] text-primary hover:underline"
+                        >
+                          Browse
+                        </button>
                       </div>
                     );
-                  })
-                ) : (
-                  <p className="text-xs text-muted-foreground">No mandals found.</p>
-                )}
+                  })}
+                </div>
               </div>
-            )}
-          </div>
 
-          {/* Column 3: Villages / Wards */}
-          <div className={value.mode !== "villages" ? "opacity-50" : ""}>
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              3. Villages / Wards ({activeMandal || "Select mandal"})
-            </p>
-            {value.mode !== "villages" ? (
-              <p className="text-xs text-muted-foreground">
-                Switch mode to Selected Villages / Wards to restrict access to individual villages.
-              </p>
-            ) : (
-              <div className="max-h-56 space-y-1 overflow-y-auto pr-1">
-                {availableVillages.length ? (
-                  availableVillages.map((v) => {
-                    const checked = value.villages.includes(v);
-                    return (
-                      <label
-                        key={v}
-                        className="flex cursor-pointer items-center gap-2 rounded-lg border border-border/60 px-2.5 py-1.5 text-xs"
-                      >
-                        <input
-                          type="checkbox"
-                          disabled={disabled}
-                          checked={checked}
-                          onChange={() => toggleItem("villages", v)}
-                          className="accent-primary"
-                        />
-                        <span className="text-foreground">{v}</span>
-                      </label>
-                    );
-                  })
+              {/* Column 2: Mandals */}
+              <div
+                className={
+                  safeValue.mode === "constituencies" ? "opacity-50" : ""
+                }
+              >
+                <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  2. Mandals ({activeConstituency || "Select constituency"})
+                </p>
+                {safeValue.mode === "constituencies" ? (
+                  <p className="text-xs text-muted-foreground">
+                    Constituency scope includes all child mandals automatically.
+                  </p>
                 ) : (
-                  <p className="text-xs text-muted-foreground">No villages in this mandal.</p>
+                  <div className="max-h-56 space-y-1 overflow-y-auto pr-1">
+                    {availableMandalNodes.length ? (
+                      availableMandalNodes.map((mandalNode) => {
+                        const checked = safeValue.mandals.includes(
+                          mandalNode.name,
+                        );
+                        const focused = activeMandal === mandalNode.name;
+                        return (
+                          <div
+                            key={`${activeConstituency}:${mandalNode.name}`}
+                            className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs ${
+                              focused
+                                ? "border-primary/60 bg-primary/5"
+                                : "border-border/60"
+                            }`}
+                          >
+                            <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                              {safeValue.mode === "mandals" ? (
+                                <input
+                                  type="checkbox"
+                                  disabled={disabled}
+                                  checked={checked}
+                                  onChange={() =>
+                                    toggleItem("mandals", mandalNode.name)
+                                  }
+                                  className="accent-primary"
+                                />
+                              ) : null}
+                              <span
+                                onClick={() =>
+                                  setSelectedMandalState(mandalNode.name)
+                                }
+                                className="min-w-0 flex-1"
+                              >
+                                <span className="block truncate text-foreground">
+                                  {mandalNode.name}
+                                </span>
+                                <span className="block text-[10px] text-muted-foreground">
+                                  {mandalNode.villages.length} village
+                                  {mandalNode.villages.length === 1 ? "" : "s"}
+                                </span>
+                              </span>
+                            </label>
+                            {safeValue.mode === "villages" ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSelectedMandalState(mandalNode.name)
+                                }
+                                className="shrink-0 text-[11px] text-primary hover:underline"
+                              >
+                                Villages
+                              </button>
+                            ) : null}
+                          </div>
+                        );
+                      })
+                    ) : (
+                      <p className="text-xs text-muted-foreground">
+                        No mandals found for this constituency.
+                      </p>
+                    )}
+                  </div>
                 )}
               </div>
-            )}
-          </div>
+
+              {/* Column 3: Villages / Wards */}
+              <div className={safeValue.mode !== "villages" ? "opacity-50" : ""}>
+                <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  3. Villages / Wards ({activeMandal || "Select mandal"})
+                </p>
+                {safeValue.mode !== "villages" ? (
+                  <p className="text-xs text-muted-foreground">
+                    Switch mode to Selected Villages / Wards to restrict access
+                    to individual villages.
+                  </p>
+                ) : (
+                  <div className="max-h-56 space-y-1 overflow-y-auto pr-1">
+                    {availableVillages.length ? (
+                      availableVillages.map((villageName) => {
+                        const checked =
+                          safeValue.villages.includes(villageName);
+                        return (
+                          <label
+                            key={`${activeMandal}:${villageName}`}
+                            className="flex cursor-pointer items-center gap-2 rounded-lg border border-border/60 px-2.5 py-1.5 text-xs"
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={disabled}
+                              checked={checked}
+                              onChange={() => toggleItem("villages", villageName)}
+                              className="accent-primary"
+                            />
+                            <span className="truncate text-foreground">
+                              {villageName}
+                            </span>
+                          </label>
+                        );
+                      })
+                    ) : (
+                      <p className="text-xs text-muted-foreground">
+                        No villages in this mandal.
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {activeChips.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5 border-t pt-3">
+              <span className="text-[11px] font-medium text-muted-foreground">
+                Selected ({activeChips.length}):
+              </span>
+              {activeChips.map((chip) => (
+                <span
+                  key={`${chip.field}:${chip.label}`}
+                  className="inline-flex items-center gap-1 rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 text-[11px] text-primary"
+                >
+                  <span>{chip.label}</span>
+                  {!disabled ? (
+                    <button
+                      type="button"
+                      onClick={() => toggleItem(chip.field, chip.label)}
+                      className="rounded-full p-0.5 hover:bg-primary/20"
+                      aria-label={`Remove ${chip.label}`}
+                    >
+                      <X className="size-2.5" />
+                    </button>
+                  ) : null}
+                </span>
+              ))}
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>

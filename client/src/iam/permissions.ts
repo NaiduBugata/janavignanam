@@ -1,3 +1,5 @@
+import { extractLocationLabel } from "./locationHierarchy";
+
 export const IAM_NAV_PERMISSIONS = [
   "iam.overview.view",
   "iam.users.view",
@@ -49,25 +51,31 @@ export function canViewIamModule(perms: readonly string[] | undefined): boolean 
 
 export function formatLocationSummary(scope?: {
   mode: string;
-  constituencies?: string[];
-  mandals?: string[];
-  villages?: string[];
+  constituencies?: Array<string | { name?: string }>;
+  mandals?: Array<string | { name?: string }>;
+  villages?: Array<string | { name?: string }>;
   recordIds?: string[];
 }): string {
   if (!scope || scope.mode === "workspace") return "Entire Workspace";
+  const constituencies = (scope.constituencies || [])
+    .map(extractLocationLabel)
+    .filter(Boolean);
+  const mandals = (scope.mandals || []).map(extractLocationLabel).filter(Boolean);
+  const villages = (scope.villages || [])
+    .map(extractLocationLabel)
+    .filter(Boolean);
+
   if (scope.mode === "constituencies") {
-    const count = scope.constituencies?.length || 0;
-    return count === 1
-      ? scope.constituencies![0]
-      : `${count} constituencies`;
+    const count = constituencies.length;
+    return count === 1 ? constituencies[0] : `${count} constituencies`;
   }
   if (scope.mode === "mandals") {
-    const count = scope.mandals?.length || 0;
-    return count === 1 ? scope.mandals![0] : `${count} mandals`;
+    const count = mandals.length;
+    return count === 1 ? mandals[0] : `${count} mandals`;
   }
   if (scope.mode === "villages") {
-    const count = scope.villages?.length || 0;
-    return count === 1 ? scope.villages![0] : `${count} villages`;
+    const count = villages.length;
+    return count === 1 ? villages[0] : `${count} villages`;
   }
   return `${scope.recordIds?.length || 0} records`;
 }

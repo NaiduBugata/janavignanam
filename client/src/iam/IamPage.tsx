@@ -9,6 +9,7 @@ import {
   Users,
 } from "lucide-react";
 import { IamAuditTab } from "./IamAuditTab";
+import { IamErrorBoundary } from "./IamErrorBoundary";
 import { IamLocationsTab } from "./IamLocationsTab";
 import { IamOverviewTab } from "./IamOverviewTab";
 import { IamPermissionsTab } from "./IamPermissionsTab";
@@ -136,52 +137,54 @@ export function IamPage({ token }: { token: string }) {
         })}
       </div>
 
-      {currentTab === "overview" ? <IamOverviewTab token={token} /> : null}
-      {currentTab === "users" ? (
-        <IamUsersTab
-          token={token}
-          canCreate={hasPermission("iam.users.create")}
-          canUpdate={hasPermission("iam.users.update")}
-          canSuspend={hasPermission("iam.users.suspend")}
-          canInvite={hasPermission("iam.users.invite")}
-          canResetPassword={hasPermission("iam.users.reset_password")}
-          canRevokeSessions={hasPermission("iam.sessions.revoke")}
-          onManagePermissions={(uid) => {
-            setSelectedUserId(uid);
-            setActiveTab("permissions");
-          }}
-          onManageLocations={(uid) => {
-            setSelectedUserId(uid);
-            setActiveTab("locations");
-          }}
-        />
-      ) : null}
-      {currentTab === "roles" ? (
-        <IamRolesTab token={token} canManage={hasPermission("iam.roles.manage")} />
-      ) : null}
-      {currentTab === "permissions" ? (
-        <IamPermissionsTab
-          token={token}
-          selectedUserId={selectedUserId}
-          onSelectUserId={setSelectedUserId}
-          canManage={hasPermission("iam.permissions.manage")}
-        />
-      ) : null}
-      {currentTab === "locations" ? (
-        <IamLocationsTab
-          token={token}
-          selectedUserId={selectedUserId}
-          onSelectUserId={setSelectedUserId}
-          canManage={hasPermission("iam.locations.manage")}
-        />
-      ) : null}
-      {currentTab === "audit" ? <IamAuditTab token={token} /> : null}
-      {currentTab === "sessions" ? (
-        <IamSessionsTab
-          token={token}
-          canRevoke={hasPermission("iam.sessions.revoke")}
-        />
-      ) : null}
+      <IamErrorBoundary key={currentTab} sectionName={currentTab || "section"}>
+        {currentTab === "overview" ? <IamOverviewTab token={token} /> : null}
+        {currentTab === "users" ? (
+          <IamUsersTab
+            token={token}
+            canCreate={hasPermission("iam.users.create")}
+            canUpdate={hasPermission("iam.users.update")}
+            canSuspend={hasPermission("iam.users.suspend")}
+            canInvite={hasPermission("iam.users.invite")}
+            canResetPassword={hasPermission("iam.users.reset_password")}
+            canRevokeSessions={hasPermission("iam.sessions.revoke")}
+            onManagePermissions={(uid) => {
+              setSelectedUserId(uid);
+              setActiveTab("permissions");
+            }}
+            onManageLocations={(uid) => {
+              setSelectedUserId(uid);
+              setActiveTab("locations");
+            }}
+          />
+        ) : null}
+        {currentTab === "roles" ? (
+          <IamRolesTab token={token} canManage={hasPermission("iam.roles.manage")} />
+        ) : null}
+        {currentTab === "permissions" ? (
+          <IamPermissionsTab
+            token={token}
+            selectedUserId={selectedUserId}
+            onSelectUserId={setSelectedUserId}
+            canManage={hasPermission("iam.permissions.manage")}
+          />
+        ) : null}
+        {currentTab === "locations" ? (
+          <IamLocationsTab
+            token={token}
+            selectedUserId={selectedUserId}
+            onSelectUserId={setSelectedUserId}
+            canManage={hasPermission("iam.locations.manage")}
+          />
+        ) : null}
+        {currentTab === "audit" ? <IamAuditTab token={token} /> : null}
+        {currentTab === "sessions" ? (
+          <IamSessionsTab
+            token={token}
+            canRevoke={hasPermission("iam.sessions.revoke")}
+          />
+        ) : null}
+      </IamErrorBoundary>
     </div>
   );
 }

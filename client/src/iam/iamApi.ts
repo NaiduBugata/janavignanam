@@ -14,6 +14,7 @@ import type {
   LocationScope,
   RecordOwnershipScope,
 } from "./iamTypes";
+import { normalizeLocationHierarchy } from "./locationHierarchy";
 
 export const iamApi = {
   getOverview: (token: string) =>
@@ -26,8 +27,10 @@ export const iamApi = {
       iamPermissions: string[];
     }>("/api/workspace/iam/permissions", { token }),
 
-  getLocations: (token: string) =>
-    api<IamLocationHierarchy>("/api/workspace/iam/locations", { token }),
+  getLocations: async (token: string): Promise<IamLocationHierarchy> => {
+    const raw = await api<unknown>("/api/workspace/iam/locations", { token });
+    return normalizeLocationHierarchy(raw);
+  },
 
   getDepartments: (token: string) =>
     api<{ departments: string[] }>("/api/workspace/iam/departments", { token }),
