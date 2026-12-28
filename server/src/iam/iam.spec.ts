@@ -864,4 +864,61 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
       iam.login('suspend-target@example.com', temp),
     ).rejects.toThrow(UnauthorizedException);
   });
+
+  it('persists permission deduplication, location hierarchy checks, and role updates across restarts', async () => {
+    const mpLogin = await iam.login('mp@example.com', 'Password123!');
+    const mp = await iam.authenticateToken(mpLogin.token);
+    const emailer = createEmailMock();
+
+    const created = await iam.createUser(
+      mp,
+      {
+        name: 'Persist Officer',
+        email: 'persist-officer@example.com',
+        role: 'viewer',
+        permissionGrants: ['grievances.view', 'grievances.view', 'schedule.view'],
+        locationScope: {
+          mode: 'mandals',
+          constituencies: ['Vinukonda'],
+          mandals: ['Savalyapuram'],
+          villages: [],
+        },
+      },
+      emailer.fetchMock,
+    );
+    expect(created.user.permissionGrants).toEqual([
+      'grievances.view',
+      'schedule.view',
+    ]);
+
+    // Rejects mismatched parent/child location hierarchy cleanly
+    await expect(
+      iam.updateUserLocations(mp, created.user.id, {
+        locationScope: {
+          mode: 'mandals',
+          constituencies: ['Narasaraopet'],
+          mandals: ['Savalyapuram'],
+          villages: [],
+        },
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    // Preserves explicit denials alongside new grants
+    const updatedPerms = await iam.updateUserPermissions(mp, created.user.id, {
+      role: 'pa',
+      permissionGrants: ['news.view', 'news.view'],
+      permissionDenials: ['dashboard.view'],
+    });
+    expect(updatedPerms.permissionGrants).toEqual(['news.view']);
+    expect(updatedPerms.permissionDenials).toEqual(['dashboard.view']);
+    expect(updatedPerms.effectivePermissions).toContain('news.view');
+    expect(updatedPerms.effectivePermissions).not.toContain('dashboard.view');
+
+    // Simulates backend restart with a fresh IamService instance against same DB store
+    const restartedIam = new IamService(db, config);
+    const persisted = await restartedIam.getUserById(mp, created.user.id);
+    expect(persisted.effectivePermissions).toContain('news.view');
+    expect(persisted.effectivePermissions).not.toContain('dashboard.view');
+    expect(persisted.locationScope.mandals).toEqual(['Savalyapuram']);
+  });
 });
