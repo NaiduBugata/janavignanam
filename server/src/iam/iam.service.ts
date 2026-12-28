@@ -57,6 +57,11 @@ import {
   type RoleRecord,
 } from './iam.policy';
 import {
+  buildWelcomeCredentialEmail,
+  generateTemporaryPassword,
+  validateNewPasswordStrength,
+} from './iam-passwords';
+import {
   type AcceptInvitationDto,
   type ChangePasswordDto,
   type CreateIamUserDto,
@@ -76,6 +81,8 @@ export const AUDIT_COLL = 'jv_iam_audit_logs';
 export const LOCATIONS_COLL = 'jv_iam_workspace_locations';
 
 const SESSION_TTL_SECONDS = 60 * 60 * 12;
+const ONBOARDING_SESSION_TTL_SECONDS = 15 * 60;
+const TEMP_PASSWORD_TTL_MS = 24 * 60 * 60 * 1000;
 const INVITE_TTL_MS = 48 * 60 * 60 * 1000;
 const AUTH_CACHE_TTL_MS = 30 * 1000;
 const AUTH_CACHE_MAX = 500;
@@ -135,6 +142,14 @@ function sanitizeUserResponse(
     status: principal.status,
     accessExpiresAt: principal.accessExpiresAt,
     mustChangePassword: principal.mustChangePassword,
+    temporaryPasswordExpiresAt: principal.temporaryPasswordExpiresAt,
+    passwordChangedAt: principal.passwordChangedAt,
+    onboardingCompleted: principal.onboardingCompleted,
+    firstLoginStatus: principal.firstLoginStatus,
+    credentialDeliveryStatus: principal.credentialDeliveryStatus,
+    credentialEmailSentAt: principal.credentialEmailSentAt,
+    credentialEmailProviderId: principal.credentialEmailProviderId,
+    credentialDeliveryError: principal.credentialDeliveryError,
     permissionVersion: principal.permissionVersion,
     rolePermissions: principal.rolePermissions,
     permissionGrants: principal.permissionGrants,
@@ -162,6 +177,8 @@ export class IamService implements OnModuleInit {
     { at: number; principal: AuthenticatedPrincipal }
   >();
   private readonly rateBuckets = new Map<string, number[]>();
+  private readonly userLocks = new Map<string, Promise<unknown>>();
+  private readonly createRequests = new Map<string, { at: number; response: unknown }>();
 
   constructor(
     private readonly db: DatabaseService,
@@ -220,6 +237,22 @@ export class IamService implements OnModuleInit {
     this.rateBuckets.set(bucketKey, prev);
   }
 
+  private async withUserLock<T>(
+    key: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const prev = this.userLocks.get(key) || Promise.resolve();
+    const next = prev.catch(() => undefined).then(fn);
+    this.userLocks.set(key, next);
+    try {
+      return await next;
+    } finally {
+      if (this.userLocks.get(key) === next) {
+        this.userLocks.delete(key);
+      }
+    }
+  }
+
   invalidateUserCache(userId: string): void {
     const prefix = `${userId}:`;
     for (const key of this.authCache.keys()) {
@@ -259,8 +292,9 @@ export class IamService implements OnModuleInit {
     userId: string,
     exp: number,
     sessionId: string,
+    ttlSeconds: number = SESSION_TTL_SECONDS,
   ): string {
-    const payload = `${userId}.${exp}.${sessionId}`;
+    const payload = `${userId}.${exp}.${sessionId}.${ttlSeconds}`;
     const sig = createHmac('sha256', this.secret())
       .update(`jv:${payload}`)
       .digest('hex');
@@ -274,20 +308,29 @@ export class IamService implements OnModuleInit {
     issuedAtSec: number;
   } {
     const parts = (token || '').trim().split('.');
-    if (parts.length !== 3 && parts.length !== 4) {
+    if (parts.length !== 3 && parts.length !== 4 && parts.length !== 5) {
       throw new UnauthorizedException('Session expired');
     }
     let userId = '';
     let expStr = '';
     let sessionId: string | null = null;
+    let ttlSeconds = SESSION_TTL_SECONDS;
     let sig = '';
     let signedPayload = '';
     if (parts.length === 3) {
       [userId, expStr, sig] = parts;
       signedPayload = `${userId}.${expStr}`;
-    } else {
+    } else if (parts.length === 4) {
       [userId, expStr, sessionId, sig] = parts;
       signedPayload = `${userId}.${expStr}.${sessionId}`;
+    } else {
+      const [u, e, sid, ttlRaw, s] = parts;
+      userId = u;
+      expStr = e;
+      sessionId = sid;
+      ttlSeconds = Number(ttlRaw) || SESSION_TTL_SECONDS;
+      sig = s;
+      signedPayload = `${userId}.${expStr}.${sessionId}.${ttlRaw}`;
     }
     const expected = createHmac('sha256', this.secret())
       .update(`jv:${signedPayload}`)
@@ -305,7 +348,7 @@ export class IamService implements OnModuleInit {
       userId,
       exp,
       sessionId,
-      issuedAtSec: exp - SESSION_TTL_SECONDS,
+      issuedAtSec: exp - ttlSeconds,
     };
   }
 
@@ -364,6 +407,7 @@ export class IamService implements OnModuleInit {
   async createSessionForUser(
     userDoc: Record<string, unknown>,
     userAgent = '',
+    options: { onboardingOnly?: boolean } = {},
   ): Promise<{ token: string; sessionId: string; principal: AuthenticatedPrincipal }> {
     const userId = String(userDoc._id);
     const workspaceId =
@@ -375,9 +419,13 @@ export class IamService implements OnModuleInit {
       workspaceId,
     );
     const principal = buildAuthenticatedPrincipal(userDoc, customRole);
+    const onboardingOnly = Boolean(options.onboardingOnly);
+    const ttlSeconds = onboardingOnly
+      ? ONBOARDING_SESSION_TTL_SECONDS
+      : SESSION_TTL_SECONDS;
     const now = new Date();
-    const expSec = Math.floor(now.getTime() / 1000) + SESSION_TTL_SECONDS;
-    const sid = `sess_${randomBytes(12).toString('hex')}`;
+    const expSec = Math.floor(now.getTime() / 1000) + ttlSeconds;
+    const sid = `${onboardingOnly ? 'onb' : 'sess'}_${randomBytes(12).toString('hex')}`;
     const sessionDoc = {
       _id: sid,
       sessionId: sid,
@@ -385,6 +433,7 @@ export class IamService implements OnModuleInit {
       userEmail: principal.email,
       userName: principal.name,
       workspaceId: principal.workspaceId,
+      onboardingOnly,
       createdAt: now.toISOString(),
       lastActivityAt: now.toISOString(),
       expiresAt: new Date(expSec * 1000).toISOString(),
@@ -408,26 +457,45 @@ export class IamService implements OnModuleInit {
       )
       .catch(() => undefined);
 
-    const token = this.signSessionToken(userId, expSec, sid);
-    const nextPrincipal = { ...principal, sessionId: sid, lastLoginAt: now.toISOString() };
-    this.cacheSet(`${userId}:${sid}`, nextPrincipal);
+    const token = this.signSessionToken(userId, expSec, sid, ttlSeconds);
+    const nextPrincipal = {
+      ...principal,
+      sessionId: sid,
+      lastLoginAt: now.toISOString(),
+      firstLoginStatus:
+        !principal.mustChangePassword || principal.onboardingCompleted
+          ? ('Onboarding Completed' as const)
+          : ('Password Change Required' as const),
+    };
+    if (!onboardingOnly) {
+      this.cacheSet(`${userId}:${sid}`, nextPrincipal);
+    }
     return { token, sessionId: sid, principal: nextPrincipal };
   }
 
-  async authenticateToken(token: string): Promise<AuthenticatedPrincipal> {
+  async authenticateToken(
+    token: string,
+    options: { allowOnboarding?: boolean } = {},
+  ): Promise<AuthenticatedPrincipal> {
     const parsed = this.verifyRawToken(token);
     await this.ready();
 
+    const isOnboardingSid = Boolean(
+      parsed.sessionId && parsed.sessionId.startsWith('onb_'),
+    );
     const cacheKey = `${parsed.userId}:${parsed.sessionId || 'legacy'}`;
-    const cached = this.authCache.get(cacheKey);
-    if (cached && Date.now() - cached.at < AUTH_CACHE_TTL_MS) {
-      if (
-        cached.principal.status === 'active' &&
-        !isAccountExpired(cached.principal.accessExpiresAt)
-      ) {
-        return cached.principal;
+    if (!isOnboardingSid && !options.allowOnboarding) {
+      const cached = this.authCache.get(cacheKey);
+      if (cached && Date.now() - cached.at < AUTH_CACHE_TTL_MS) {
+        if (
+          cached.principal.status === 'active' &&
+          !cached.principal.mustChangePassword &&
+          !isAccountExpired(cached.principal.accessExpiresAt)
+        ) {
+          return cached.principal;
+        }
+        this.authCache.delete(cacheKey);
       }
-      this.authCache.delete(cacheKey);
     }
 
     const userDoc = await this.db
@@ -441,18 +509,21 @@ export class IamService implements OnModuleInit {
         : typeof userDoc.sessionsRevokedBefore === 'string'
           ? Date.parse(userDoc.sessionsRevokedBefore)
           : 0;
-    if (revokedBeforeMs && parsed.issuedAtSec * 1000 < revokedBeforeMs) {
-      throw new UnauthorizedException('Session has been revoked.');
-    }
 
+    let sessOnboarding = isOnboardingSid;
+    let verifiedTrackedSession = false;
     if (parsed.sessionId) {
       const sess = await this.db
         .collection(SESSIONS_COLL)
         .findOne({ _id: parsed.sessionId })
         .catch(() => null);
       if (sess) {
+        verifiedTrackedSession = true;
         if (sess.revokedAt) {
           throw new UnauthorizedException('Session has been revoked.');
+        }
+        if (sess.onboardingOnly === true) {
+          sessOnboarding = true;
         }
         const sessExp = Date.parse(String(sess.expiresAt || ''));
         if (Number.isFinite(sessExp) && sessExp < Date.now()) {
@@ -467,6 +538,13 @@ export class IamService implements OnModuleInit {
           throw new UnauthorizedException('Session has been revoked.');
         }
       }
+    }
+    if (
+      !verifiedTrackedSession &&
+      revokedBeforeMs &&
+      parsed.issuedAtSec * 1000 < revokedBeforeMs
+    ) {
+      throw new UnauthorizedException('Session has been revoked.');
     }
 
     const workspaceId =
@@ -483,18 +561,43 @@ export class IamService implements OnModuleInit {
       parsed.sessionId,
     );
 
-    if (principal.status !== 'active') {
+    if (principal.status === 'suspended') {
       throw new UnauthorizedException(
-        principal.status === 'suspended'
-          ? 'Your account has been suspended. Contact the workspace administrator.'
-          : 'Your account is not active.',
+        'Your account has been suspended. Contact the workspace administrator.',
       );
+    }
+    if (principal.status === 'inactive' || principal.status === 'pending_invitation') {
+      throw new UnauthorizedException('Your account is not active.');
+    }
+    if (principal.status === 'pending' && !principal.mustChangePassword) {
+      throw new UnauthorizedException('Your account is not active.');
     }
     if (isAccountExpired(principal.accessExpiresAt)) {
       throw new UnauthorizedException('Your account access has expired.');
     }
 
-    this.cacheSet(cacheKey, principal);
+    if (
+      principal.mustChangePassword &&
+      principal.temporaryPasswordExpiresAt &&
+      isAccountExpired(principal.temporaryPasswordExpiresAt)
+    ) {
+      throw new UnauthorizedException(
+        'Your temporary password has expired. Please contact your administrator or use the available password recovery option.',
+      );
+    }
+
+    if ((principal.mustChangePassword || sessOnboarding) && !options.allowOnboarding) {
+      throw new ForbiddenException({
+        statusCode: 403,
+        code: 'PASSWORD_CHANGE_REQUIRED',
+        message:
+          'For your security, you must change your temporary password before accessing JanaVignanam.',
+      });
+    }
+
+    if (!sessOnboarding && !principal.mustChangePassword) {
+      this.cacheSet(cacheKey, principal);
+    }
     return principal;
   }
 
@@ -504,6 +607,8 @@ export class IamService implements OnModuleInit {
     userAgent = '',
   ): Promise<{
     token: string;
+    onboardingRequired?: boolean;
+    code?: string;
     user: ReturnType<typeof sanitizeUserResponse>;
   }> {
     const normalized = String(email || '').trim().toLowerCase();
@@ -534,8 +639,71 @@ export class IamService implements OnModuleInit {
         'Please complete your account invitation before signing in.',
       );
     }
+    if (preCheck.status === 'pending' && !preCheck.mustChangePassword) {
+      throw new UnauthorizedException('Your account is pending activation.');
+    }
     if (isAccountExpired(preCheck.accessExpiresAt)) {
       throw new UnauthorizedException('Your account access has expired.');
+    }
+
+    if (preCheck.mustChangePassword) {
+      if (
+        preCheck.temporaryPasswordExpiresAt &&
+        isAccountExpired(preCheck.temporaryPasswordExpiresAt)
+      ) {
+        await this.recordAudit({
+          actorUserId: preCheck.id,
+          actorEmail: preCheck.email,
+          targetId: preCheck.id,
+          targetType: 'user',
+          workspaceId: preCheck.workspaceId,
+          action: 'TEMPORARY_CREDENTIAL_EXPIRED',
+          outcome: 'denied',
+          updatedValues: {
+            temporaryPasswordExpiresAt: preCheck.temporaryPasswordExpiresAt,
+          },
+        });
+        throw new UnauthorizedException(
+          'Your temporary password has expired. Please contact your administrator or use the available password recovery option.',
+        );
+      }
+
+      const { token, principal } = await this.createSessionForUser(
+        doc,
+        userAgent,
+        { onboardingOnly: true },
+      );
+      await this.recordAudit({
+        actorUserId: principal.id,
+        actorEmail: principal.email,
+        targetId: principal.id,
+        targetType: 'user',
+        workspaceId: principal.workspaceId,
+        action: 'FIRST_LOGIN_AUTHENTICATED',
+        outcome: 'success',
+      });
+      await this.recordAudit({
+        actorUserId: principal.id,
+        actorEmail: principal.email,
+        targetId: principal.id,
+        targetType: 'user',
+        workspaceId: principal.workspaceId,
+        action: 'PASSWORD_CHANGE_REQUIRED',
+        outcome: 'success',
+      });
+
+      const sanitized = sanitizeUserResponse(principal);
+      return {
+        token,
+        onboardingRequired: true,
+        code: 'PASSWORD_CHANGE_REQUIRED',
+        user: {
+          ...sanitized,
+          effectivePermissions: [],
+          rolePermissions: [],
+          permissionGrants: [],
+        },
+      };
     }
 
     const { token, principal } = await this.createSessionForUser(doc, userAgent);
@@ -563,46 +731,135 @@ export class IamService implements OnModuleInit {
   async changePassword(
     principal: AuthenticatedPrincipal,
     dto: ChangePasswordDto,
-  ): Promise<{ changed: true }> {
+    userAgent = '',
+  ): Promise<{
+    changed: true;
+    message: string;
+    token: string;
+    user: ReturnType<typeof sanitizeUserResponse>;
+  }> {
     this.checkRateLimit(`pwchange:${principal.id}`, 10);
     await this.ready();
-    const doc = await this.db
-      .collection(USERS_COLL)
-      .findOne({ _id: asId(principal.id) });
-    if (!doc) throw new NotFoundException('Account not found');
 
-    if (!principal.mustChangePassword) {
+    return this.withUserLock(`user:${principal.id}`, async () => {
+      const doc = await this.db
+        .collection(USERS_COLL)
+        .findOne({ _id: asId(principal.id) });
+      if (!doc) throw new NotFoundException('Account not found');
+
+      const ws =
+        typeof doc.workspaceId === 'string' && doc.workspaceId.trim()
+          ? doc.workspaceId.trim()
+          : 'default';
+      const customRole = await this.findCustomRole(String(doc.role || ''), ws);
+      const currentPrincipal = buildAuthenticatedPrincipal(doc, customRole);
+
+      if (currentPrincipal.status === 'suspended' || currentPrincipal.status === 'inactive') {
+        throw new UnauthorizedException('Your account is not active.');
+      }
+      if (isAccountExpired(currentPrincipal.accessExpiresAt)) {
+        throw new UnauthorizedException('Your account access has expired.');
+      }
+      if (
+        currentPrincipal.mustChangePassword &&
+        currentPrincipal.temporaryPasswordExpiresAt &&
+        isAccountExpired(currentPrincipal.temporaryPasswordExpiresAt)
+      ) {
+        await this.recordAudit({
+          actorUserId: principal.id,
+          actorEmail: principal.email,
+          targetId: principal.id,
+          targetType: 'user',
+          workspaceId: principal.workspaceId,
+          action: 'TEMPORARY_CREDENTIAL_EXPIRED',
+          outcome: 'denied',
+        });
+        throw new UnauthorizedException(
+          'Your temporary password has expired. Please contact your administrator or use the available password recovery option.',
+        );
+      }
+
       if (
         !dto.currentPassword ||
         !verifyPassword(dto.currentPassword, String(doc.passwordHash || ''))
       ) {
-        throw new UnauthorizedException('Current password is incorrect.');
+        throw new UnauthorizedException(
+          currentPrincipal.mustChangePassword
+            ? 'Temporary password is incorrect or has been replaced.'
+            : 'Current password is incorrect.',
+        );
       }
-    }
 
-    const now = new Date().toISOString();
-    await this.db.collection(USERS_COLL).findOneAndUpdate(
-      { _id: asId(principal.id) },
-      {
-        $set: {
-          passwordHash: hashPassword(dto.newPassword),
-          mustChangePassword: false,
-          passwordUpdatedAt: now,
-          permissionVersion: (Number(doc.permissionVersion) || 1) + 1,
+      if (
+        dto.confirmPassword !== undefined &&
+        dto.newPassword !== dto.confirmPassword
+      ) {
+        throw new BadRequestException(
+          'New password and confirmation do not match.',
+        );
+      }
+
+      const strength = validateNewPasswordStrength(dto.newPassword, {
+        temporaryPassword: dto.currentPassword,
+        email: currentPrincipal.email,
+        name: currentPrincipal.name,
+      });
+      if (!strength.valid) {
+        throw new BadRequestException(strength.error);
+      }
+
+      const nowMs = Date.now();
+      const now = new Date(nowMs).toISOString();
+      const nextPatch = {
+        passwordHash: hashPassword(dto.newPassword),
+        mustChangePassword: false,
+        temporaryPasswordExpiresAt: null,
+        passwordChangedAt: now,
+        passwordUpdatedAt: now,
+        onboardingCompleted: true,
+        status: doc.status === 'pending' ? 'active' : doc.status || 'active',
+        sessionsRevokedBefore: nowMs,
+        permissionVersion: (Number(doc.permissionVersion) || 1) + 1,
+        updatedAt: now,
+      };
+
+      const savedDoc = await this.db
+        .collection(USERS_COLL)
+        .findOneAndUpdate({ _id: asId(principal.id) }, { $set: nextPatch });
+      await this.revokeAllUserSessionsInDb(
+        currentPrincipal.workspaceId,
+        principal.id,
+        now,
+      );
+      this.invalidateUserCache(principal.id);
+
+      const updatedUserDoc = { ...doc, ...(savedDoc || {}), ...nextPatch };
+      const { token, principal: freshPrincipal } =
+        await this.createSessionForUser(updatedUserDoc, userAgent, {
+          onboardingOnly: false,
+        });
+
+      await this.recordAudit({
+        actorUserId: principal.id,
+        actorEmail: principal.email,
+        targetId: principal.id,
+        targetType: 'user',
+        workspaceId: principal.workspaceId,
+        action: 'PASSWORD_CHANGED',
+        outcome: 'success',
+        updatedValues: {
+          onboardingCompleted: true,
+          passwordChangedAt: now,
         },
-      },
-    );
-    this.invalidateUserCache(principal.id);
-    await this.recordAudit({
-      actorUserId: principal.id,
-      actorEmail: principal.email,
-      targetId: principal.id,
-      targetType: 'user',
-      workspaceId: principal.workspaceId,
-      action: 'user.password_changed',
-      outcome: 'success',
+      });
+
+      return {
+        changed: true,
+        message: 'Password changed successfully. Your account is now ready to use.',
+        token,
+        user: sanitizeUserResponse(freshPrincipal),
+      };
     });
-    return { changed: true };
   }
 
   async acceptInvitation(
@@ -918,7 +1175,12 @@ export class IamService implements OnModuleInit {
   private async resolveRoleForAssignment(
     roleId: string,
     workspaceId: string,
-  ): Promise<{ id: string; permissions: string[]; isProtected: boolean }> {
+  ): Promise<{
+    id: string;
+    name: string;
+    permissions: string[];
+    isProtected: boolean;
+  }> {
     const normalized = normalizeRoleId(roleId);
     if (normalized === 'superadmin') {
       throw new ForbiddenException(
@@ -929,6 +1191,7 @@ export class IamService implements OnModuleInit {
     if (sys) {
       return {
         id: sys.id,
+        name: sys.name,
         permissions: [...sys.permissions],
         isProtected: sys.isProtected,
       };
@@ -939,6 +1202,7 @@ export class IamService implements OnModuleInit {
     }
     return {
       id: custom.id,
+      name: custom.name,
       permissions: custom.permissions,
       isProtected: false,
     };
@@ -959,204 +1223,284 @@ export class IamService implements OnModuleInit {
     return new Date(ms).toISOString();
   }
 
-  async createUser(actor: AuthenticatedPrincipal, dto: CreateIamUserDto) {
+  async createUser(
+    actor: AuthenticatedPrincipal,
+    dto: CreateIamUserDto,
+    fetchImpl: typeof fetch = fetch,
+  ) {
     await this.ready();
     const email = dto.email.trim().toLowerCase();
-    const existing = await this.db.collection(USERS_COLL).findOne({ email });
-    if (existing) {
-      throw new ConflictException('An account with this email already exists.');
+    const idempotencyKey = (dto.idempotencyKey || '').trim().slice(0, 120);
+    if (idempotencyKey) {
+      const cacheKey = `${actor.workspaceId}:${idempotencyKey}`;
+      const prior = this.createRequests.get(cacheKey);
+      if (prior && Date.now() - prior.at < 10 * 60 * 1000) {
+        return prior.response;
+      }
     }
 
-    const roleInfo = await this.resolveRoleForAssignment(
-      dto.role,
-      actor.workspaceId,
-    );
-    const grants = dto.permissionGrants || [];
-    const denials = dto.permissionDenials || [];
-    if (!isValidPermissionList(grants) || !isValidPermissionList(denials)) {
-      throw new BadRequestException('Unknown permission identifier provided.');
-    }
-
-    const combinedRequested = [...new Set([...roleInfo.permissions, ...grants])].filter(
-      (p) => !denials.includes(p),
-    );
-    const delegation = validateDelegationAuthority({
-      actor,
-      targetRoleId: roleInfo.id,
-      targetPermissions: combinedRequested,
-    });
-    if (!delegation.allowed) {
-      throw new ForbiddenException(delegation.reason);
-    }
-
-    const hierarchy = await this.getWorkspaceHierarchy(actor.workspaceId);
-    const locScope = normalizeLocationScope(dto.locationScope);
-    const locCheck = validateLocationScopeAgainstHierarchy(locScope, hierarchy);
-    if (!locCheck.valid) {
-      throw new BadRequestException(locCheck.error || 'Invalid location scope.');
-    }
-
-    const deptScope = normalizeDepartmentScope(dto.departmentScope);
-    const recordScope: RecordOwnershipScope = normalizeRecordScope(
-      dto.recordScope,
-    );
-    const accessExpiresAt = this.validateExpiryDate(dto.accessExpiresAt);
-
-    const activationMode = dto.activationMode || 'invitation';
-    const status: AccountStatus =
-      activationMode === 'invitation'
-        ? 'pending_invitation'
-        : dto.status === 'inactive'
-          ? 'inactive'
-          : 'active';
-
-    const tempPassword =
-      activationMode === 'immediate'
-        ? (dto.temporaryPassword || '').trim() ||
-          `${randomBytes(9).toString('base64url')}!A1`
-        : `${randomBytes(18).toString('base64url')}!A1`;
-
-    const now = new Date().toISOString();
-    const userDoc: Record<string, unknown> = {
-      email,
-      name: dto.name.trim(),
-      mobile: (dto.mobile || '').trim(),
-      designation: (dto.designation || '').trim(),
-      department: (dto.department || '').trim(),
-      employeeId: (dto.employeeId || '').trim(),
-      role: roleInfo.id,
-      workspaceId: actor.workspaceId,
-      iamManaged: true,
-      status,
-      accessExpiresAt,
-      mustChangePassword:
-        activationMode === 'immediate'
-          ? dto.mustChangePassword !== false
-          : true,
-      passwordHash: hashPassword(tempPassword),
-      permissionGrants: [...new Set(grants)],
-      permissionDenials: [...new Set(denials)],
-      locationScope: locCheck.normalized,
-      departmentScope: deptScope,
-      recordScope,
-      permissionVersion: 1,
-      createdBy: actor.email,
-      createdByUserId: actor.id,
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    const rawInviteToken =
-      activationMode === 'invitation' ? randomBytes(32).toString('hex') : null;
-    const inviteExpiresAt = new Date(Date.now() + INVITE_TTL_MS).toISOString();
-
-    let createdId = '';
-    try {
-      await this.runInTransaction(async (coll) => {
-        const inserted = await coll(USERS_COLL).insertOne(userDoc);
-        createdId = String(inserted.insertedId);
-
-        if (rawInviteToken) {
-          await coll(INVITES_COLL).insertOne({
-            userId: createdId,
-            email,
-            workspaceId: actor.workspaceId,
-            tokenHash: sha256Hex(rawInviteToken),
-            createdBy: actor.id,
-            createdAt: now,
-            expiresAt: inviteExpiresAt,
-            usedAt: null,
-            revokedAt: null,
-          });
+    return this.withUserLock(`create:${actor.workspaceId}:${email}`, async () => {
+      if (idempotencyKey) {
+        const existingByKey = await this.db
+          .collection(USERS_COLL)
+          .findOne({ createRequestId: `${actor.workspaceId}:${idempotencyKey}` })
+          .catch(() => null);
+        if (existingByKey) {
+          const custom = await this.findCustomRole(
+            String(existingByKey.role || ''),
+            actor.workspaceId,
+          );
+          const p = buildAuthenticatedPrincipal(existingByKey, custom);
+          return {
+            user: sanitizeUserResponse(p),
+            emailDelivery: {
+              status: p.credentialDeliveryStatus,
+              emailSent:
+                p.credentialDeliveryStatus === 'submitted' ||
+                p.credentialDeliveryStatus === 'delivered',
+              providerId: p.credentialEmailProviderId,
+              message:
+                p.credentialDeliveryStatus === 'submitted' ||
+                p.credentialDeliveryStatus === 'delivered'
+                  ? 'User created successfully. Login credentials have been submitted for email delivery.'
+                  : 'User account created successfully, but credential email delivery failed. Please use Resend Credentials.',
+            },
+          };
         }
+      }
 
-        await coll(AUDIT_COLL).insertOne({
-          eventId: `aud_${randomUUID()}`,
-          actorUserId: actor.id,
-          actorEmail: actor.email,
-          targetId: createdId,
-          targetType: 'user',
-          workspaceId: actor.workspaceId,
-          action: 'user.created',
-          timestamp: now,
-          outcome: 'success',
-          previousValues: null,
-          updatedValues: {
-            email,
-            name: userDoc.name,
-            role: roleInfo.id,
-            status,
-            locationScope: locCheck.normalized,
-            departmentScope: deptScope,
-            recordScope,
-            accessExpiresAt,
-            effectivePermissionsCount: combinedRequested.length,
-          },
-        });
+      const existing = await this.db.collection(USERS_COLL).findOne({ email });
+      if (existing) {
+        throw new ConflictException(
+          'An account with this email already exists.',
+        );
+      }
 
-        if (rawInviteToken) {
+      const roleInfo = await this.resolveRoleForAssignment(
+        dto.role,
+        actor.workspaceId,
+      );
+      const grants = dto.permissionGrants || [];
+      const denials = dto.permissionDenials || [];
+      if (!isValidPermissionList(grants) || !isValidPermissionList(denials)) {
+        throw new BadRequestException('Unknown permission identifier provided.');
+      }
+
+      const combinedRequested = [
+        ...new Set([...roleInfo.permissions, ...grants]),
+      ].filter((p) => !denials.includes(p));
+      const delegation = validateDelegationAuthority({
+        actor,
+        targetRoleId: roleInfo.id,
+        targetPermissions: combinedRequested,
+      });
+      if (!delegation.allowed) {
+        throw new ForbiddenException(delegation.reason);
+      }
+
+      const hierarchy = await this.getWorkspaceHierarchy(actor.workspaceId);
+      const locScope = normalizeLocationScope(dto.locationScope);
+      const locCheck = validateLocationScopeAgainstHierarchy(
+        locScope,
+        hierarchy,
+      );
+      if (!locCheck.valid) {
+        throw new BadRequestException(
+          locCheck.error || 'Invalid location scope.',
+        );
+      }
+
+      const deptScope = normalizeDepartmentScope(dto.departmentScope);
+      const recordScope: RecordOwnershipScope = normalizeRecordScope(
+        dto.recordScope,
+      );
+      const accessExpiresAt = this.validateExpiryDate(dto.accessExpiresAt);
+
+      const status: AccountStatus =
+        dto.status === 'inactive'
+          ? 'inactive'
+          : dto.status === 'pending'
+            ? 'pending'
+            : 'active';
+
+      // Exclusively backend-generated 18-char cryptographic temporary password (24h TTL)
+      const tempPassword = generateTemporaryPassword(18, [
+        dto.name,
+        email,
+        dto.mobile || '',
+      ]);
+      const nowMs = Date.now();
+      const now = new Date(nowMs).toISOString();
+      const tempExpiresAt = new Date(nowMs + TEMP_PASSWORD_TTL_MS).toISOString();
+
+      const userDoc: Record<string, unknown> = {
+        email,
+        name: dto.name.trim(),
+        mobile: (dto.mobile || '').trim(),
+        designation: (dto.designation || '').trim() || roleInfo.name,
+        department: (dto.department || '').trim(),
+        employeeId: (dto.employeeId || '').trim(),
+        role: roleInfo.id,
+        workspaceId: actor.workspaceId,
+        iamManaged: true,
+        status,
+        accessExpiresAt,
+        mustChangePassword: true,
+        temporaryPasswordExpiresAt: tempExpiresAt,
+        passwordChangedAt: null,
+        onboardingCompleted: false,
+        credentialDeliveryStatus: 'pending',
+        credentialEmailSentAt: null,
+        credentialEmailProviderId: null,
+        credentialDeliveryError: null,
+        passwordHash: hashPassword(tempPassword),
+        permissionGrants: [...new Set(grants)],
+        permissionDenials: [...new Set(denials)],
+        locationScope: locCheck.normalized,
+        departmentScope: deptScope,
+        recordScope,
+        permissionVersion: 1,
+        createdBy: actor.id,
+        createdByEmail: actor.email,
+        createdByUserId: actor.id,
+        createdAt: now,
+        updatedAt: now,
+        ...(idempotencyKey
+          ? { createRequestId: `${actor.workspaceId}:${idempotencyKey}` }
+          : {}),
+      };
+
+      let createdId = '';
+      try {
+        await this.runInTransaction(async (coll) => {
+          const inserted = await coll(USERS_COLL).insertOne(userDoc);
+          createdId = String(inserted.insertedId);
+
           await coll(AUDIT_COLL).insertOne({
             eventId: `aud_${randomUUID()}`,
             actorUserId: actor.id,
             actorEmail: actor.email,
             targetId: createdId,
-            targetType: 'invitation',
+            targetType: 'user',
             workspaceId: actor.workspaceId,
-            action: 'user.invitation_generated',
+            action: 'USER_CREATED',
             timestamp: now,
             outcome: 'success',
-            updatedValues: { email, expiresAt: inviteExpiresAt },
+            previousValues: null,
+            updatedValues: {
+              email,
+              name: userDoc.name,
+              role: roleInfo.id,
+              status,
+              locationScope: locCheck.normalized,
+              departmentScope: deptScope,
+              recordScope,
+              accessExpiresAt,
+              effectivePermissionsCount: combinedRequested.length,
+            },
           });
+
+          await coll(AUDIT_COLL).insertOne({
+            eventId: `aud_${randomUUID()}`,
+            actorUserId: actor.id,
+            actorEmail: actor.email,
+            targetId: createdId,
+            targetType: 'credential',
+            workspaceId: actor.workspaceId,
+            action: 'TEMPORARY_CREDENTIAL_GENERATED',
+            timestamp: now,
+            outcome: 'success',
+            updatedValues: {
+              temporaryPasswordExpiresAt: tempExpiresAt,
+              mustChangePassword: true,
+            },
+          });
+        });
+      } catch (err) {
+        if (createdId && typeof this.db.withTransaction !== 'function') {
+          await this.db
+            .collection(USERS_COLL)
+            .deleteOne({ _id: asId(createdId) })
+            .catch(() => undefined);
         }
-      });
-    } catch (err) {
-      // Compensation cleanup for mock DBs without SQL transaction support
-      if (createdId && typeof this.db.withTransaction !== 'function') {
-        await this.db
-          .collection(USERS_COLL)
-          .deleteOne({ _id: asId(createdId) })
-          .catch(() => undefined);
+        throw err;
       }
-      throw err;
-    }
 
-    let emailDelivery: { sent: boolean; reason?: string } = { sent: false };
-    if (rawInviteToken) {
-      emailDelivery = await this.sendInvitationEmail(
-        email,
-        dto.name.trim(),
-        rawInviteToken,
-        inviteExpiresAt,
+      // Immediately deliver temporary credentials via existing Resend integration
+      const delivery = await this.submitWelcomeCredentialEmail(
+        {
+          userId: createdId,
+          email,
+          fullName: String(userDoc.name),
+          designation: String(userDoc.designation || roleInfo.name),
+          roleName: roleInfo.name,
+          temporaryPassword: tempPassword,
+          idempotencyKey: `welcome-${createdId}-v1`,
+        },
+        fetchImpl,
       );
-    }
 
-    const customRole = await this.findCustomRole(roleInfo.id, actor.workspaceId);
-    const principal = buildAuthenticatedPrincipal(
-      { ...userDoc, _id: createdId },
-      customRole,
-    );
+      const emailSentAt = delivery.submitted ? new Date().toISOString() : null;
+      const deliveryStatus = delivery.submitted ? 'submitted' : 'failed';
+      const deliveryPatch: Record<string, unknown> = {
+        credentialDeliveryStatus: deliveryStatus,
+        credentialEmailSentAt: emailSentAt,
+        credentialEmailProviderId: delivery.providerId || null,
+        credentialDeliveryError: delivery.error || null,
+        updatedAt: new Date().toISOString(),
+      };
+      await this.db
+        .collection(USERS_COLL)
+        .findOneAndUpdate({ _id: asId(createdId) }, { $set: deliveryPatch });
 
-    const inviteUrl = rawInviteToken
-      ? `${this.publicAppUrl()}/invite/${rawInviteToken}`
-      : null;
+      await this.recordAudit({
+        actorUserId: actor.id,
+        actorEmail: actor.email,
+        targetId: createdId,
+        targetType: 'email_delivery',
+        workspaceId: actor.workspaceId,
+        action: delivery.submitted
+          ? 'CREDENTIAL_EMAIL_SUBMITTED'
+          : 'CREDENTIAL_EMAIL_FAILED',
+        outcome: delivery.submitted ? 'success' : 'failure',
+        updatedValues: {
+          recipient: email,
+          provider: 'resend',
+          providerId: delivery.providerId || null,
+          reason: delivery.error || null,
+        },
+      });
 
-    return {
-      user: sanitizeUserResponse(principal),
-      activationMode,
-      emailSent: emailDelivery.sent,
-      inviteUrl: emailDelivery.sent ? null : inviteUrl,
-      invitation: rawInviteToken
-        ? {
-            expiresAt: inviteExpiresAt,
-            emailSent: emailDelivery.sent,
-            inviteUrl: emailDelivery.sent ? null : inviteUrl,
-          }
-        : null,
-      temporaryPassword:
-        activationMode === 'immediate' && !dto.temporaryPassword
-          ? tempPassword
-          : null,
-    };
+      const customRole = await this.findCustomRole(
+        roleInfo.id,
+        actor.workspaceId,
+      );
+      const principal = buildAuthenticatedPrincipal(
+        { ...userDoc, ...deliveryPatch, _id: createdId },
+        customRole,
+      );
+
+      const result = {
+        user: sanitizeUserResponse(principal),
+        emailDelivery: {
+          status: deliveryStatus,
+          emailSent: delivery.submitted,
+          providerId: delivery.providerId || null,
+          error: delivery.error || null,
+          message: delivery.submitted
+            ? 'User created successfully. Login credentials have been submitted for email delivery.'
+            : 'User account created successfully, but credential email delivery failed. Please use Resend Credentials.',
+        },
+      };
+
+      if (idempotencyKey) {
+        this.createRequests.set(`${actor.workspaceId}:${idempotencyKey}`, {
+          at: Date.now(),
+          response: result,
+        });
+      }
+      return result;
+    });
   }
 
   private publicAppUrl(): string {
@@ -1166,6 +1510,94 @@ export class IamService implements OnModuleInit {
       'https://janavignanam-three.vercel.app'
     ).trim();
     return raw.replace(/\/+$/, '');
+  }
+
+  private async submitWelcomeCredentialEmail(
+    params: {
+      userId: string;
+      email: string;
+      fullName: string;
+      designation: string;
+      roleName: string;
+      temporaryPassword: string;
+      idempotencyKey: string;
+    },
+    fetchImpl: typeof fetch = fetch,
+  ): Promise<{ submitted: boolean; providerId?: string | null; error?: string }> {
+    const enabled = ['1', 'true', 'yes', 'on'].includes(
+      (process.env.EMAIL_ENABLED || '').trim().toLowerCase(),
+    );
+    const resendKey = (process.env.RESEND_API_KEY || '').trim();
+    if (!enabled) {
+      return { submitted: false, error: 'email_disabled' };
+    }
+    if (!resendKey) {
+      return { submitted: false, error: 'resend_api_key_missing' };
+    }
+    const fromEmail = (
+      process.env.SMTP_FROM_EMAIL ||
+      process.env.SMTP_USERNAME ||
+      ''
+    ).trim();
+    if (!fromEmail) {
+      return { submitted: false, error: 'sender_email_not_configured' };
+    }
+
+    const message = buildWelcomeCredentialEmail({
+      fullName: params.fullName,
+      designation: params.designation,
+      roleName: params.roleName,
+      email: params.email,
+      temporaryPassword: params.temporaryPassword,
+      loginUrl: this.publicAppUrl(),
+    });
+
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 12000);
+      let res: Response;
+      try {
+        res = await fetchImpl('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${resendKey}`,
+            'Content-Type': 'application/json',
+            'Idempotency-Key': params.idempotencyKey,
+          },
+          body: JSON.stringify({
+            from: `JanaVignanam Administration <${fromEmail}>`,
+            to: [params.email],
+            subject: message.subject,
+            text: message.text,
+            html: message.html,
+          }),
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+
+      if (!res.ok) {
+        const bodyText = await res.text().catch(() => '');
+        const msg = bodyText
+          ? `resend_http_${res.status}: ${bodyText.slice(0, 140)}`
+          : `resend_http_${res.status}`;
+        return { submitted: false, error: msg };
+      }
+
+      const data = (await res.json().catch(() => ({}))) as { id?: unknown };
+      const providerId =
+        typeof data.id === 'string' && data.id.trim() ? data.id.trim() : null;
+      return { submitted: true, providerId };
+    } catch (err) {
+      const isTimeout =
+        err instanceof Error &&
+        (err.name === 'AbortError' || err.message.toLowerCase().includes('abort'));
+      return {
+        submitted: false,
+        error: isTimeout ? 'provider_timeout' : 'provider_request_failed',
+      };
+    }
   }
 
   private async sendInvitationEmail(
@@ -1755,55 +2187,390 @@ export class IamService implements OnModuleInit {
     };
   }
 
-  async resetUserPassword(actor: AuthenticatedPrincipal, userId: string) {
-    this.checkRateLimit(`pwreset:${actor.id}`, 10);
+  async resendCredentials(
+    actor: AuthenticatedPrincipal,
+    userId: string,
+    fetchImpl: typeof fetch = fetch,
+  ) {
+    this.checkRateLimit(`resend:${actor.id}:${userId}`, 6);
+    await this.ready();
+    return this.withUserLock(`user:${userId}`, async () => {
+      const existing = await this.getTargetUserInWorkspace(
+        actor.workspaceId,
+        userId,
+      );
+      const customRole = await this.findCustomRole(
+        String(existing.role || ''),
+        actor.workspaceId,
+      );
+      const targetPrincipal = buildAuthenticatedPrincipal(existing, customRole);
+      const delegation = validateDelegationAuthority({
+        actor,
+        targetUserId: userId,
+        targetIsProtectedOwner: targetPrincipal.isProtectedOwner,
+      });
+      if (!delegation.allowed) {
+        throw new ForbiddenException(delegation.reason);
+      }
+
+      if (targetPrincipal.onboardingCompleted || !targetPrincipal.mustChangePassword) {
+        throw new BadRequestException(
+          'Initial onboarding is already completed for this account. Use Initiate Password Reset instead.',
+        );
+      }
+
+      const tempPassword = generateTemporaryPassword(18, [
+        targetPrincipal.name,
+        targetPrincipal.email,
+        targetPrincipal.mobile || '',
+      ]);
+      const nowMs = Date.now();
+      const now = new Date(nowMs).toISOString();
+      const tempExpiresAt = new Date(nowMs + TEMP_PASSWORD_TTL_MS).toISOString();
+      const nextVersion = (Number(existing.permissionVersion) || 1) + 1;
+
+      await this.db.collection(USERS_COLL).findOneAndUpdate(
+        { _id: asId(userId) },
+        {
+          $set: {
+            passwordHash: hashPassword(tempPassword),
+            mustChangePassword: true,
+            temporaryPasswordExpiresAt: tempExpiresAt,
+            onboardingCompleted: false,
+            credentialDeliveryStatus: 'pending',
+            sessionsRevokedBefore: nowMs,
+            permissionVersion: nextVersion,
+            updatedAt: now,
+          },
+        },
+      );
+      const revokedCount = await this.revokeAllUserSessionsInDb(
+        actor.workspaceId,
+        userId,
+        now,
+      );
+      this.invalidateUserCache(userId);
+
+      await this.recordAudit({
+        actorUserId: actor.id,
+        actorEmail: actor.email,
+        targetId: userId,
+        targetType: 'credential',
+        workspaceId: actor.workspaceId,
+        action: 'TEMPORARY_CREDENTIAL_GENERATED',
+        outcome: 'success',
+        updatedValues: {
+          temporaryPasswordExpiresAt: tempExpiresAt,
+          reason: 'resend_credentials',
+        },
+      });
+      if (revokedCount > 0) {
+        await this.recordAudit({
+          actorUserId: actor.id,
+          actorEmail: actor.email,
+          targetId: userId,
+          targetType: 'session',
+          workspaceId: actor.workspaceId,
+          action: 'SESSION_REVOKED',
+          outcome: 'success',
+          updatedValues: { revokedCount, reason: 'credentials_resent' },
+        });
+      }
+
+      const delivery = await this.submitWelcomeCredentialEmail(
+        {
+          userId,
+          email: targetPrincipal.email,
+          fullName: targetPrincipal.name,
+          designation: targetPrincipal.designation || targetPrincipal.roleName,
+          roleName: targetPrincipal.roleName,
+          temporaryPassword: tempPassword,
+          idempotencyKey: `resend-${userId}-v${nextVersion}`,
+        },
+        fetchImpl,
+      );
+
+      const emailSentAt = delivery.submitted ? new Date().toISOString() : null;
+      const deliveryStatus = delivery.submitted ? 'submitted' : 'failed';
+      await this.db.collection(USERS_COLL).findOneAndUpdate(
+        { _id: asId(userId) },
+        {
+          $set: {
+            credentialDeliveryStatus: deliveryStatus,
+            credentialEmailSentAt: emailSentAt,
+            credentialEmailProviderId: delivery.providerId || null,
+            credentialDeliveryError: delivery.error || null,
+            updatedAt: new Date().toISOString(),
+          },
+        },
+      );
+
+      await this.recordAudit({
+        actorUserId: actor.id,
+        actorEmail: actor.email,
+        targetId: userId,
+        targetType: 'user',
+        workspaceId: actor.workspaceId,
+        action: 'CREDENTIALS_RESENT',
+        outcome: delivery.submitted ? 'success' : 'failure',
+        updatedValues: {
+          deliveryStatus,
+          providerId: delivery.providerId || null,
+          error: delivery.error || null,
+        },
+      });
+      await this.recordAudit({
+        actorUserId: actor.id,
+        actorEmail: actor.email,
+        targetId: userId,
+        targetType: 'email_delivery',
+        workspaceId: actor.workspaceId,
+        action: delivery.submitted
+          ? 'CREDENTIAL_EMAIL_SUBMITTED'
+          : 'CREDENTIAL_EMAIL_FAILED',
+        outcome: delivery.submitted ? 'success' : 'failure',
+        updatedValues: {
+          recipient: targetPrincipal.email,
+          providerId: delivery.providerId || null,
+          reason: delivery.error || null,
+        },
+      });
+
+      return {
+        user: await this.getUserById(actor, userId),
+        emailDelivery: {
+          status: deliveryStatus,
+          emailSent: delivery.submitted,
+          providerId: delivery.providerId || null,
+          error: delivery.error || null,
+          message: delivery.submitted
+            ? 'New temporary credentials have been generated and submitted for email delivery.'
+            : 'New temporary credentials generated, but email delivery failed.',
+        },
+      };
+    });
+  }
+
+  async checkEmailDeliveryStatus(
+    actor: AuthenticatedPrincipal,
+    userId: string,
+    fetchImpl: typeof fetch = fetch,
+  ) {
     await this.ready();
     const existing = await this.getTargetUserInWorkspace(
       actor.workspaceId,
       userId,
     );
-    const targetPrincipal = buildAuthenticatedPrincipal(existing, null);
-    const delegation = validateDelegationAuthority({
-      actor,
-      targetUserId: userId,
-      targetIsProtectedOwner: targetPrincipal.isProtectedOwner,
-    });
-    if (!delegation.allowed) {
-      throw new ForbiddenException(delegation.reason);
+    const providerId =
+      typeof existing.credentialEmailProviderId === 'string'
+        ? existing.credentialEmailProviderId.trim()
+        : '';
+    const resendKey = (process.env.RESEND_API_KEY || '').trim();
+    if (!providerId || !resendKey) {
+      return {
+        user: await this.getUserById(actor, userId),
+        checked: false,
+        reason: providerId ? 'resend_api_key_missing' : 'no_provider_message_id',
+      };
     }
 
-    const tempPassword = `${randomBytes(10).toString('base64url')}!A1`;
-    const nowMs = Date.now();
-    const now = new Date(nowMs).toISOString();
-    await this.db.collection(USERS_COLL).findOneAndUpdate(
-      { _id: asId(userId) },
-      {
-        $set: {
-          passwordHash: hashPassword(tempPassword),
-          mustChangePassword: true,
-          sessionsRevokedBefore: nowMs,
-          permissionVersion: (Number(existing.permissionVersion) || 1) + 1,
-          updatedAt: now,
+    try {
+      const res = await fetchImpl(
+        `https://api.resend.com/emails/${encodeURIComponent(providerId)}`,
+        {
+          headers: { Authorization: `Bearer ${resendKey}` },
+          signal: AbortSignal.timeout(10000),
         },
-      },
-    );
-    await this.revokeAllUserSessionsInDb(actor.workspaceId, userId, now);
-    this.invalidateUserCache(userId);
-    await this.recordAudit({
-      actorUserId: actor.id,
-      actorEmail: actor.email,
-      targetId: userId,
-      targetType: 'user',
-      workspaceId: actor.workspaceId,
-      action: 'user.password_reset_initiated',
-      outcome: 'success',
-      updatedValues: { mustChangePassword: true },
-    });
+      );
+      if (!res.ok) {
+        return {
+          user: await this.getUserById(actor, userId),
+          checked: false,
+          reason: `resend_http_${res.status}`,
+        };
+      }
+      const data = (await res.json().catch(() => ({}))) as {
+        last_event?: unknown;
+      };
+      const evt = String(data.last_event || '').trim().toLowerCase();
+      let nextStatus: 'delivered' | 'bounced' | null = null;
+      if (evt === 'delivered') nextStatus = 'delivered';
+      else if (evt === 'bounced' || evt === 'complained') nextStatus = 'bounced';
 
-    return {
-      temporaryPassword: tempPassword,
-      mustChangePassword: true,
-    };
+      if (nextStatus && existing.credentialDeliveryStatus !== nextStatus) {
+        await this.db.collection(USERS_COLL).findOneAndUpdate(
+          { _id: asId(userId) },
+          {
+            $set: {
+              credentialDeliveryStatus: nextStatus,
+              updatedAt: new Date().toISOString(),
+            },
+          },
+        );
+        await this.recordAudit({
+          actorUserId: actor.id,
+          actorEmail: actor.email,
+          targetId: userId,
+          targetType: 'email_delivery',
+          workspaceId: actor.workspaceId,
+          action:
+            nextStatus === 'delivered'
+              ? 'CREDENTIAL_EMAIL_DELIVERED'
+              : 'CREDENTIAL_EMAIL_BOUNCED',
+          outcome: nextStatus === 'delivered' ? 'success' : 'failure',
+          updatedValues: { providerId, lastEvent: evt },
+        });
+      }
+      return {
+        user: await this.getUserById(actor, userId),
+        checked: true,
+        lastEvent: evt || null,
+      };
+    } catch {
+      return {
+        user: await this.getUserById(actor, userId),
+        checked: false,
+        reason: 'provider_lookup_failed',
+      };
+    }
+  }
+
+  async resetUserPassword(
+    actor: AuthenticatedPrincipal,
+    userId: string,
+    fetchImpl: typeof fetch = fetch,
+  ) {
+    this.checkRateLimit(`pwreset:${actor.id}`, 10);
+    await this.ready();
+    return this.withUserLock(`user:${userId}`, async () => {
+      const existing = await this.getTargetUserInWorkspace(
+        actor.workspaceId,
+        userId,
+      );
+      const customRole = await this.findCustomRole(
+        String(existing.role || ''),
+        actor.workspaceId,
+      );
+      const targetPrincipal = buildAuthenticatedPrincipal(existing, customRole);
+      const delegation = validateDelegationAuthority({
+        actor,
+        targetUserId: userId,
+        targetIsProtectedOwner: targetPrincipal.isProtectedOwner,
+      });
+      if (!delegation.allowed) {
+        throw new ForbiddenException(delegation.reason);
+      }
+
+      const tempPassword = generateTemporaryPassword(18, [
+        targetPrincipal.name,
+        targetPrincipal.email,
+        targetPrincipal.mobile || '',
+      ]);
+      const nowMs = Date.now();
+      const now = new Date(nowMs).toISOString();
+      const tempExpiresAt = new Date(nowMs + TEMP_PASSWORD_TTL_MS).toISOString();
+      const nextVersion = (Number(existing.permissionVersion) || 1) + 1;
+
+      await this.db.collection(USERS_COLL).findOneAndUpdate(
+        { _id: asId(userId) },
+        {
+          $set: {
+            passwordHash: hashPassword(tempPassword),
+            mustChangePassword: true,
+            temporaryPasswordExpiresAt: tempExpiresAt,
+            onboardingCompleted: false,
+            credentialDeliveryStatus: 'pending',
+            sessionsRevokedBefore: nowMs,
+            permissionVersion: nextVersion,
+            updatedAt: now,
+          },
+        },
+      );
+      await this.revokeAllUserSessionsInDb(actor.workspaceId, userId, now);
+      this.invalidateUserCache(userId);
+
+      await this.recordAudit({
+        actorUserId: actor.id,
+        actorEmail: actor.email,
+        targetId: userId,
+        targetType: 'user',
+        workspaceId: actor.workspaceId,
+        action: 'PASSWORD_RESET_INITIATED',
+        outcome: 'success',
+        updatedValues: {
+          mustChangePassword: true,
+          temporaryPasswordExpiresAt: tempExpiresAt,
+        },
+      });
+      await this.recordAudit({
+        actorUserId: actor.id,
+        actorEmail: actor.email,
+        targetId: userId,
+        targetType: 'credential',
+        workspaceId: actor.workspaceId,
+        action: 'TEMPORARY_CREDENTIAL_GENERATED',
+        outcome: 'success',
+        updatedValues: { temporaryPasswordExpiresAt: tempExpiresAt },
+      });
+
+      const delivery = await this.submitWelcomeCredentialEmail(
+        {
+          userId,
+          email: targetPrincipal.email,
+          fullName: targetPrincipal.name,
+          designation: targetPrincipal.designation || targetPrincipal.roleName,
+          roleName: targetPrincipal.roleName,
+          temporaryPassword: tempPassword,
+          idempotencyKey: `pwreset-${userId}-v${nextVersion}`,
+        },
+        fetchImpl,
+      );
+
+      const deliveryStatus = delivery.submitted ? 'submitted' : 'failed';
+      await this.db.collection(USERS_COLL).findOneAndUpdate(
+        { _id: asId(userId) },
+        {
+          $set: {
+            credentialDeliveryStatus: deliveryStatus,
+            credentialEmailSentAt: delivery.submitted
+              ? new Date().toISOString()
+              : null,
+            credentialEmailProviderId: delivery.providerId || null,
+            credentialDeliveryError: delivery.error || null,
+            updatedAt: new Date().toISOString(),
+          },
+        },
+      );
+      await this.recordAudit({
+        actorUserId: actor.id,
+        actorEmail: actor.email,
+        targetId: userId,
+        targetType: 'email_delivery',
+        workspaceId: actor.workspaceId,
+        action: delivery.submitted
+          ? 'CREDENTIAL_EMAIL_SUBMITTED'
+          : 'CREDENTIAL_EMAIL_FAILED',
+        outcome: delivery.submitted ? 'success' : 'failure',
+        updatedValues: {
+          recipient: targetPrincipal.email,
+          providerId: delivery.providerId || null,
+          reason: delivery.error || null,
+        },
+      });
+
+      return {
+        mustChangePassword: true,
+        emailDelivery: {
+          status: deliveryStatus,
+          emailSent: delivery.submitted,
+          providerId: delivery.providerId || null,
+          error: delivery.error || null,
+          message: delivery.submitted
+            ? 'Password reset initiated. New temporary credentials have been submitted for email delivery.'
+            : 'Password reset initiated, but email delivery failed. Please verify email configuration or use Resend Credentials.',
+        },
+      };
+    });
   }
 
   private async revokeAllUserSessionsInDb(
@@ -1857,7 +2624,7 @@ export class IamService implements OnModuleInit {
       targetId: userId,
       targetType: 'session',
       workspaceId: actor.workspaceId,
-      action: 'session.revoked',
+      action: 'SESSION_REVOKED',
       outcome: 'success',
       updatedValues: { revokedCount: count, userId, email: existing.email },
     });
@@ -1934,7 +2701,7 @@ export class IamService implements OnModuleInit {
       targetId: sessionId,
       targetType: 'session',
       workspaceId: actor.workspaceId,
-      action: 'session.revoked',
+      action: 'SESSION_REVOKED',
       outcome: 'success',
       updatedValues: { targetUserId, sessionId },
     });

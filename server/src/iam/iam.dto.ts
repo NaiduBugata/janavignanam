@@ -105,12 +105,17 @@ export class CreateIamUserDto {
   activationMode?: 'immediate' | 'invitation';
 
   @IsOptional()
-  @IsIn(['active', 'inactive', 'pending_invitation'])
-  status?: 'active' | 'inactive' | 'pending_invitation';
+  @IsIn(['active', 'inactive', 'pending', 'pending_invitation'])
+  status?: 'active' | 'inactive' | 'pending' | 'pending_invitation';
+
+  @IsOptional()
+  @Transform(({ value }) => trim(value))
+  @IsString()
+  @MaxLength(120)
+  idempotencyKey?: string;
 
   @IsOptional()
   @IsString()
-  @MinLength(8)
   @MaxLength(128)
   temporaryPassword?: string;
 
@@ -316,12 +321,16 @@ export class AcceptInvitationDto {
 export class ChangePasswordDto {
   @IsOptional()
   @IsString()
-  @MinLength(8)
-  @MaxLength(128)
+  @MaxLength(256)
   currentPassword?: string;
 
   @IsString()
-  @MinLength(8)
-  @MaxLength(128)
+  @MinLength(12)
+  @MaxLength(256)
   newPassword: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(256)
+  confirmPassword?: string;
 }

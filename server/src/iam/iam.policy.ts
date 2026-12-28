@@ -37,6 +37,23 @@ export interface AuthenticatedPrincipal {
   status: AccountStatus;
   accessExpiresAt: string | null;
   mustChangePassword: boolean;
+  temporaryPasswordExpiresAt: string | null;
+  passwordChangedAt: string | null;
+  onboardingCompleted: boolean;
+  firstLoginStatus:
+    | 'Awaiting First Login'
+    | 'Password Change Required'
+    | 'Onboarding Completed';
+  credentialDeliveryStatus:
+    | 'pending'
+    | 'submitted'
+    | 'delivered'
+    | 'failed'
+    | 'bounced'
+    | 'expired';
+  credentialEmailSentAt: string | null;
+  credentialEmailProviderId: string | null;
+  credentialDeliveryError: string | null;
   permissionVersion: number;
   sessionId: string | null;
   rolePermissions: string[];
@@ -99,6 +116,7 @@ export function resolveAccountStatus(rawUser: Record<string, unknown>): AccountS
     status === 'active' ||
     status === 'inactive' ||
     status === 'suspended' ||
+    status === 'pending' ||
     status === 'pending_invitation'
   ) {
     return status;
@@ -226,6 +244,52 @@ export function buildAuthenticatedPrincipal(
       ? rawUser.accessExpiresAt.trim()
       : null;
 
+  const mustChangePassword = Boolean(rawUser.mustChangePassword);
+  const temporaryPasswordExpiresAt =
+    typeof rawUser.temporaryPasswordExpiresAt === 'string' &&
+    rawUser.temporaryPasswordExpiresAt.trim()
+      ? rawUser.temporaryPasswordExpiresAt.trim()
+      : null;
+  const passwordChangedAt =
+    typeof rawUser.passwordChangedAt === 'string' &&
+    rawUser.passwordChangedAt.trim()
+      ? rawUser.passwordChangedAt.trim()
+      : null;
+  const lastLoginAt =
+    typeof rawUser.lastLoginAt === 'string' ? rawUser.lastLoginAt : null;
+  const onboardingCompleted =
+    typeof rawUser.onboardingCompleted === 'boolean'
+      ? rawUser.onboardingCompleted
+      : !mustChangePassword;
+  const firstLoginStatus: AuthenticatedPrincipal['firstLoginStatus'] =
+    !mustChangePassword || onboardingCompleted
+      ? 'Onboarding Completed'
+      : lastLoginAt
+        ? 'Password Change Required'
+        : 'Awaiting First Login';
+
+  const rawDelivery = String(rawUser.credentialDeliveryStatus || '').trim().toLowerCase();
+  let credentialDeliveryStatus: AuthenticatedPrincipal['credentialDeliveryStatus'] =
+    rawDelivery === 'submitted' ||
+    rawDelivery === 'delivered' ||
+    rawDelivery === 'failed' ||
+    rawDelivery === 'bounced' ||
+    rawDelivery === 'expired' ||
+    rawDelivery === 'pending'
+      ? rawDelivery
+      : onboardingCompleted
+        ? 'delivered'
+        : 'pending';
+  if (
+    mustChangePassword &&
+    temporaryPasswordExpiresAt &&
+    isAccountExpired(temporaryPasswordExpiresAt) &&
+    credentialDeliveryStatus !== 'failed' &&
+    credentialDeliveryStatus !== 'bounced'
+  ) {
+    credentialDeliveryStatus = 'expired';
+  }
+
   return {
     id: String(rawUser._id ?? rawUser.id ?? ''),
     email: String(rawUser.email || '').trim().toLowerCase(),
@@ -235,7 +299,24 @@ export function buildAuthenticatedPrincipal(
     workspaceId,
     status,
     accessExpiresAt,
-    mustChangePassword: Boolean(rawUser.mustChangePassword),
+    mustChangePassword,
+    temporaryPasswordExpiresAt,
+    passwordChangedAt,
+    onboardingCompleted,
+    firstLoginStatus,
+    credentialDeliveryStatus,
+    credentialEmailSentAt:
+      typeof rawUser.credentialEmailSentAt === 'string'
+        ? rawUser.credentialEmailSentAt
+        : null,
+    credentialEmailProviderId:
+      typeof rawUser.credentialEmailProviderId === 'string'
+        ? rawUser.credentialEmailProviderId
+        : null,
+    credentialDeliveryError:
+      typeof rawUser.credentialDeliveryError === 'string'
+        ? rawUser.credentialDeliveryError
+        : null,
     permissionVersion: Number(rawUser.permissionVersion) || 1,
     sessionId,
     rolePermissions,
@@ -254,8 +335,7 @@ export function buildAuthenticatedPrincipal(
     mobile: typeof rawUser.mobile === 'string' ? rawUser.mobile : undefined,
     employeeId:
       typeof rawUser.employeeId === 'string' ? rawUser.employeeId : undefined,
-    lastLoginAt:
-      typeof rawUser.lastLoginAt === 'string' ? rawUser.lastLoginAt : null,
+    lastLoginAt,
     createdAt:
       typeof rawUser.createdAt === 'string' ? rawUser.createdAt : undefined,
   };

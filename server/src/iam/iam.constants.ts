@@ -481,6 +481,7 @@ export type AccountStatus =
   | 'active'
   | 'inactive'
   | 'suspended'
+  | 'pending'
   | 'pending_invitation';
 
 export type LocationScopeMode =
