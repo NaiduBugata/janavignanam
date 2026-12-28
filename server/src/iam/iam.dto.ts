@@ -79,6 +79,20 @@ export class CreateIamUserDto {
   @IsOptional()
   @Transform(({ value }) => trim(value))
   @IsString()
+  @MaxLength(24)
+  whatsappNumber?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  whatsappOwnershipConfirmed?: boolean;
+
+  @IsOptional()
+  @IsIn(['whatsapp', 'email'])
+  deliveryChannel?: 'whatsapp' | 'email';
+
+  @IsOptional()
+  @Transform(({ value }) => trim(value))
+  @IsString()
   @MaxLength(120)
   designation?: string;
 
@@ -168,6 +182,16 @@ export class UpdateIamUserDto {
   @IsString()
   @MaxLength(20)
   mobile?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => trim(value))
+  @IsString()
+  @MaxLength(24)
+  whatsappNumber?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  whatsappOwnershipConfirmed?: boolean;
 
   @IsOptional()
   @Transform(({ value }) => trim(value))
@@ -323,6 +347,32 @@ export class ChangePasswordDto {
   @IsString()
   @MaxLength(256)
   currentPassword?: string;
+
+  @IsString()
+  @MinLength(12)
+  @MaxLength(256)
+  newPassword: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(256)
+  confirmPassword?: string;
+}
+
+export class VerifyActivationDto {
+  @Transform(({ value }) => trim(value))
+  @IsString()
+  @MinLength(16)
+  @MaxLength(256)
+  token: string;
+}
+
+export class CompleteActivationDto {
+  @Transform(({ value }) => trim(value))
+  @IsString()
+  @MinLength(16)
+  @MaxLength(256)
+  token: string;
 
   @IsString()
   @MinLength(12)

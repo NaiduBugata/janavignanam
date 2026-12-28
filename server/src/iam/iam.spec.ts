@@ -253,6 +253,7 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
   }
 
   beforeEach(async () => {
+    process.env.IAM_CREDENTIAL_DELIVERY_CHANNEL = 'email';
     process.env.EMAIL_ENABLED = 'true';
     process.env.RESEND_API_KEY = 're_test_dummy_key_not_real';
     process.env.SMTP_FROM_EMAIL = 'onboarding@resend.dev';
@@ -1058,5 +1059,385 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     expect(classifiedAgg.code).toBe('SMTP_CONNECTION_TIMEOUT');
     expect(classifiedAgg.message).toContain('ENETUNREACH');
     expect(classifiedAgg.message).toContain('ETIMEDOUT');
+  });
+
+  it('delivers single-use WhatsApp activation links, enforces number/consent/uniqueness, handles 24h window & template status, tracks webhooks, recovers failed PA, and activates password securely', async () => {
+    process.env.IAM_CREDENTIAL_DELIVERY_CHANNEL = 'whatsapp';
+    process.env.WHATSAPP_ENABLED = 'true';
+    process.env.WHATSAPP_ACCESS_TOKEN = 'test-meta-token';
+    process.env.WHATSAPP_PHONE_NUMBER_ID = '100200300';
+    process.env.WHATSAPP_BUSINESS_ACCOUNT_ID = '999888777';
+    process.env.WHATSAPP_IAM_TEMPLATE_NAME = 'jv_iam_account_activation';
+    process.env.WHATSAPP_IAM_TEMPLATE_LANGUAGE = 'en';
+
+    const mpLogin = await iam.login('mp@example.com', 'Password123!');
+    const mp = await iam.authenticateToken(mpLogin.token);
+
+    // 1. Validation & consent checks
+    await expect(
+      iam.createUser(mp, {
+        name: 'Bad Phone',
+        email: 'badphone@example.com',
+        whatsappNumber: '12345',
+        whatsappOwnershipConfirmed: true,
+        role: 'pa',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      iam.createUser(mp, {
+        name: 'No Consent',
+        email: 'noconsent@example.com',
+        whatsappNumber: '9876543210',
+        whatsappOwnershipConfirmed: false,
+        role: 'pa',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    // 2. Closed 24h window + PENDING template => graceful awaiting_template_approval without free-form text
+    const pendingTemplateFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/message_templates')) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: 'tpl_1',
+                name: 'jv_iam_account_activation',
+                status: 'PENDING',
+                category: 'UTILITY',
+                language: 'en',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected outbound send when template PENDING: ${url}`);
+    };
+
+    const pendingUserRes = await iam.createUser(
+      mp,
+      {
+        name: 'Pending Template PA',
+        email: 'pending-wa-pa@example.com',
+        whatsappNumber: '9876543210',
+        whatsappOwnershipConfirmed: true,
+        role: 'pa',
+        permissionDenials: ['grievances.view'],
+      },
+      pendingTemplateFetch,
+    );
+    expect(pendingUserRes.user.whatsappNumberMasked).toBe('+91 ••••••3210');
+    expect(pendingUserRes.whatsappDelivery?.status).toBe(
+      'awaiting_template_approval',
+    );
+    expect(pendingUserRes.whatsappDelivery?.message).toBe(
+      'WhatsApp account activation is temporarily unavailable because the onboarding template is awaiting Meta approval.',
+    );
+
+    // 3. Duplicate WhatsApp number rejected across accounts (even with +91 prefix variants)
+    await expect(
+      iam.createUser(
+        mp,
+        {
+          name: 'Dup WhatsApp',
+          email: 'dup-wa@example.com',
+          whatsappNumber: '+91 9876543210',
+          whatsappOwnershipConfirmed: true,
+          role: 'viewer',
+        },
+        pendingTemplateFetch,
+      ),
+    ).rejects.toThrow(ConflictException);
+
+    // 4. Open 24h window allows immediate permitted session message even while template is PENDING
+    await db.collection('whatsapp_webhook_events').insertOne({
+      event_category: 'message',
+      sender_wa_id: '919876543210',
+      message_timestamp: String(Math.floor(Date.now() / 1000) - 60),
+      received_at: new Date().toISOString(),
+    });
+    const sentWaMessages: Array<{
+      to: string;
+      type: string;
+      bodyText?: string;
+      templateName?: string;
+      buttonToken?: string;
+    }> = [];
+    const openWindowFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/message_templates')) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: 'tpl_1',
+                name: 'jv_iam_account_activation',
+                status: 'PENDING',
+                category: 'UTILITY',
+                language: 'en',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/messages')) {
+        const body = JSON.parse(String(init?.body || '{}')) as {
+          to: string;
+          type: string;
+          text?: { body: string };
+          template?: {
+            name: string;
+            components?: Array<{
+              type: string;
+              parameters?: Array<{ text?: string }>;
+            }>;
+          };
+        };
+        sentWaMessages.push({
+          to: body.to,
+          type: body.type,
+          bodyText: body.text?.body,
+          templateName: body.template?.name,
+        });
+        return new Response(
+          JSON.stringify({ messages: [{ id: `wamid.open.${sentWaMessages.length}` }] }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    };
+
+    const resendOpenRes = await iam.resendCredentials(
+      mp,
+      pendingUserRes.user.id,
+      openWindowFetch,
+    );
+    expect(resendOpenRes.whatsappDelivery?.sent).toBe(true);
+    expect(resendOpenRes.whatsappDelivery?.status).toBe('submitted');
+    expect(sentWaMessages[0].to).toBe('919876543210');
+    expect(sentWaMessages[0].type).toBe('text');
+    expect(sentWaMessages[0].bodyText).toContain(
+      'https://janavignanam-three.vercel.app/activate-account/',
+    );
+
+    const openMatch = /\/activate-account\/([^\s]+)/.exec(
+      sentWaMessages[0].bodyText || '',
+    );
+    expect(openMatch?.[1]).toBeTruthy();
+    const firstToken = openMatch![1];
+
+    // 5. Webhook updates delivery status monotonically & idempotently (sent -> delivered -> read; out-of-order sent ignored)
+    await iam.handleWhatsAppStatusWebhook({
+      event_category: 'status',
+      event_type: 'sent',
+      waba_id: '999888777',
+      phone_number_id: '100200300',
+      display_phone_number: null,
+      change_field: 'messages',
+      sender_wa_id: '919876543210',
+      sender_profile_name: null,
+      message_id: 'wamid.open.1',
+      message_timestamp: null,
+      message_text: null,
+      status: 'sent',
+      error_codes: [],
+      media_ids: [],
+      interactive_response: null,
+      template_status: null,
+      raw_change: {},
+    });
+    await iam.handleWhatsAppStatusWebhook({
+      event_category: 'status',
+      event_type: 'delivered',
+      waba_id: '999888777',
+      phone_number_id: '100200300',
+      display_phone_number: null,
+      change_field: 'messages',
+      sender_wa_id: '919876543210',
+      sender_profile_name: null,
+      message_id: 'wamid.open.1',
+      message_timestamp: null,
+      message_text: null,
+      status: 'delivered',
+      error_codes: [],
+      media_ids: [],
+      interactive_response: null,
+      template_status: null,
+      raw_change: {},
+    });
+    // Out-of-order stale 'sent' should not downgrade 'delivered'
+    await iam.handleWhatsAppStatusWebhook({
+      event_category: 'status',
+      event_type: 'sent',
+      waba_id: '999888777',
+      phone_number_id: '100200300',
+      display_phone_number: null,
+      change_field: 'messages',
+      sender_wa_id: '919876543210',
+      sender_profile_name: null,
+      message_id: 'wamid.open.1',
+      message_timestamp: null,
+      message_text: null,
+      status: 'sent',
+      error_codes: [],
+      media_ids: [],
+      interactive_response: null,
+      template_status: null,
+      raw_change: {},
+    });
+    const afterWebhook = await iam.getUserById(mp, pendingUserRes.user.id);
+    expect(afterWebhook.whatsappDeliveryStatus).toBe('delivered');
+
+    // 6. Closed 24h window + APPROVED template sends jv_iam_account_activation and invalidates previous token
+    const closedPhone = '919123456789';
+    const approvedFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/message_templates')) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: 'tpl_1',
+                name: 'jv_iam_account_activation',
+                status: 'APPROVED',
+                category: 'UTILITY',
+                language: 'en',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/messages')) {
+        const body = JSON.parse(String(init?.body || '{}')) as {
+          to: string;
+          type: string;
+          template?: {
+            name: string;
+            components?: Array<{
+              type: string;
+              sub_type?: string;
+              parameters?: Array<{ text?: string }>;
+            }>;
+          };
+        };
+        const btnComp = body.template?.components?.find(
+          (c) => c.type === 'button' && c.sub_type === 'url',
+        );
+        sentWaMessages.push({
+          to: body.to,
+          type: body.type,
+          templateName: body.template?.name,
+          buttonToken: btnComp?.parameters?.[0]?.text,
+        });
+        return new Response(
+          JSON.stringify({ messages: [{ id: `wamid.tpl.${sentWaMessages.length}` }] }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    };
+
+    const closedUserRes = await iam.createUser(
+      mp,
+      {
+        name: 'Closed Window Officer',
+        email: 'closed-wa-officer@example.com',
+        whatsappNumber: '+91 9123456789',
+        whatsappOwnershipConfirmed: true,
+        role: 'pa',
+        permissionDenials: ['grievances.view', 'dashboard.view'],
+      },
+      approvedFetch,
+    );
+    expect(closedUserRes.whatsappDelivery?.sent).toBe(true);
+    const tplMsg = sentWaMessages[sentWaMessages.length - 1];
+    expect(tplMsg.to).toBe(closedPhone);
+    expect(tplMsg.type).toBe('template');
+    expect(tplMsg.templateName).toBe('jv_iam_account_activation');
+    expect(tplMsg.buttonToken).toBeTruthy();
+
+    // Ensure raw token is never exposed in API response, DB user doc, or audit logs
+    const secondToken = tplMsg.buttonToken!;
+    expect(JSON.stringify(closedUserRes)).not.toContain(secondToken);
+    const waAudits = await iam.listAuditLogs(mp, { limit: 50 });
+    expect(JSON.stringify(waAudits.items)).not.toContain(secondToken);
+
+    // 7. Verify & complete single-use activation, then confirm replay fails & login works with assigned permissions
+    const verified = await iam.verifyActivationToken(secondToken);
+    expect(verified.email).toBe('closed-wa-officer@example.com');
+    expect(verified.fullName).toBe('Closed Window Officer');
+
+    await expect(
+      iam.completeActivation({
+        token: secondToken,
+        newPassword: 'short',
+        confirmPassword: 'short',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    const activated = await iam.completeActivation({
+      token: secondToken,
+      newPassword: 'WhatsAppActivatedVault!2026',
+      confirmPassword: 'WhatsAppActivatedVault!2026',
+    });
+    expect(activated.activated).toBe(true);
+    expect(activated.user.effectivePermissions).toContain('schedule.view');
+    expect(activated.user.effectivePermissions).not.toContain(
+      'grievances.view',
+    );
+    expect(activated.user.mustChangePassword).toBe(false);
+
+    // Single-use replay is blocked cleanly
+    await expect(iam.verifyActivationToken(secondToken)).rejects.toThrow(
+      BadRequestException,
+    );
+
+    // First token on pendingUserRes still works once, and cannot resend after completed
+    const pendingVerified = await iam.verifyActivationToken(firstToken);
+    expect(pendingVerified.email).toBe('pending-wa-pa@example.com');
+    await iam.completeActivation({
+      token: firstToken,
+      newPassword: 'ConstituencyVault#2026!',
+      confirmPassword: 'ConstituencyVault#2026!',
+    });
+    await expect(
+      iam.resendCredentials(mp, pendingUserRes.user.id, approvedFetch),
+    ).rejects.toThrow(BadRequestException);
+
+    // 8. Existing failed email account recovery: Edit adds WhatsApp number while preserving role/permissions -> Resend via WhatsApp succeeds
+    process.env.IAM_CREDENTIAL_DELIVERY_CHANNEL = 'email';
+    const failEmailer = createEmailMock({ fail: true });
+    const legacyFailed = await iam.createUser(
+      mp,
+      {
+        name: 'Legacy Failed PA',
+        email: 'legacy-failed@example.com',
+        role: 'pa',
+        permissionDenials: ['events.view'],
+      },
+      failEmailer.fetchMock,
+    );
+    expect(legacyFailed.user.credentialDeliveryStatus).toBe('failed');
+    process.env.IAM_CREDENTIAL_DELIVERY_CHANNEL = 'whatsapp';
+
+    const edited = await iam.updateUser(mp, legacyFailed.user.id, {
+      whatsappNumber: '9988776655',
+      whatsappOwnershipConfirmed: true,
+    });
+    expect(edited.id).toBe(legacyFailed.user.id);
+    expect(edited.credentialDeliveryStatus).toBe('failed');
+    expect(edited.effectivePermissions).not.toContain('events.view');
+
+    const recovered = await iam.resendCredentials(
+      mp,
+      legacyFailed.user.id,
+      approvedFetch,
+    );
+    expect(recovered.whatsappDelivery?.sent).toBe(true);
+    expect(recovered.user.effectivePermissions).not.toContain('events.view');
   });
 });

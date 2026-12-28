@@ -13,6 +13,17 @@ export type CredentialDeliveryStatus =
   | "bounced"
   | "expired";
 
+export type WhatsAppDeliveryStatus =
+  | "not_configured"
+  | "pending"
+  | "awaiting_template_approval"
+  | "submitted"
+  | "sent"
+  | "delivered"
+  | "read"
+  | "failed"
+  | "expired";
+
 export type FirstLoginStatus =
   | "Awaiting First Login"
   | "Password Change Required"
@@ -58,6 +69,15 @@ export interface IamUserProfile {
   credentialEmailSentAt?: string | null;
   credentialEmailProviderId?: string | null;
   credentialDeliveryError?: string | null;
+  whatsappNumber?: string;
+  whatsappNumberMasked?: string;
+  whatsappOwnershipConfirmed?: boolean;
+  whatsappDeliveryStatus?: WhatsAppDeliveryStatus;
+  whatsappMessageId?: string | null;
+  whatsappDeliverySentAt?: string | null;
+  whatsappDeliveryUpdatedAt?: string | null;
+  whatsappDeliveryError?: string | null;
+  activationTokenExpiresAt?: string | null;
   permissionVersion?: number;
   rolePermissions: string[];
   permissionGrants: string[];
@@ -195,10 +215,22 @@ export interface EmailDeliverySummary {
   message: string;
 }
 
+export interface WhatsAppDeliverySummary {
+  status: WhatsAppDeliveryStatus;
+  sent: boolean;
+  messageId?: string | null;
+  templateStatus?: string | null;
+  error?: string | null;
+  message: string;
+}
+
 export interface CreateIamUserInput {
   name: string;
   email: string;
   mobile?: string;
+  whatsappNumber: string;
+  whatsappOwnershipConfirmed: boolean;
+  deliveryChannel?: "whatsapp" | "email";
   designation?: string;
   department?: string;
   employeeId?: string;

@@ -95,7 +95,11 @@ export async function uploadWhatsAppMedia(
   const form = new FormData();
   form.append('messaging_product', 'whatsapp');
   form.append('type', mimeType);
-  const bytes = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+  const bytes = new Uint8Array(
+    buffer.buffer,
+    buffer.byteOffset,
+    buffer.byteLength,
+  );
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
   form.append('file', new Blob([copy], { type: mimeType }), filename);
@@ -130,6 +134,143 @@ export async function uploadWhatsAppMedia(
     );
   }
   return String(data.id);
+}
+
+/** Queries Meta Graph API for a WhatsApp template's live approval status. */
+export async function fetchMetaTemplateStatus(
+  templateName: string,
+  language = 'en',
+  fetchImpl: typeof fetch = fetch,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<{
+  found: boolean;
+  status: string | null;
+  category: string | null;
+  rejectedReason: string | null;
+  id: string | null;
+}> {
+  const wabaId = (
+    env.WHATSAPP_WABA_ID ||
+    env.WHATSAPP_BUSINESS_ACCOUNT_ID ||
+    ''
+  ).trim();
+  const token = (env.WHATSAPP_ACCESS_TOKEN || '').trim();
+  if (!wabaId || !token || !templateName.trim()) {
+    return {
+      found: false,
+      status: null,
+      category: null,
+      rejectedReason: null,
+      id: null,
+    };
+  }
+  const version =
+    (
+      env.META_API_VERSION ||
+      env.WHATSAPP_GRAPH_API_VERSION ||
+      'v25.0'
+    ).trim() || 'v25.0';
+  const url = `https://graph.facebook.com/${version}/${wabaId}/message_templates?name=${encodeURIComponent(templateName.trim())}&fields=id,name,status,category,language,rejected_reason`;
+  let res: Response;
+  try {
+    res = await fetchImpl(url, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  } catch {
+    return {
+      found: false,
+      status: null,
+      category: null,
+      rejectedReason: null,
+      id: null,
+    };
+  }
+  const data = (await res.json().catch(() => ({}))) as {
+    data?: Array<Record<string, unknown>>;
+  };
+  if (!res.ok || !Array.isArray(data.data)) {
+    return {
+      found: false,
+      status: null,
+      category: null,
+      rejectedReason: null,
+      id: null,
+    };
+  }
+  const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+  const match =
+    data.data.find(
+      (row) =>
+        str(row.name) === templateName && str(row.language) === language,
+    ) || data.data.find((row) => str(row.name) === templateName);
+  if (!match) {
+    return {
+      found: false,
+      status: null,
+      category: null,
+      rejectedReason: null,
+      id: null,
+    };
+  }
+  const st = str(match.status).toUpperCase();
+  const cat = str(match.category).toUpperCase();
+  const rej = str(match.rejected_reason);
+  const tid = str(match.id);
+  return {
+    found: true,
+    status: st || null,
+    category: cat || null,
+    rejectedReason: rej || null,
+    id: tid || null,
+  };
+}
+
+/** Sends an approved utility/authentication template with optional body params and a trailing dynamic URL button token. */
+export async function sendTemplateWithUrlButton(
+  recipient: string,
+  templateName: string,
+  options: {
+    language?: string;
+    bodyParameters?: string[];
+    urlButtonToken?: string;
+    fetchImpl?: typeof fetch;
+    env?: NodeJS.ProcessEnv;
+  } = {},
+): Promise<Record<string, unknown>> {
+  if (!templateName.trim()) throw new Error('templateName must not be empty');
+  const components: Array<Record<string, unknown>> = [];
+  if (options.bodyParameters?.length) {
+    components.push({
+      type: 'body',
+      parameters: options.bodyParameters.map((value) => ({
+        type: 'text',
+        text: String(value).slice(0, 1024),
+      })),
+    });
+  }
+  if (options.urlButtonToken?.trim()) {
+    components.push({
+      type: 'button',
+      sub_type: 'url',
+      index: '0',
+      parameters: [{ type: 'text', text: options.urlButtonToken.trim() }],
+    });
+  }
+  return postGraph(
+    {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: normalizePhone(recipient),
+      type: 'template',
+      template: {
+        name: templateName.trim(),
+        language: { code: (options.language || 'en').trim() || 'en' },
+        ...(components.length ? { components } : {}),
+      },
+    },
+    options.fetchImpl || fetch,
+    options.env || process.env,
+  );
 }
 
 /** Sends an uploaded WhatsApp image by media ID. */

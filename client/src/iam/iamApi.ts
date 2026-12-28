@@ -13,6 +13,7 @@ import type {
   IamUserProfile,
   LocationScope,
   RecordOwnershipScope,
+  WhatsAppDeliverySummary,
 } from "./iamTypes";
 import { normalizeLocationHierarchy } from "./locationHierarchy";
 
@@ -72,7 +73,8 @@ export const iamApi = {
   createUser: (token: string, body: CreateIamUserInput) =>
     api<{
       user: IamUserProfile;
-      emailDelivery: EmailDeliverySummary;
+      whatsappDelivery?: WhatsAppDeliverySummary;
+      emailDelivery?: EmailDeliverySummary;
     }>("/api/workspace/iam/users", {
       method: "POST",
       token,
@@ -85,6 +87,8 @@ export const iamApi = {
     body: {
       name?: string;
       mobile?: string;
+      whatsappNumber?: string;
+      whatsappOwnershipConfirmed?: boolean;
       designation?: string;
       department?: string;
       employeeId?: string;
@@ -150,10 +154,48 @@ export const iamApi = {
   resendCredentials: (token: string, userId: string) =>
     api<{
       user: IamUserProfile;
-      emailDelivery: EmailDeliverySummary;
+      whatsappDelivery?: WhatsAppDeliverySummary;
+      emailDelivery?: EmailDeliverySummary;
     }>(`/api/workspace/iam/users/${encodeURIComponent(userId)}/resend-credentials`, {
       method: "POST",
       token,
+    }),
+
+  resendViaWhatsApp: (token: string, userId: string) =>
+    api<{
+      user: IamUserProfile;
+      whatsappDelivery?: WhatsAppDeliverySummary;
+      emailDelivery?: EmailDeliverySummary;
+    }>(`/api/workspace/iam/users/${encodeURIComponent(userId)}/resend-whatsapp`, {
+      method: "POST",
+      token,
+    }),
+
+  verifyActivation: (token: string) =>
+    api<{
+      valid: true;
+      fullName: string;
+      email: string;
+      roleName: string;
+      expiresAt: string;
+    }>("/api/workspace/iam/activation/verify", {
+      method: "POST",
+      body: { token },
+    }),
+
+  completeActivation: (body: {
+    token: string;
+    newPassword: string;
+    confirmPassword: string;
+  }) =>
+    api<{
+      activated: true;
+      message: string;
+      token: string;
+      user: IamUserProfile;
+    }>("/api/workspace/iam/activation/complete", {
+      method: "POST",
+      body,
     }),
 
   checkDelivery: (token: string, userId: string) =>

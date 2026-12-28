@@ -11,10 +11,15 @@ import type {
   IamUserProfile,
   LocationScope,
   RecordOwnershipScope,
+  WhatsAppDeliverySummary,
 } from "./iamTypes";
 import { LocationScopeSelector } from "./LocationScopeSelector";
 import { PermissionMatrix } from "./PermissionMatrix";
-import { formatLocationSummary, isSensitivePerm } from "./permissions";
+import {
+  formatLocationSummary,
+  isSensitivePerm,
+  normalizeWhatsAppInput,
+} from "./permissions";
 
 const STEPS = [
   "A. Personal Details",
@@ -42,7 +47,8 @@ export function CreateUserModal({
   onClose: () => void;
   onCreated: (result: {
     user: IamUserProfile;
-    emailDelivery: EmailDeliverySummary;
+    whatsappDelivery?: WhatsAppDeliverySummary;
+    emailDelivery?: EmailDeliverySummary;
   }) => void;
 }) {
   const [step, setStep] = useState(0);
@@ -57,6 +63,8 @@ export function CreateUserModal({
   // Section A
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [whatsappNumber, setWhatsappNumber] = useState("");
+  const [whatsappConsent, setWhatsappConsent] = useState(false);
   const [mobile, setMobile] = useState("");
   const [designation, setDesignation] = useState("");
   const [department, setDepartment] = useState("");
@@ -132,6 +140,17 @@ export function CreateUserModal({
         setError("Please enter a valid email address.");
         return false;
       }
+      const waCheck = normalizeWhatsAppInput(whatsappNumber);
+      if (!waCheck.valid) {
+        setError(waCheck.error || "Please enter a valid WhatsApp Mobile Number.");
+        return false;
+      }
+      if (!whatsappConsent) {
+        setError(
+          "Please confirm that the staff member owns this WhatsApp number and consents to onboarding messages.",
+        );
+        return false;
+      }
     }
     if (step === 3 && locationScope.mode !== "workspace") {
       if (
@@ -166,10 +185,19 @@ export function CreateUserModal({
     setError("");
     setSubmitting(true);
     try {
+      const waCheck = normalizeWhatsAppInput(whatsappNumber);
+      if (!waCheck.valid) {
+        setError(waCheck.error || "Valid WhatsApp Mobile Number is required.");
+        setSubmitting(false);
+        return;
+      }
       const payload: CreateIamUserInput = {
         name: name.trim(),
         email: email.trim().toLowerCase(),
-        mobile: mobile.trim() || undefined,
+        whatsappNumber: waCheck.e164Digits,
+        whatsappOwnershipConfirmed: whatsappConsent,
+        deliveryChannel: "whatsapp",
+        mobile: mobile.trim() || waCheck.e164Digits,
         designation: designation.trim() || undefined,
         department: department.trim() || undefined,
         employeeId: employeeId.trim() || undefined,
@@ -275,14 +303,44 @@ export function CreateUserModal({
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                  Mobile Number
+                  WhatsApp Mobile Number *
+                </label>
+                <input
+                  type="tel"
+                  required
+                  value={whatsappNumber}
+                  onChange={(e) => setWhatsappNumber(e.target.value)}
+                  className="h-10 w-full rounded-lg border bg-background px-3 text-sm"
+                  placeholder="+91 9876543210 (defaults to +91)"
+                />
+                <p className="mt-1 text-[11px] text-muted-foreground">
+                  Normalized for Meta Cloud API (+91 default for 10-digit Indian numbers; include +country code for international).
+                </p>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-primary/30 bg-primary/5 p-3 text-xs text-foreground">
+                  <input
+                    type="checkbox"
+                    checked={whatsappConsent}
+                    onChange={(e) => setWhatsappConsent(e.target.checked)}
+                    className="mt-0.5 accent-primary"
+                  />
+                  <span>
+                    I confirm the intended staff member owns this WhatsApp number and has
+                    consented to receive single-use account onboarding messages via WhatsApp.
+                  </span>
+                </label>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-muted-foreground">
+                  Alternate Phone (Optional)
                 </label>
                 <input
                   type="text"
                   value={mobile}
                   onChange={(e) => setMobile(e.target.value)}
                   className="h-10 w-full rounded-lg border bg-background px-3 text-sm"
-                  placeholder="10-digit mobile number"
+                  placeholder="Optional alternate phone"
                 />
               </div>
               <div>
@@ -507,14 +565,16 @@ export function CreateUserModal({
             <div className="space-y-4">
               <div className="rounded-xl border border-primary/30 bg-primary/10 p-4 text-xs text-foreground">
                 <p className="font-semibold text-primary">
-                  Automatic Secure Credential Onboarding
+                  Direct WhatsApp Account Onboarding (Single-Use Activation)
                 </p>
                 <p className="mt-1 text-muted-foreground">
-                  When you click Create User, the server will automatically generate a
-                  cryptographically secure 18-character temporary password (24-hour
-                  validity), store only its scrypt hash, require a mandatory password
-                  change on first login, and email the credentials directly to{" "}
-                  <strong>{email.trim().toLowerCase() || "the user"}</strong>.
+                  When you click Create User, the server will generate a
+                  cryptographically secure, single-use 24-hour activation link (storing
+                  only its SHA-256 hash) and automatically send it via Meta WhatsApp
+                  Cloud API to{" "}
+                  <strong>{whatsappNumber.trim() || "the registered WhatsApp number"}</strong>.
+                  The user must activate their account and set a permanent password
+                  before accessing any dashboard module.
                 </p>
               </div>
 
@@ -555,8 +615,8 @@ export function CreateUserModal({
                 <div>
                   <p className="text-muted-foreground">Onboarding & Security</p>
                   <p className="font-medium text-foreground">
-                    Auto-generated 18-char temporary password emailed ({status}, 24h TTL,
-                    mandatory first-login password change)
+                    Single-use 24h activation link sent via WhatsApp ({status}, mandatory
+                    password setup before dashboard access)
                   </p>
                 </div>
                 <div>

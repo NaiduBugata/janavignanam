@@ -45,15 +45,28 @@ export interface AuthenticatedPrincipal {
     | 'Password Change Required'
     | 'Onboarding Completed';
   credentialDeliveryStatus:
-    | 'pending'
-    | 'submitted'
-    | 'delivered'
-    | 'failed'
-    | 'bounced'
-    | 'expired';
+    'pending' | 'submitted' | 'delivered' | 'failed' | 'bounced' | 'expired';
   credentialEmailSentAt: string | null;
   credentialEmailProviderId: string | null;
   credentialDeliveryError: string | null;
+  whatsappNumber?: string;
+  whatsappNumberMasked?: string;
+  whatsappOwnershipConfirmed?: boolean;
+  whatsappDeliveryStatus?:
+    | 'not_configured'
+    | 'pending'
+    | 'awaiting_template_approval'
+    | 'submitted'
+    | 'sent'
+    | 'delivered'
+    | 'read'
+    | 'failed'
+    | 'expired';
+  whatsappMessageId?: string | null;
+  whatsappDeliverySentAt?: string | null;
+  whatsappDeliveryUpdatedAt?: string | null;
+  whatsappDeliveryError?: string | null;
+  activationTokenExpiresAt?: string | null;
   permissionVersion: number;
   sessionId: string | null;
   rolePermissions: string[];
@@ -108,7 +121,9 @@ export function isValidPermissionList(list: unknown): list is string[] {
   );
 }
 
-export function resolveAccountStatus(rawUser: Record<string, unknown>): AccountStatus {
+export function resolveAccountStatus(
+  rawUser: Record<string, unknown>,
+): AccountStatus {
   const status = String(rawUser.status || '')
     .trim()
     .toLowerCase();
@@ -240,7 +255,8 @@ export function buildAuthenticatedPrincipal(
   // Protected workspace owner retains full workspace permissions unless explicitly suspended
   const status = resolveAccountStatus(rawUser);
   const accessExpiresAt =
-    typeof rawUser.accessExpiresAt === 'string' && rawUser.accessExpiresAt.trim()
+    typeof rawUser.accessExpiresAt === 'string' &&
+    rawUser.accessExpiresAt.trim()
       ? rawUser.accessExpiresAt.trim()
       : null;
 
@@ -268,7 +284,9 @@ export function buildAuthenticatedPrincipal(
         ? 'Password Change Required'
         : 'Awaiting First Login';
 
-  const rawDelivery = String(rawUser.credentialDeliveryStatus || '').trim().toLowerCase();
+  const rawDelivery = String(rawUser.credentialDeliveryStatus || '')
+    .trim()
+    .toLowerCase();
   let credentialDeliveryStatus: AuthenticatedPrincipal['credentialDeliveryStatus'] =
     rawDelivery === 'submitted' ||
     rawDelivery === 'delivered' ||
@@ -290,9 +308,62 @@ export function buildAuthenticatedPrincipal(
     credentialDeliveryStatus = 'expired';
   }
 
+  const rawWaNumber =
+    typeof rawUser.whatsappNumber === 'string' && rawUser.whatsappNumber.trim()
+      ? rawUser.whatsappNumber.trim()
+      : typeof rawUser.mobile === 'string' && rawUser.mobile.trim()
+        ? rawUser.mobile.trim()
+        : '';
+  const rawWaDigits = rawWaNumber.replace(/\D/g, '');
+  const whatsappNumberMasked = rawWaDigits
+    ? rawWaDigits.startsWith('91') && rawWaDigits.length === 12
+      ? `+91 ••••••${rawWaDigits.slice(-4)}`
+      : rawWaDigits.length > 4
+        ? `+${rawWaDigits.slice(0, 2)}${'•'.repeat(Math.max(4, rawWaDigits.length - 6))}${rawWaDigits.slice(-4)}`
+        : '••••'
+    : '';
+  const activationTokenExpiresAt =
+    typeof rawUser.activationTokenExpiresAt === 'string' &&
+    rawUser.activationTokenExpiresAt.trim()
+      ? rawUser.activationTokenExpiresAt.trim()
+      : temporaryPasswordExpiresAt;
+  const rawWaStatus = String(rawUser.whatsappDeliveryStatus || '')
+    .trim()
+    .toLowerCase();
+  let whatsappDeliveryStatus: NonNullable<
+    AuthenticatedPrincipal['whatsappDeliveryStatus']
+  > =
+    rawWaStatus === 'not_configured' ||
+    rawWaStatus === 'pending' ||
+    rawWaStatus === 'awaiting_template_approval' ||
+    rawWaStatus === 'submitted' ||
+    rawWaStatus === 'sent' ||
+    rawWaStatus === 'delivered' ||
+    rawWaStatus === 'read' ||
+    rawWaStatus === 'failed' ||
+    rawWaStatus === 'expired'
+      ? rawWaStatus
+      : rawWaDigits
+        ? onboardingCompleted
+          ? 'delivered'
+          : 'pending'
+        : 'not_configured';
+  if (
+    mustChangePassword &&
+    activationTokenExpiresAt &&
+    isAccountExpired(activationTokenExpiresAt) &&
+    whatsappDeliveryStatus !== 'not_configured' &&
+    whatsappDeliveryStatus !== 'failed' &&
+    whatsappDeliveryStatus !== 'awaiting_template_approval'
+  ) {
+    whatsappDeliveryStatus = 'expired';
+  }
+
   return {
     id: String(rawUser._id ?? rawUser.id ?? ''),
-    email: String(rawUser.email || '').trim().toLowerCase(),
+    email: String(rawUser.email || '')
+      .trim()
+      .toLowerCase(),
     name: String(rawUser.name || ''),
     role: effectiveRoleId,
     roleName,
@@ -317,6 +388,27 @@ export function buildAuthenticatedPrincipal(
       typeof rawUser.credentialDeliveryError === 'string'
         ? rawUser.credentialDeliveryError
         : null,
+    whatsappNumber: rawWaNumber,
+    whatsappNumberMasked,
+    whatsappOwnershipConfirmed: Boolean(rawUser.whatsappOwnershipConfirmed),
+    whatsappDeliveryStatus,
+    whatsappMessageId:
+      typeof rawUser.whatsappMessageId === 'string'
+        ? rawUser.whatsappMessageId
+        : null,
+    whatsappDeliverySentAt:
+      typeof rawUser.whatsappDeliverySentAt === 'string'
+        ? rawUser.whatsappDeliverySentAt
+        : null,
+    whatsappDeliveryUpdatedAt:
+      typeof rawUser.whatsappDeliveryUpdatedAt === 'string'
+        ? rawUser.whatsappDeliveryUpdatedAt
+        : null,
+    whatsappDeliveryError:
+      typeof rawUser.whatsappDeliveryError === 'string'
+        ? rawUser.whatsappDeliveryError
+        : null,
+    activationTokenExpiresAt,
     permissionVersion: Number(rawUser.permissionVersion) || 1,
     sessionId,
     rolePermissions,
@@ -376,9 +468,7 @@ export function recordMatchesDepartmentScope(
 ): boolean {
   if (scope.mode !== 'selected') return true;
   if (!scope.departments.length) return false;
-  const dept = String(
-    record.followUpDepartment || record.department || '',
-  )
+  const dept = String(record.followUpDepartment || record.department || '')
     .trim()
     .toLowerCase();
   if (!dept) return false;
@@ -391,7 +481,9 @@ export function recordMatchesOwnershipScope(
 ): boolean {
   if (principal.recordScope === 'all') return true;
   const email = principal.email.toLowerCase();
-  const createdBy = String(record.createdBy || '').trim().toLowerCase();
+  const createdBy = String(record.createdBy || '')
+    .trim()
+    .toLowerCase();
   const createdById = String(record.createdByUserId || '').trim();
   const isOwner =
     (Boolean(email) && createdBy === email) ||
@@ -400,10 +492,13 @@ export function recordMatchesOwnershipScope(
   if (principal.recordScope === 'assigned') {
     if (isOwner) return true;
     const assignedId = String(record.assignedToUserId || '').trim();
-    const assignedName = String(record.assignedOfficer || '').trim().toLowerCase();
+    const assignedName = String(record.assignedOfficer || '')
+      .trim()
+      .toLowerCase();
     return (
       (Boolean(principal.id) && assignedId === principal.id) ||
-      (Boolean(principal.name) && assignedName === principal.name.trim().toLowerCase())
+      (Boolean(principal.name) &&
+        assignedName === principal.name.trim().toLowerCase())
     );
   }
   return false;
@@ -451,7 +546,9 @@ export function authorizeRecordAccess(
       ),
     );
   const email = principal.email.toLowerCase();
-  const createdBy = String(record.createdBy || '').trim().toLowerCase();
+  const createdBy = String(record.createdBy || '')
+    .trim()
+    .toLowerCase();
   const createdById = String(record.createdByUserId || '').trim();
   const isCreator =
     (Boolean(email) && createdBy === email) ||
@@ -507,7 +604,8 @@ export function validateDelegationAuthority(params: {
   if (params.targetUserId && params.targetUserId === actor.id) {
     return {
       allowed: false,
-      reason: 'You cannot modify your own role, permissions, or account status.',
+      reason:
+        'You cannot modify your own role, permissions, or account status.',
     };
   }
 
@@ -540,7 +638,9 @@ export function validateDelegationAuthority(params: {
     !actor.isSuperAdmin
   ) {
     const actorPerms = new Set(actor.effectivePermissions);
-    const outOfScope = params.targetPermissions.filter((p) => !actorPerms.has(p));
+    const outOfScope = params.targetPermissions.filter(
+      (p) => !actorPerms.has(p),
+    );
     if (outOfScope.length > 0) {
       return {
         allowed: false,

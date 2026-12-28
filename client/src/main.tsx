@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import App from "./App.tsx";
 import AdminDesk from "./news/AdminDesk.tsx";
 import AcceptInvitePage from "./AcceptInvitePage.tsx";
+import ActivateAccountPage from "./ActivateAccountPage.tsx";
 import ProgressPage from "./ProgressPage.tsx";
 import ReportPage from "./ReportPage.tsx";
 import UploadPage from "./UploadPage.tsx";
@@ -26,6 +27,8 @@ createRoot(document.getElementById("root")!).render(
 	<BrowserRouter>
 		<Routes>
 			<Route path="/invite/:token" element={<AcceptInvitePage />} />
+			<Route path="/activate-account" element={<ActivateAccountPage />} />
+			<Route path="/activate-account/:token" element={<ActivateAccountPage />} />
 			<Route path="/progress/:token" element={<ProgressPage />} />
 			<Route path="/reports/:id" element={<ReportPage />} />
 			<Route path="/upload" element={<UploadPage />} />

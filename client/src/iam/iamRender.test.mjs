@@ -108,7 +108,7 @@ test("React components render backend { name, division, mandals } payload withou
     assert.ok(matrixHtml.includes("Select All Grievances permissions"));
     assert.ok(matrixHtml.includes("Select All Schedule permissions"));
 
-    // 3. Render CreateUserModal against normalized hierarchy
+    // 3. Render CreateUserModal against normalized hierarchy with WhatsApp onboarding controls
     const modalHtml = renderToStaticMarkup(
       React.createElement(CreateUserModal, {
         token: "test-token",
@@ -132,7 +132,20 @@ test("React components render backend { name, division, mandals } payload withou
       }),
     );
     assert.ok(modalHtml.includes("Create Workspace User"));
+    assert.ok(modalHtml.includes("WhatsApp Mobile Number"));
+    assert.ok(modalHtml.includes("owns this WhatsApp number"));
     assert.equal(modalHtml.includes("[object Object]"), false);
+
+    // 4. Confirm permissions.ts helpers normalize +91 default and format statuses cleanly
+    const { normalizeWhatsAppInput, formatWhatsAppStatusLabel } = await vite.ssrLoadModule(
+      "/src/iam/permissions.ts",
+    );
+    const waInd = normalizeWhatsAppInput("9876543210");
+    assert.equal(waInd.valid, true);
+    assert.equal(waInd.e164Digits, "919876543210");
+    assert.equal(normalizeWhatsAppInput("12345").valid, false);
+    assert.equal(formatWhatsAppStatusLabel("awaiting_template_approval"), "Awaiting Template Approval");
+    assert.equal(formatWhatsAppStatusLabel("read"), "Read");
   } finally {
     await vite.close();
   }

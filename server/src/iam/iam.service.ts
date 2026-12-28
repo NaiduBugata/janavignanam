@@ -68,8 +68,19 @@ import {
   type EmailOperationType,
 } from './iam-email';
 import {
+  deliverIamWhatsAppActivation,
+  maskWhatsAppNumber,
+  normalizeWhatsAppNumber,
+  resolveActivationExpiryHours,
+  resolveDeliveryChannel,
+  scrubWhatsAppError,
+  type WhatsAppDeliveryStatus,
+} from './iam-whatsapp';
+import type { WhatsAppEvent } from '../whatsapp/whatsapp.parser';
+import {
   type AcceptInvitationDto,
   type ChangePasswordDto,
+  type CompleteActivationDto,
   type CreateIamUserDto,
   type CreateRoleDto,
   type UpdateIamUserDto,
@@ -156,6 +167,15 @@ function sanitizeUserResponse(
     credentialEmailSentAt: principal.credentialEmailSentAt,
     credentialEmailProviderId: principal.credentialEmailProviderId,
     credentialDeliveryError: principal.credentialDeliveryError,
+    whatsappNumber: principal.whatsappNumber,
+    whatsappNumberMasked: principal.whatsappNumberMasked,
+    whatsappOwnershipConfirmed: principal.whatsappOwnershipConfirmed,
+    whatsappDeliveryStatus: principal.whatsappDeliveryStatus,
+    whatsappMessageId: principal.whatsappMessageId,
+    whatsappDeliverySentAt: principal.whatsappDeliverySentAt,
+    whatsappDeliveryUpdatedAt: principal.whatsappDeliveryUpdatedAt,
+    whatsappDeliveryError: principal.whatsappDeliveryError,
+    activationTokenExpiresAt: principal.activationTokenExpiresAt,
     permissionVersion: principal.permissionVersion,
     rolePermissions: principal.rolePermissions,
     permissionGrants: principal.permissionGrants,
@@ -974,6 +994,445 @@ export class IamService implements OnModuleInit {
     };
   }
 
+  private async ensureWhatsAppNumberUnique(
+    normalizedDigits: string,
+    excludeUserId?: string,
+  ): Promise<void> {
+    if (!normalizedDigits) return;
+    const allUsers = await this.db
+      .collection(USERS_COLL)
+      .find({})
+      .toArray()
+      .catch(() => []);
+    for (const u of allUsers) {
+      if (excludeUserId && String(u._id) === excludeUserId) continue;
+      const existingRaw = String(u.whatsappNumber || u.mobile || '').trim();
+      if (!existingRaw) continue;
+      const norm = normalizeWhatsAppNumber(existingRaw);
+      const existingDigits = norm.valid
+        ? norm.e164Digits
+        : existingRaw.replace(/\D/g, '');
+      if (existingDigits && existingDigits === normalizedDigits) {
+        throw new ConflictException(
+          'This WhatsApp mobile number is already registered to another user account.',
+        );
+      }
+    }
+  }
+
+  private async hasOpen24hWhatsAppWindow(
+    normalizedDigits: string,
+  ): Promise<boolean> {
+    if (!normalizedDigits) return false;
+    try {
+      const events = await this.db
+        .collection('whatsapp_webhook_events')
+        .find({
+          event_category: 'message',
+          sender_wa_id: normalizedDigits,
+        })
+        .toArray();
+      const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+      return events.some((ev) => {
+        const tsSec = Number(ev.message_timestamp || 0);
+        const tsMs =
+          Number.isFinite(tsSec) && tsSec > 0
+            ? tsSec * 1000
+            : Date.parse(String(ev.received_at || ev.created_at || ''));
+        return Number.isFinite(tsMs) && tsMs >= cutoff;
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  private async issueActivationToken(
+    userId: string,
+    email: string,
+    workspaceId: string,
+    actorId: string,
+    collFn?: (name: string) => PgDocumentCollection,
+  ): Promise<{ rawToken: string; expiresAt: string }> {
+    const collection = (name: string) =>
+      collFn ? collFn(name) : this.db.collection(name);
+    const now = new Date().toISOString();
+    const existingInvites = await collection(INVITES_COLL)
+      .find({ userId })
+      .toArray()
+      .catch(() => []);
+    for (const inv of existingInvites) {
+      if (!inv.usedAt && !inv.revokedAt) {
+        await collection(INVITES_COLL)
+          .findOneAndUpdate({ _id: inv._id }, { $set: { revokedAt: now } })
+          .catch(() => undefined);
+      }
+    }
+
+    const rawToken = randomBytes(32).toString('base64url');
+    const ttlHours = resolveActivationExpiryHours(this.config);
+    const expiresAt = new Date(
+      Date.now() + ttlHours * 60 * 60 * 1000,
+    ).toISOString();
+
+    await collection(INVITES_COLL).insertOne({
+      userId,
+      email,
+      workspaceId,
+      tokenHash: sha256Hex(rawToken),
+      createdBy: actorId,
+      createdAt: now,
+      expiresAt,
+      usedAt: null,
+      revokedAt: null,
+    });
+
+    return { rawToken, expiresAt };
+  }
+
+  async verifyActivationToken(rawToken: string): Promise<{
+    valid: true;
+    fullName: string;
+    email: string;
+    roleName: string;
+    expiresAt: string;
+  }> {
+    this.checkRateLimit('activation-verify', 20);
+    await this.ready();
+    const token = String(rawToken || '').trim();
+    if (!token || token.length < 16) {
+      throw new BadRequestException('Invalid activation link.');
+    }
+    const tokenHash = sha256Hex(token);
+    const invite = await this.db
+      .collection(INVITES_COLL)
+      .findOne({ tokenHash });
+    if (!invite) {
+      throw new BadRequestException('Invalid or expired activation link.');
+    }
+    if (invite.usedAt || invite.revokedAt) {
+      throw new BadRequestException(
+        'This activation link has already been used or replaced. Ask your administrator for Resend via WhatsApp.',
+      );
+    }
+    const exp = Date.parse(String(invite.expiresAt || ''));
+    if (!Number.isFinite(exp) || exp <= Date.now()) {
+      throw new BadRequestException(
+        'This activation link has expired. Ask your administrator to use Resend via WhatsApp.',
+      );
+    }
+
+    const userId = String(invite.userId || '');
+    const userDoc = await this.db
+      .collection(USERS_COLL)
+      .findOne({ _id: asId(userId) });
+    if (!userDoc) {
+      throw new BadRequestException('Associated account no longer exists.');
+    }
+    const ws =
+      typeof userDoc.workspaceId === 'string' && userDoc.workspaceId.trim()
+        ? userDoc.workspaceId.trim()
+        : 'default';
+    const customRole = await this.findCustomRole(String(userDoc.role || ''), ws);
+    const principal = buildAuthenticatedPrincipal(userDoc, customRole);
+
+    if (principal.status === 'suspended' || principal.status === 'inactive') {
+      throw new ForbiddenException('This account has been deactivated.');
+    }
+    if (isAccountExpired(principal.accessExpiresAt)) {
+      throw new ForbiddenException('This account access has expired.');
+    }
+
+    return {
+      valid: true,
+      fullName: principal.name,
+      email: principal.email,
+      roleName: principal.roleName,
+      expiresAt: String(invite.expiresAt),
+    };
+  }
+
+  async completeActivation(
+    dto: CompleteActivationDto,
+    userAgent = '',
+  ): Promise<{
+    activated: true;
+    message: string;
+    token: string;
+    user: ReturnType<typeof sanitizeUserResponse>;
+  }> {
+    this.checkRateLimit('activation-complete', 15);
+    await this.ready();
+
+    const token = String(dto.token || '').trim();
+    if (!token || token.length < 16) {
+      throw new BadRequestException('Invalid activation token.');
+    }
+    if (
+      dto.confirmPassword !== undefined &&
+      dto.newPassword !== dto.confirmPassword
+    ) {
+      throw new BadRequestException(
+        'New password and confirmation do not match.',
+      );
+    }
+
+    const tokenHash = sha256Hex(token);
+    const invite = await this.db
+      .collection(INVITES_COLL)
+      .findOne({ tokenHash });
+    if (!invite) {
+      throw new BadRequestException('Invalid or expired activation link.');
+    }
+    if (invite.usedAt || invite.revokedAt) {
+      throw new BadRequestException(
+        'This activation link has already been used or replaced.',
+      );
+    }
+    const exp = Date.parse(String(invite.expiresAt || ''));
+    if (!Number.isFinite(exp) || exp <= Date.now()) {
+      throw new BadRequestException(
+        'This activation link has expired. Ask your administrator to use Resend via WhatsApp.',
+      );
+    }
+
+    const userId = String(invite.userId || '');
+    return this.withUserLock(`user:${userId}`, async () => {
+      const freshInvite = await this.db
+        .collection(INVITES_COLL)
+        .findOne({ tokenHash });
+      if (!freshInvite || freshInvite.usedAt || freshInvite.revokedAt) {
+        throw new BadRequestException(
+          'This activation link has already been used or replaced.',
+        );
+      }
+      const userDoc = await this.db
+        .collection(USERS_COLL)
+        .findOne({ _id: asId(userId) });
+      if (!userDoc) {
+        throw new BadRequestException('Associated account no longer exists.');
+      }
+
+      const ws =
+        typeof userDoc.workspaceId === 'string' && userDoc.workspaceId.trim()
+          ? userDoc.workspaceId.trim()
+          : 'default';
+      if (String(freshInvite.workspaceId || 'default') !== ws) {
+        throw new ForbiddenException('Activation token workspace mismatch.');
+      }
+      const customRole = await this.findCustomRole(
+        String(userDoc.role || ''),
+        ws,
+      );
+      const currentPrincipal = buildAuthenticatedPrincipal(userDoc, customRole);
+
+      if (
+        currentPrincipal.status === 'suspended' ||
+        currentPrincipal.status === 'inactive'
+      ) {
+        throw new ForbiddenException('This account is not active.');
+      }
+      if (isAccountExpired(currentPrincipal.accessExpiresAt)) {
+        throw new ForbiddenException('This account access has expired.');
+      }
+
+      const strength = validateNewPasswordStrength(dto.newPassword, {
+        email: currentPrincipal.email,
+        name: currentPrincipal.name,
+      });
+      if (!strength.valid) {
+        throw new BadRequestException(
+          strength.error || 'Password does not meet security requirements.',
+        );
+      }
+
+      const nowMs = Date.now();
+      const now = new Date(nowMs).toISOString();
+      const newHash = hashPassword(dto.newPassword);
+      const nextVersion = (Number(userDoc.permissionVersion) || 1) + 1;
+
+      const updatedUser = await this.runInTransaction(async (coll) => {
+        await coll(INVITES_COLL).findOneAndUpdate(
+          { _id: freshInvite._id },
+          { $set: { usedAt: now } },
+        );
+        const saved = await coll(USERS_COLL).findOneAndUpdate(
+          { _id: asId(userId) },
+          {
+            $set: {
+              passwordHash: newHash,
+              status: 'active',
+              mustChangePassword: false,
+              onboardingCompleted: true,
+              temporaryPasswordExpiresAt: null,
+              activationTokenExpiresAt: null,
+              activatedAt: now,
+              passwordChangedAt: now,
+              sessionsRevokedBefore: nowMs,
+              permissionVersion: nextVersion,
+              updatedAt: now,
+            },
+          },
+        );
+        await coll(AUDIT_COLL).insertOne({
+          eventId: `aud_${randomUUID()}`,
+          actorUserId: userId,
+          actorEmail: currentPrincipal.email,
+          targetId: userId,
+          targetType: 'credential',
+          workspaceId: ws,
+          action: 'ACCOUNT_ACTIVATED',
+          timestamp: now,
+          outcome: 'success',
+          updatedValues: {
+            onboardingCompleted: true,
+            mustChangePassword: false,
+          },
+        });
+        await coll(AUDIT_COLL).insertOne({
+          eventId: `aud_${randomUUID()}`,
+          actorUserId: userId,
+          actorEmail: currentPrincipal.email,
+          targetId: userId,
+          targetType: 'credential',
+          workspaceId: ws,
+          action: 'PASSWORD_CHANGED',
+          timestamp: now,
+          outcome: 'success',
+          updatedValues: { method: 'whatsapp_activation_link' },
+        });
+        return (
+          saved || {
+            ...userDoc,
+            passwordHash: newHash,
+            status: 'active',
+            mustChangePassword: false,
+            onboardingCompleted: true,
+            temporaryPasswordExpiresAt: null,
+            activationTokenExpiresAt: null,
+            activatedAt: now,
+            passwordChangedAt: now,
+            sessionsRevokedBefore: nowMs,
+            permissionVersion: nextVersion,
+          }
+        );
+      });
+
+      await this.revokeAllUserSessionsInDb(ws, userId, now);
+      this.invalidateUserCache(userId);
+      const { token: sessionToken, principal: freshPrincipal } =
+        await this.createSessionForUser(updatedUser, userAgent);
+
+      return {
+        activated: true,
+        message: 'Account activated successfully. Your workspace is ready.',
+        token: sessionToken,
+        user: sanitizeUserResponse(freshPrincipal),
+      };
+    });
+  }
+
+  async handleWhatsAppStatusWebhook(event: WhatsAppEvent): Promise<void> {
+    if (event.event_category !== 'status' || !event.message_id) return;
+    const messageId = String(event.message_id).trim();
+    const rawStatus = String(event.status || '')
+      .trim()
+      .toLowerCase();
+    if (
+      rawStatus !== 'sent' &&
+      rawStatus !== 'delivered' &&
+      rawStatus !== 'read' &&
+      rawStatus !== 'failed'
+    ) {
+      return;
+    }
+
+    await this.ready().catch(() => undefined);
+    const userDoc = await this.db
+      .collection(USERS_COLL)
+      .findOne({ whatsappMessageId: messageId })
+      .catch(() => null);
+    if (!userDoc) return;
+
+    const userId = String(userDoc._id);
+    const rank: Record<string, number> = {
+      not_configured: 0,
+      pending: 0,
+      awaiting_template_approval: 0,
+      submitted: 1,
+      failed: 1,
+      expired: 1,
+      sent: 2,
+      delivered: 3,
+      read: 4,
+    };
+    const currentStatus = String(
+      userDoc.whatsappDeliveryStatus || 'submitted',
+    ).toLowerCase();
+    if (currentStatus === rawStatus) {
+      return; // Idempotent replay
+    }
+
+    // Do not downgrade read -> delivered -> sent, and do not mark failed once delivered/read
+    const currentRank = rank[currentStatus] ?? 1;
+    const nextRank = rank[rawStatus] ?? 1;
+    if (rawStatus !== 'failed' && nextRank < currentRank) {
+      return;
+    }
+    if (rawStatus === 'failed' && currentRank >= 3) {
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const errorMsg =
+      rawStatus === 'failed' && event.error_codes?.length
+        ? scrubWhatsAppError(
+            event.error_codes
+              .map(
+                (e) =>
+                  `${e.code ? `Code ${e.code}: ` : ''}${e.title || e.message || 'Meta delivery failure'}`,
+              )
+              .join('; '),
+          )
+        : rawStatus === 'failed'
+          ? 'Meta reported message delivery failure.'
+          : null;
+
+    await this.db.collection(USERS_COLL).findOneAndUpdate(
+      { _id: asId(userId) },
+      {
+        $set: {
+          whatsappDeliveryStatus: rawStatus,
+          whatsappDeliveryUpdatedAt: now,
+          ...(errorMsg !== null ? { whatsappDeliveryError: errorMsg } : {}),
+          updatedAt: now,
+        },
+      },
+    );
+    this.invalidateUserCache(userId);
+
+    const auditMap: Record<string, string> = {
+      sent: 'WHATSAPP_DELIVERY_SENT',
+      delivered: 'WHATSAPP_DELIVERY_DELIVERED',
+      read: 'WHATSAPP_DELIVERY_READ',
+      failed: 'WHATSAPP_DELIVERY_FAILED',
+    };
+    await this.recordAudit({
+      actorUserId: 'meta_webhook',
+      actorEmail: 'meta-webhook@whatsapp',
+      targetId: userId,
+      targetType: 'whatsapp_delivery',
+      workspaceId: String(userDoc.workspaceId || 'default'),
+      action: auditMap[rawStatus],
+      outcome: rawStatus === 'failed' ? 'failure' : 'success',
+      updatedValues: {
+        messageId,
+        status: rawStatus,
+        maskedPhone: maskWhatsAppNumber(userDoc.whatsappNumber || ''),
+        ...(errorMsg ? { error: errorMsg } : {}),
+      },
+    });
+  }
+
   async getWorkspaceHierarchy(
     workspaceId: string,
   ): Promise<WorkspaceLocationHierarchy> {
@@ -1283,17 +1742,42 @@ export class IamService implements OnModuleInit {
               actor.workspaceId,
             );
             const p = buildAuthenticatedPrincipal(existingByKey, custom);
+            const waSent =
+              p.whatsappDeliveryStatus === 'submitted' ||
+              p.whatsappDeliveryStatus === 'sent' ||
+              p.whatsappDeliveryStatus === 'delivered' ||
+              p.whatsappDeliveryStatus === 'read';
+            const emailSent =
+              p.credentialDeliveryStatus === 'submitted' ||
+              p.credentialDeliveryStatus === 'delivered';
             return {
               user: sanitizeUserResponse(p),
+              ...(p.whatsappNumber
+                ? {
+                    whatsappDelivery: {
+                      status: p.whatsappDeliveryStatus || 'pending',
+                      sent: waSent,
+                      messageId: p.whatsappMessageId || null,
+                      error: p.whatsappDeliveryError || null,
+                      message: waSent
+                        ? `User created successfully. WhatsApp onboarding activation message submitted to ${p.whatsappNumberMasked || 'registered WhatsApp'}.`
+                        : p.whatsappDeliveryError ||
+                          'User account created successfully, but WhatsApp activation delivery did not complete.',
+                    },
+                  }
+                : {}),
               emailDelivery: {
                 status: p.credentialDeliveryStatus,
-                emailSent:
-                  p.credentialDeliveryStatus === 'submitted' ||
-                  p.credentialDeliveryStatus === 'delivered',
-                providerId: p.credentialEmailProviderId,
-                message:
-                  p.credentialDeliveryStatus === 'submitted' ||
-                  p.credentialDeliveryStatus === 'delivered'
+                emailSent: p.whatsappNumber ? waSent : emailSent,
+                providerId: p.whatsappNumber
+                  ? p.whatsappMessageId || null
+                  : p.credentialEmailProviderId,
+                message: p.whatsappNumber
+                  ? waSent
+                    ? `User created successfully. WhatsApp onboarding activation message submitted to ${p.whatsappNumberMasked || 'registered WhatsApp'}.`
+                    : p.whatsappDeliveryError ||
+                      'User account created successfully, but WhatsApp activation delivery did not complete.'
+                  : emailSent
                     ? 'User created successfully. Login credentials have been submitted for email delivery.'
                     : 'User account created successfully, but credential email delivery failed. Please use Resend Credentials.',
               },
@@ -1359,22 +1843,70 @@ export class IamService implements OnModuleInit {
               ? 'pending'
               : 'active';
 
-        // Exclusively backend-generated 18-char cryptographic temporary password (24h TTL)
-        const tempPassword = generateTemporaryPassword(18, [
-          dto.name,
-          email,
-          dto.mobile || '',
-        ]);
+        const useWhatsAppChannel =
+          (dto.whatsappNumber !== undefined &&
+            String(dto.whatsappNumber).trim() !== '') ||
+          (dto.deliveryChannel !== 'email' &&
+            resolveDeliveryChannel(this.config) === 'whatsapp');
+
+        let waNormalized: ReturnType<typeof normalizeWhatsAppNumber> | null =
+          null;
+        if (useWhatsAppChannel) {
+          waNormalized = normalizeWhatsAppNumber(
+            dto.whatsappNumber || dto.mobile || '',
+          );
+          if (!waNormalized.valid) {
+            throw new BadRequestException(
+              waNormalized.error || 'Valid WhatsApp Mobile Number is required.',
+            );
+          }
+          if (dto.whatsappOwnershipConfirmed !== true) {
+            throw new BadRequestException(
+              'Administrator must confirm recipient ownership and WhatsApp onboarding consent.',
+            );
+          }
+          await this.ensureWhatsAppNumberUnique(waNormalized.e164Digits);
+        }
+
         const nowMs = Date.now();
         const now = new Date(nowMs).toISOString();
-        const tempExpiresAt = new Date(
-          nowMs + TEMP_PASSWORD_TTL_MS,
+        const ttlHours = resolveActivationExpiryHours(this.config);
+        const activationExpiresAt = new Date(
+          nowMs + ttlHours * 60 * 60 * 1000,
         ).toISOString();
+        const tempPassword = useWhatsAppChannel
+          ? ''
+          : generateTemporaryPassword(18, [
+              dto.name,
+              email,
+              dto.mobile || '',
+            ]);
+        const tempExpiresAt = useWhatsAppChannel
+          ? activationExpiresAt
+          : new Date(nowMs + TEMP_PASSWORD_TTL_MS).toISOString();
 
         const userDoc: Record<string, unknown> = {
           email,
           name: dto.name.trim(),
-          mobile: (dto.mobile || '').trim(),
+          mobile: waNormalized
+            ? waNormalized.e164Digits
+            : (dto.mobile || '').trim(),
+          ...(waNormalized
+            ? {
+                whatsappNumber: waNormalized.e164Digits,
+                whatsappOwnershipConfirmed: true,
+                whatsappDeliveryStatus: 'pending',
+                whatsappMessageId: null,
+                whatsappDeliverySentAt: null,
+                whatsappDeliveryUpdatedAt: null,
+                whatsappDeliveryError: null,
+                activationTokenExpiresAt: activationExpiresAt,
+              }
+            : {
+                whatsappNumber: '',
+                whatsappOwnershipConfirmed: false,
+                whatsappDeliveryStatus: 'not_configured',
+              }),
           designation: (dto.designation || '').trim() || roleInfo.name,
           department: (dto.department || '').trim(),
           employeeId: (dto.employeeId || '').trim(),
@@ -1391,7 +1923,10 @@ export class IamService implements OnModuleInit {
           credentialEmailSentAt: null,
           credentialEmailProviderId: null,
           credentialDeliveryError: null,
-          passwordHash: hashPassword(tempPassword),
+          // WhatsApp onboarding accounts stay locked behind single-use activation link
+          passwordHash: useWhatsAppChannel
+            ? hashPassword(randomBytes(32).toString('hex'))
+            : hashPassword(tempPassword),
           permissionGrants: [...new Set(grants)],
           permissionDenials: [...new Set(denials)],
           locationScope: locCheck.normalized,
@@ -1409,10 +1944,24 @@ export class IamService implements OnModuleInit {
         };
 
         let createdId = '';
+        let rawActivationToken = '';
+        let issuedActivationExpiry = activationExpiresAt;
         try {
           await this.runInTransaction(async (coll) => {
             const inserted = await coll(USERS_COLL).insertOne(userDoc);
             createdId = String(inserted.insertedId);
+
+            if (useWhatsAppChannel) {
+              const issued = await this.issueActivationToken(
+                createdId,
+                email,
+                actor.workspaceId,
+                actor.id,
+                coll,
+              );
+              rawActivationToken = issued.rawToken;
+              issuedActivationExpiry = issued.expiresAt;
+            }
 
             await coll(AUDIT_COLL).insertOne({
               eventId: `aud_${randomUUID()}`,
@@ -1430,6 +1979,9 @@ export class IamService implements OnModuleInit {
                 name: userDoc.name,
                 role: roleInfo.id,
                 status,
+                ...(waNormalized
+                  ? { whatsappMasked: waNormalized.masked }
+                  : {}),
                 locationScope: locCheck.normalized,
                 departmentScope: deptScope,
                 recordScope,
@@ -1445,11 +1997,13 @@ export class IamService implements OnModuleInit {
               targetId: createdId,
               targetType: 'credential',
               workspaceId: actor.workspaceId,
-              action: 'TEMPORARY_CREDENTIAL_GENERATED',
+              action: useWhatsAppChannel
+                ? 'ACTIVATION_TOKEN_GENERATED'
+                : 'TEMPORARY_CREDENTIAL_GENERATED',
               timestamp: now,
               outcome: 'success',
               updatedValues: {
-                temporaryPasswordExpiresAt: tempExpiresAt,
+                expiresAt: issuedActivationExpiry,
                 mustChangePassword: true,
               },
             });
@@ -1464,7 +2018,103 @@ export class IamService implements OnModuleInit {
           throw err;
         }
 
-        // Immediately deliver temporary credentials via existing email transport
+        if (useWhatsAppChannel && waNormalized) {
+          const openWindow = await this.hasOpen24hWhatsAppWindow(
+            waNormalized.e164Digits,
+          );
+          const activationUrl = `${this.publicAppUrl()}/activate-account/${rawActivationToken}`;
+          const waDelivery = await deliverIamWhatsAppActivation({
+            recipientNumber: waNormalized.e164Digits,
+            fullName: String(userDoc.name),
+            email,
+            roleName: roleInfo.name,
+            activationToken: rawActivationToken,
+            activationUrl,
+            hasOpen24hWindow: openWindow,
+            config: this.config,
+            fetchImpl,
+          });
+
+          const waNow = new Date().toISOString();
+          const waPatch: Record<string, unknown> = {
+            whatsappDeliveryStatus: waDelivery.status,
+            whatsappMessageId: waDelivery.messageId,
+            whatsappDeliverySentAt: waDelivery.submitted ? waNow : null,
+            whatsappDeliveryUpdatedAt: waNow,
+            whatsappDeliveryError: waDelivery.error,
+            activationTokenExpiresAt: issuedActivationExpiry,
+            updatedAt: waNow,
+          };
+          await this.db
+            .collection(USERS_COLL)
+            .findOneAndUpdate({ _id: asId(createdId) }, { $set: waPatch });
+
+          await this.recordAudit({
+            actorUserId: actor.id,
+            actorEmail: actor.email,
+            targetId: createdId,
+            targetType: 'whatsapp_delivery',
+            workspaceId: actor.workspaceId,
+            action:
+              waDelivery.status === 'awaiting_template_approval'
+                ? 'WHATSAPP_AWAITING_TEMPLATE_APPROVAL'
+                : waDelivery.submitted
+                  ? 'WHATSAPP_ONBOARDING_SUBMITTED'
+                  : 'WHATSAPP_ONBOARDING_FAILED',
+            outcome: waDelivery.submitted ? 'success' : 'failure',
+            updatedValues: {
+              maskedPhone: waNormalized.masked,
+              templateName: waDelivery.templateName,
+              templateStatus: waDelivery.templateStatus,
+              usedWindowMode: waDelivery.usedWindowMode,
+              messageId: waDelivery.messageId,
+              status: waDelivery.status,
+              error: waDelivery.error,
+            },
+          });
+
+          const customRole = await this.findCustomRole(
+            roleInfo.id,
+            actor.workspaceId,
+          );
+          const principal = buildAuthenticatedPrincipal(
+            { ...userDoc, ...waPatch, _id: createdId },
+            customRole,
+          );
+          const summaryMsg = waDelivery.submitted
+            ? `User created successfully. WhatsApp onboarding activation message submitted to ${waNormalized.masked}.`
+            : waDelivery.error ||
+              'User account created successfully, but WhatsApp activation delivery failed. Use Resend via WhatsApp.';
+
+          const result = {
+            user: sanitizeUserResponse(principal),
+            whatsappDelivery: {
+              status: waDelivery.status,
+              sent: waDelivery.submitted,
+              messageId: waDelivery.messageId,
+              templateStatus: waDelivery.templateStatus,
+              error: waDelivery.error,
+              message: summaryMsg,
+            },
+            emailDelivery: {
+              status: waDelivery.submitted ? 'submitted' : 'failed',
+              emailSent: waDelivery.submitted,
+              providerId: waDelivery.messageId,
+              error: waDelivery.error,
+              message: summaryMsg,
+            },
+          };
+
+          if (idempotencyKey) {
+            this.createRequests.set(`${actor.workspaceId}:${idempotencyKey}`, {
+              at: Date.now(),
+              response: result,
+            });
+          }
+          return result;
+        }
+
+        // Email onboarding channel (legacy compatibility when IAM_CREDENTIAL_DELIVERY_CHANNEL=email)
         const delivery = await this.submitWelcomeCredentialEmail(
           {
             userId: createdId,
@@ -1709,6 +2359,37 @@ export class IamService implements OnModuleInit {
     };
     if (dto.name !== undefined) patch.name = dto.name.trim();
     if (dto.mobile !== undefined) patch.mobile = dto.mobile.trim();
+    if (dto.whatsappNumber !== undefined) {
+      const rawWa = String(dto.whatsappNumber || '').trim();
+      if (!rawWa) {
+        throw new BadRequestException('WhatsApp Mobile Number cannot be blank.');
+      }
+      const waNorm = normalizeWhatsAppNumber(rawWa);
+      if (!waNorm.valid) {
+        throw new BadRequestException(
+          waNorm.error || 'Invalid WhatsApp mobile number.',
+        );
+      }
+      if (dto.whatsappOwnershipConfirmed !== true) {
+        throw new BadRequestException(
+          'Administrator must confirm recipient ownership and WhatsApp onboarding consent.',
+        );
+      }
+      await this.ensureWhatsAppNumberUnique(waNorm.e164Digits, userId);
+      patch.whatsappNumber = waNorm.e164Digits;
+      patch.mobile = waNorm.e164Digits;
+      patch.whatsappOwnershipConfirmed = true;
+      if (
+        !prevPrincipal.onboardingCompleted &&
+        (!prevPrincipal.whatsappDeliveryStatus ||
+          prevPrincipal.whatsappDeliveryStatus === 'not_configured')
+      ) {
+        patch.whatsappDeliveryStatus = 'pending';
+        patch.whatsappDeliveryError = null;
+      }
+    } else if (dto.whatsappOwnershipConfirmed !== undefined) {
+      patch.whatsappOwnershipConfirmed = dto.whatsappOwnershipConfirmed;
+    }
     if (dto.designation !== undefined)
       patch.designation = dto.designation.trim();
     if (dto.department !== undefined) patch.department = dto.department.trim();
@@ -2235,6 +2916,166 @@ export class IamService implements OnModuleInit {
         throw new BadRequestException(
           'Initial onboarding is already completed for this account. Use Initiate Password Reset instead.',
         );
+      }
+
+      const rawExistingWa = String(
+        existing.whatsappNumber || existing.mobile || '',
+      ).trim();
+      const useWhatsApp =
+        Boolean(rawExistingWa) ||
+        resolveDeliveryChannel(this.config) === 'whatsapp';
+
+      if (useWhatsApp) {
+        if (!rawExistingWa) {
+          throw new BadRequestException(
+            'No WhatsApp Mobile Number is registered for this account. Click Edit User to add and confirm their WhatsApp number first.',
+          );
+        }
+        const waNorm = normalizeWhatsAppNumber(rawExistingWa);
+        if (!waNorm.valid) {
+          throw new BadRequestException(
+            waNorm.error || 'Registered WhatsApp Mobile Number is invalid.',
+          );
+        }
+        if (existing.whatsappOwnershipConfirmed !== true) {
+          throw new BadRequestException(
+            'Recipient ownership and WhatsApp consent must be confirmed via Edit User before sending via WhatsApp.',
+          );
+        }
+
+        const nowMs = Date.now();
+        const now = new Date(nowMs).toISOString();
+        const nextVersion = (Number(existing.permissionVersion) || 1) + 1;
+        const { rawToken, expiresAt } = await this.issueActivationToken(
+          userId,
+          targetPrincipal.email,
+          actor.workspaceId,
+          actor.id,
+        );
+
+        await this.db.collection(USERS_COLL).findOneAndUpdate(
+          { _id: asId(userId) },
+          {
+            $set: {
+              mustChangePassword: true,
+              onboardingCompleted: false,
+              whatsappNumber: waNorm.e164Digits,
+              whatsappDeliveryStatus: 'pending',
+              whatsappDeliveryError: null,
+              activationTokenExpiresAt: expiresAt,
+              temporaryPasswordExpiresAt: expiresAt,
+              sessionsRevokedBefore: nowMs,
+              permissionVersion: nextVersion,
+              updatedAt: now,
+            },
+          },
+        );
+        const revokedCount = await this.revokeAllUserSessionsInDb(
+          actor.workspaceId,
+          userId,
+          now,
+        );
+        this.invalidateUserCache(userId);
+
+        await this.recordAudit({
+          actorUserId: actor.id,
+          actorEmail: actor.email,
+          targetId: userId,
+          targetType: 'credential',
+          workspaceId: actor.workspaceId,
+          action: 'ACTIVATION_TOKEN_GENERATED',
+          outcome: 'success',
+          updatedValues: {
+            expiresAt,
+            reason: 'resend_via_whatsapp',
+          },
+        });
+        if (revokedCount > 0) {
+          await this.recordAudit({
+            actorUserId: actor.id,
+            actorEmail: actor.email,
+            targetId: userId,
+            targetType: 'session',
+            workspaceId: actor.workspaceId,
+            action: 'SESSION_REVOKED',
+            outcome: 'success',
+            updatedValues: { revokedCount, reason: 'resend_via_whatsapp' },
+          });
+        }
+
+        const openWindow = await this.hasOpen24hWhatsAppWindow(
+          waNorm.e164Digits,
+        );
+        const activationUrl = `${this.publicAppUrl()}/activate-account/${rawToken}`;
+        const waDelivery = await deliverIamWhatsAppActivation({
+          recipientNumber: waNorm.e164Digits,
+          fullName: targetPrincipal.name,
+          email: targetPrincipal.email,
+          roleName: targetPrincipal.roleName,
+          activationToken: rawToken,
+          activationUrl,
+          hasOpen24hWindow: openWindow,
+          config: this.config,
+          fetchImpl,
+        });
+
+        const waNow = new Date().toISOString();
+        await this.db.collection(USERS_COLL).findOneAndUpdate(
+          { _id: asId(userId) },
+          {
+            $set: {
+              whatsappDeliveryStatus: waDelivery.status,
+              whatsappMessageId: waDelivery.messageId,
+              whatsappDeliverySentAt: waDelivery.submitted ? waNow : null,
+              whatsappDeliveryUpdatedAt: waNow,
+              whatsappDeliveryError: waDelivery.error,
+              updatedAt: waNow,
+            },
+          },
+        );
+
+        await this.recordAudit({
+          actorUserId: actor.id,
+          actorEmail: actor.email,
+          targetId: userId,
+          targetType: 'whatsapp_delivery',
+          workspaceId: actor.workspaceId,
+          action: 'RESEND_VIA_WHATSAPP',
+          outcome: waDelivery.submitted ? 'success' : 'failure',
+          updatedValues: {
+            maskedPhone: waNorm.masked,
+            templateName: waDelivery.templateName,
+            templateStatus: waDelivery.templateStatus,
+            usedWindowMode: waDelivery.usedWindowMode,
+            messageId: waDelivery.messageId,
+            status: waDelivery.status,
+            error: waDelivery.error,
+          },
+        });
+
+        const summaryMsg = waDelivery.submitted
+          ? `New activation link submitted via WhatsApp to ${waNorm.masked}.`
+          : waDelivery.error ||
+            'Failed to deliver onboarding activation message via WhatsApp.';
+
+        return {
+          user: await this.getUserById(actor, userId),
+          whatsappDelivery: {
+            status: waDelivery.status,
+            sent: waDelivery.submitted,
+            messageId: waDelivery.messageId,
+            templateStatus: waDelivery.templateStatus,
+            error: waDelivery.error,
+            message: summaryMsg,
+          },
+          emailDelivery: {
+            status: waDelivery.submitted ? 'submitted' : 'failed',
+            emailSent: waDelivery.submitted,
+            providerId: waDelivery.messageId,
+            error: waDelivery.error,
+            message: summaryMsg,
+          },
+        };
       }
 
       const tempPassword = generateTemporaryPassword(18, [

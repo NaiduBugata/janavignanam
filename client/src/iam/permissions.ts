@@ -131,14 +131,94 @@ export function formatDeliveryStatusLabel(status?: string): string {
 export function deliveryBadgeClasses(status?: string): string {
   switch (status) {
     case "delivered":
+    case "read":
       return "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
     case "submitted":
+    case "sent":
       return "bg-sky-500/15 text-sky-400 border-sky-500/30";
     case "failed":
     case "bounced":
     case "expired":
       return "bg-destructive/15 text-destructive border-destructive/30";
+    case "not_configured":
+      return "bg-muted text-muted-foreground border-border";
     default:
       return "bg-amber-500/15 text-amber-400 border-amber-500/30";
   }
+}
+
+export function formatWhatsAppStatusLabel(status?: string): string {
+  switch (status) {
+    case "not_configured":
+      return "Not Configured";
+    case "pending":
+      return "Pending";
+    case "awaiting_template_approval":
+      return "Awaiting Template Approval";
+    case "submitted":
+      return "Submitted";
+    case "sent":
+      return "Sent";
+    case "delivered":
+      return "Delivered";
+    case "read":
+      return "Read";
+    case "failed":
+      return "Failed";
+    case "expired":
+      return "Activation Expired";
+    default:
+      return "Not Configured";
+  }
+}
+
+export function normalizeWhatsAppInput(raw: string): {
+  valid: boolean;
+  e164Digits: string;
+  error?: string;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { valid: false, e164Digits: "", error: "WhatsApp Mobile Number is required." };
+  }
+  let digits = trimmed.replace(/[^\d+]/g, "");
+  const hasPlus = digits.startsWith("+");
+  digits = digits.replace(/\+/g, "").replace(/^00/, "");
+  if (!digits || !/^\d+$/.test(digits)) {
+    return { valid: false, e164Digits: "", error: "Enter a valid WhatsApp mobile number." };
+  }
+  if (!hasPlus && digits.length === 11 && digits.startsWith("0")) {
+    digits = digits.slice(1);
+  }
+  if (!hasPlus && digits.length === 10) {
+    if (!/^[6-9]\d{9}$/.test(digits)) {
+      return {
+        valid: false,
+        e164Digits: "",
+        error: "10-digit Indian numbers must start with 6–9. Add +country code for international numbers.",
+      };
+    }
+    digits = `91${digits}`;
+  } else if (hasPlus && digits.length === 10 && /^[6-9]\d{9}$/.test(digits)) {
+    return {
+      valid: false,
+      e164Digits: "",
+      error: "Include full country code after + (for India use +91 followed by 10 digits).",
+    };
+  }
+  if (digits.length < 8 || digits.length > 15 || digits.startsWith("0")) {
+    return {
+      valid: false,
+      e164Digits: "",
+      error: "Enter 8–15 digits including country code (e.g., +919876543210).",
+    };
+  }
+  if (/^(\d)\1{7,}$/.test(digits) || digits === "911234567890") {
+    return {
+      valid: false,
+      e164Digits: "",
+      error: "Placeholder or repeated digit phone numbers are not allowed.",
+    };
+  }
+  return { valid: true, e164Digits: digits };
 }

@@ -1,4 +1,12 @@
-import { Controller, Get, Logger, Post, Req, Res } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Logger,
+  Optional,
+  Post,
+  Req,
+  Res,
+} from '@nestjs/common';
 import type { Request, Response } from 'express';
 import {
   contactSenders,
@@ -6,7 +14,8 @@ import {
   withoutMutedMessages,
 } from './whatsapp.muted';
 import { WhatsAppWebhookRepository } from './whatsapp.repository';
-import { notifyFailedStatuses } from './whatsapp.notify';
+import { type WhatsAppEvent } from './whatsapp.parser';
+import { IamService } from '../iam/iam.service';
 import {
   processWebhookPost,
   verifyWebhook,
@@ -22,7 +31,10 @@ export class WhatsAppController {
   private readonly logger = new Logger(WhatsAppController.name);
   private chatbot: ChatbotReply | null = null;
 
-  constructor(private readonly events: WhatsAppWebhookRepository) {}
+  constructor(
+    private readonly events: WhatsAppWebhookRepository,
+    @Optional() private readonly iam?: IamService,
+  ) {}
 
   /** Called once after the module is ready. Keeps ChatbotService out of this constructor. */
   useChatbot(chatbot: ChatbotReply): void {
@@ -68,7 +80,14 @@ export class WhatsAppController {
         process.env.WHATSAPP_WABA_ID ||
         process.env.WHATSAPP_BUSINESS_ACCOUNT_ID ||
         '',
-      save: (event, raw) => this.events.saveEvent(event, clientIp, raw),
+      save: async (event: WhatsAppEvent, raw) => {
+        await this.events.saveEvent(event, clientIp, raw);
+        if (event.event_category === 'status' && this.iam) {
+          await this.iam
+            .handleWhatsAppStatusWebhook(event)
+            .catch(() => undefined);
+        }
+      },
     });
     res.status(result.status).type('text/plain').send(result.body);
     if (result.status === 200) this.chatbot?.consider(payload);

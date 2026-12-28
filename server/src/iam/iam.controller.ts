@@ -129,10 +129,7 @@ export class IamController {
 
   @Post('users/:id/reactivate')
   @RequirePermissions('iam.users.suspend')
-  reactivateUser(
-    @Req() req: IamAuthenticatedRequest,
-    @Param('id') id: string,
-  ) {
+  reactivateUser(@Req() req: IamAuthenticatedRequest, @Param('id') id: string) {
     return this.iam.reactivateUser(req.iamPrincipal!, id);
   }
 
@@ -173,8 +170,25 @@ export class IamController {
   }
 
   @Post('users/:id/resend-credentials')
-  @RequireAnyPermission('iam.users.invite', 'iam.users.reset_password', 'iam.users.create')
+  @RequireAnyPermission(
+    'iam.users.invite',
+    'iam.users.reset_password',
+    'iam.users.create',
+  )
   resendCredentials(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('id') id: string,
+  ) {
+    return this.iam.resendCredentials(req.iamPrincipal!, id);
+  }
+
+  @Post('users/:id/resend-whatsapp')
+  @RequireAnyPermission(
+    'iam.users.invite',
+    'iam.users.reset_password',
+    'iam.users.create',
+  )
+  resendViaWhatsApp(
     @Req() req: IamAuthenticatedRequest,
     @Param('id') id: string,
   ) {
@@ -218,7 +232,11 @@ export class IamController {
   }
 
   @Get('roles')
-  @RequireAnyPermission('iam.roles.view', 'iam.roles.manage', 'iam.users.create')
+  @RequireAnyPermission(
+    'iam.roles.view',
+    'iam.roles.manage',
+    'iam.users.create',
+  )
   roles(@Req() req: IamAuthenticatedRequest) {
     return this.iam.listRoles(req.iamPrincipal!);
   }

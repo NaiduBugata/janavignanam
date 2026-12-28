@@ -35,6 +35,8 @@ import {
   formatDeliveryStatusLabel,
   formatLocationSummary,
   formatStatusLabel,
+  formatWhatsAppStatusLabel,
+  normalizeWhatsAppInput,
   statusBadgeClasses,
 } from "./permissions";
 
@@ -94,6 +96,8 @@ export function IamUsersTab({
   const [editUser, setEditUser] = useState<IamUserProfile | null>(null);
   const [editName, setEditName] = useState("");
   const [editMobile, setEditMobile] = useState("");
+  const [editWhatsapp, setEditWhatsapp] = useState("");
+  const [editWhatsappConsent, setEditWhatsappConsent] = useState(false);
   const [editDesignation, setEditDesignation] = useState("");
   const [editDepartment, setEditDepartment] = useState("");
   const [editEmployeeId, setEditEmployeeId] = useState("");
@@ -163,6 +167,8 @@ export function IamUsersTab({
     setEditUser(u);
     setEditName(u.name);
     setEditMobile(u.mobile || "");
+    setEditWhatsapp(u.whatsappNumber || u.mobile || "");
+    setEditWhatsappConsent(Boolean(u.whatsappOwnershipConfirmed));
     setEditDesignation(u.designation || "");
     setEditDepartment(u.department || "");
     setEditEmployeeId(u.employeeId || "");
@@ -173,13 +179,37 @@ export function IamUsersTab({
   const saveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editUser) return;
-    setSavingEdit(true);
     setError("");
     setNotice("");
+
+    const trimmedWa = editWhatsapp.trim();
+    let normalizedWa: string | undefined;
+    if (trimmedWa) {
+      const check = normalizeWhatsAppInput(trimmedWa);
+      if (!check.valid) {
+        setError(check.error || "Invalid WhatsApp Mobile Number.");
+        return;
+      }
+      if (!editWhatsappConsent) {
+        setError(
+          "Please confirm recipient ownership and WhatsApp onboarding consent before saving this WhatsApp number.",
+        );
+        return;
+      }
+      normalizedWa = check.e164Digits;
+    }
+
+    setSavingEdit(true);
     try {
       await iamApi.updateUser(token, editUser.id, {
         name: editName,
         mobile: editMobile,
+        ...(normalizedWa
+          ? {
+              whatsappNumber: normalizedWa,
+              whatsappOwnershipConfirmed: editWhatsappConsent,
+            }
+          : {}),
         designation: editDesignation,
         department: editDepartment,
         employeeId: editEmployeeId,
@@ -231,9 +261,15 @@ export function IamUsersTab({
 
   const handleResendCredentials = async (u: IamUserProfile) => {
     if (resendingUserId) return;
+    if (!u.whatsappNumber && !u.mobile) {
+      setError(
+        `No WhatsApp Mobile Number is saved for ${u.name}. Click Edit User to add and confirm their WhatsApp number first.`,
+      );
+      return;
+    }
     if (
       !window.confirm(
-        `Generate fresh temporary credentials for ${u.name} (${u.email}) and invalidate previous temporary credentials?`,
+        `Generate a fresh single-use activation link for ${u.name} and send it via WhatsApp to ${u.whatsappNumberMasked || "their registered number"}? Any previous activation link will be invalidated.`,
       )
     ) {
       return;
@@ -242,18 +278,23 @@ export function IamUsersTab({
     setNotice("");
     setResendingUserId(u.id);
     try {
-      const res = await iamApi.resendCredentials(token, u.id);
-      if (res?.emailDelivery?.emailSent) {
-        setNotice(res.emailDelivery.message);
+      const res = await iamApi.resendViaWhatsApp(token, u.id);
+      const wa = res?.whatsappDelivery;
+      const email = res?.emailDelivery;
+      if (wa?.sent || email?.emailSent) {
+        setNotice(wa?.message || email?.message || "WhatsApp onboarding activation link sent.");
       } else {
-        const msg = res?.emailDelivery?.message || "Temporary credentials updated, but email delivery failed.";
-        const reason = res?.emailDelivery?.error;
-        setError(reason ? `${msg} (${reason})` : msg);
+        const msg =
+          wa?.message ||
+          email?.message ||
+          "WhatsApp activation delivery could not be completed.";
+        const reason = wa?.error || email?.error;
+        setError(reason && reason !== msg ? `${msg} (${reason})` : msg);
       }
       await loadUsers();
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Could not resend credentials.",
+        err instanceof Error ? err.message : "Could not send WhatsApp activation.",
       );
     } finally {
       setResendingUserId("");
@@ -465,15 +506,16 @@ export function IamUsersTab({
 
       {/* Users Table */}
       <div className="overflow-x-auto rounded-xl border bg-card">
-        <table className="w-full min-w-[1040px] border-collapse text-left text-xs">
+        <table className="w-full min-w-[1180px] border-collapse text-left text-xs">
           <thead>
             <tr className="border-b bg-muted/40 text-muted-foreground">
               <th className="p-3 font-semibold">S.No</th>
               <th className="p-3 font-semibold">User Name</th>
               <th className="p-3 font-semibold">Registered Email</th>
+              <th className="p-3 font-semibold">WhatsApp Number</th>
               <th className="p-3 font-semibold">Assigned Role</th>
               <th className="p-3 font-semibold">Account Status</th>
-              <th className="p-3 font-semibold">Credential Email Status</th>
+              <th className="p-3 font-semibold">WhatsApp Delivery Status</th>
               <th className="p-3 font-semibold">First-Login Status</th>
               <th className="p-3 font-semibold">Last Login</th>
               <th className="p-3 font-semibold">Password Changed</th>
@@ -484,13 +526,13 @@ export function IamUsersTab({
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={11} className="p-6 text-center text-muted-foreground">
+                <td colSpan={12} className="p-6 text-center text-muted-foreground">
                   Loading users…
                 </td>
               </tr>
             ) : users.length === 0 ? (
               <tr>
-                <td colSpan={11} className="p-6 text-center text-muted-foreground">
+                <td colSpan={12} className="p-6 text-center text-muted-foreground">
                   No users match the selected filters.
                 </td>
               </tr>
@@ -516,6 +558,13 @@ export function IamUsersTab({
                     ) : null}
                   </td>
                   <td className="p-3 text-muted-foreground">{u.email}</td>
+                  <td className="p-3 font-mono text-[11px] text-muted-foreground">
+                    {u.whatsappNumberMasked ? (
+                      <span>{u.whatsappNumberMasked}</span>
+                    ) : (
+                      <span className="text-muted-foreground/60">Not configured</span>
+                    )}
+                  </td>
                   <td className="p-3 font-medium text-foreground">
                     <p>{u.roleName}</p>
                     <p className="text-[10px] font-normal text-muted-foreground">
@@ -533,31 +582,39 @@ export function IamUsersTab({
                     <div className="flex flex-col gap-1">
                       <div className="flex items-center gap-1.5">
                         <span
-                          title={u.credentialDeliveryError || undefined}
-                          className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold ${deliveryBadgeClasses(u.credentialDeliveryStatus)}`}
+                          title={u.whatsappDeliveryError || undefined}
+                          className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold ${deliveryBadgeClasses(u.whatsappDeliveryStatus)}`}
                         >
-                          {formatDeliveryStatusLabel(u.credentialDeliveryStatus)}
+                          {formatWhatsAppStatusLabel(u.whatsappDeliveryStatus)}
                         </span>
                         {u.credentialDeliveryStatus === "submitted" &&
-                        u.credentialEmailProviderId ? (
+                        u.credentialEmailProviderId &&
+                        !u.whatsappMessageId ? (
                           <button
                             type="button"
                             onClick={() => void handleCheckDelivery(u)}
                             className="rounded border p-1 text-muted-foreground hover:bg-muted"
-                            title="Check Delivery Tracking"
+                            title="Check Email Delivery Tracking"
                           >
                             <RefreshCw className="size-3" />
                           </button>
                         ) : null}
                       </div>
-                      {(u.credentialDeliveryStatus === "failed" ||
-                        u.credentialDeliveryStatus === "bounced") &&
-                      u.credentialDeliveryError ? (
+                      {u.whatsappDeliveryError &&
+                      (u.whatsappDeliveryStatus === "failed" ||
+                        u.whatsappDeliveryStatus === "awaiting_template_approval") ? (
                         <p
-                          title={u.credentialDeliveryError}
-                          className="max-w-[210px] truncate text-[10px] text-destructive"
+                          title={u.whatsappDeliveryError}
+                          className="max-w-[210px] truncate text-[10px] text-amber-300"
                         >
-                          {u.credentialDeliveryError}
+                          {u.whatsappDeliveryError}
+                        </p>
+                      ) : null}
+                      {u.credentialDeliveryStatus &&
+                      u.credentialDeliveryStatus !== "pending" &&
+                      !u.whatsappMessageId ? (
+                        <p className="text-[10px] text-muted-foreground">
+                          Legacy email: {formatDeliveryStatusLabel(u.credentialDeliveryStatus)}
                         </p>
                       ) : null}
                     </div>
@@ -626,13 +683,13 @@ export function IamUsersTab({
                           type="button"
                           disabled={resendingUserId === u.id}
                           onClick={() => void handleResendCredentials(u)}
-                          className="inline-flex items-center gap-1 rounded border border-primary/40 px-2 py-1 text-[11px] text-primary hover:bg-primary/10 disabled:opacity-50"
-                          title="Resend Credentials"
+                          className="inline-flex items-center gap-1 rounded bg-primary px-2.5 py-1 text-[11px] font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                          title="Send or resend single-use account activation via WhatsApp"
                         >
                           <Send className="size-3" />
                           {resendingUserId === u.id
                             ? "Sending…"
-                            : "Resend Credentials"}
+                            : "Resend via WhatsApp"}
                         </button>
                       ) : null}
                       {canResetPassword && !u.isProtectedOwner && !u.mustChangePassword ? (
@@ -731,14 +788,21 @@ export function IamUsersTab({
           onClose={() => setCreateOpen(false)}
           onCreated={(res) => {
             setCreateOpen(false);
-            if (res?.emailDelivery?.emailSent) {
-              setNotice(res.emailDelivery.message);
+            const wa = res?.whatsappDelivery;
+            const email = res?.emailDelivery;
+            if (wa?.sent || email?.emailSent) {
+              setNotice(
+                wa?.message ||
+                  email?.message ||
+                  "User created and onboarding message submitted via WhatsApp.",
+              );
             } else {
               const msg =
-                res?.emailDelivery?.message ||
-                "User account created, but credential email delivery could not be verified.";
-              const reason = res?.emailDelivery?.error;
-              setError(reason ? `${msg} (${reason})` : msg);
+                wa?.message ||
+                email?.message ||
+                "User account created, but WhatsApp onboarding delivery could not be verified.";
+              const reason = wa?.error || email?.error;
+              setError(reason && reason !== msg ? `${msg} (${reason})` : msg);
             }
             void loadUsers();
           }}
@@ -796,7 +860,22 @@ export function IamUsersTab({
                 <dd>{formatShortDate(detailUser.lastLoginAt)}</dd>
               </div>
               <div>
-                <dt className="text-muted-foreground">Credential Email Status</dt>
+                <dt className="text-muted-foreground">WhatsApp Number</dt>
+                <dd>{detailUser.whatsappNumberMasked || "Not configured"}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">WhatsApp Delivery Status</dt>
+                <dd>
+                  {formatWhatsAppStatusLabel(detailUser.whatsappDeliveryStatus)}
+                  {detailUser.whatsappDeliveryError ? (
+                    <span className="mt-0.5 block text-[11px] text-amber-300">
+                      {detailUser.whatsappDeliveryError}
+                    </span>
+                  ) : null}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Legacy Email Status</dt>
                 <dd>
                   {formatDeliveryStatusLabel(detailUser.credentialDeliveryStatus)}
                   {detailUser.credentialDeliveryError ? (
@@ -854,7 +933,32 @@ export function IamUsersTab({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs text-muted-foreground">Mobile</label>
+                <label className="mb-1 block text-xs text-muted-foreground">
+                  WhatsApp Mobile Number
+                </label>
+                <input
+                  type="tel"
+                  value={editWhatsapp}
+                  onChange={(e) => setEditWhatsapp(e.target.value)}
+                  className="h-9 w-full rounded-lg border bg-background px-3 text-xs"
+                  placeholder="+91 9876543210"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-primary/30 bg-primary/5 p-2.5 text-[11px] text-foreground">
+                  <input
+                    type="checkbox"
+                    checked={editWhatsappConsent}
+                    onChange={(e) => setEditWhatsappConsent(e.target.checked)}
+                    className="mt-0.5 accent-primary"
+                  />
+                  <span>
+                    Confirm this staff member owns this WhatsApp number and consents to receive onboarding messages.
+                  </span>
+                </label>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-muted-foreground">Alternate Mobile</label>
                 <input
                   type="text"
                   value={editMobile}

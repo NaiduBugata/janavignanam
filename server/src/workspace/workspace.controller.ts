@@ -43,11 +43,11 @@ import {
 } from './grok-scanner.service';
 import { IamService } from '../iam/iam.service';
 import { IamAuthGuard } from '../iam/iam.guard';
-import { RequireAnyPermission, RequirePermissions } from '../iam/iam.decorators';
 import {
-  hasAnyPermission,
-  hasPermission,
-} from '../iam/iam.policy';
+  RequireAnyPermission,
+  RequirePermissions,
+} from '../iam/iam.decorators';
+import { hasAnyPermission, hasPermission } from '../iam/iam.policy';
 import {
   getDefaultLocationHierarchy,
   recordMatchesLocationScope,
@@ -55,6 +55,8 @@ import {
 import {
   AcceptInvitationDto,
   ChangePasswordDto,
+  CompleteActivationDto,
+  VerifyActivationDto,
 } from '../iam/iam.dto';
 
 @Controller('api/workspace')
@@ -76,10 +78,7 @@ export class WorkspaceController {
   }
 
   @Post('login')
-  login(
-    @Body() body: LoginDto,
-    @Headers('user-agent') userAgent?: string,
-  ) {
+  login(@Body() body: LoginDto, @Headers('user-agent') userAgent?: string) {
     return this.workspace.login(body.email, body.password, userAgent || '');
   }
 
@@ -97,6 +96,25 @@ export class WorkspaceController {
       throw new ForbiddenException('Invitation service unavailable.');
     }
     return this.iam.acceptInvitation(body, userAgent || '');
+  }
+
+  @Post('iam/activation/verify')
+  verifyActivation(@Body() body: VerifyActivationDto) {
+    if (!this.iam) {
+      throw new ForbiddenException('Activation service unavailable.');
+    }
+    return this.iam.verifyActivationToken(body.token);
+  }
+
+  @Post('iam/activation/complete')
+  completeActivation(
+    @Body() body: CompleteActivationDto,
+    @Headers('user-agent') userAgent?: string,
+  ) {
+    if (!this.iam) {
+      throw new ForbiddenException('Activation service unavailable.');
+    }
+    return this.iam.completeActivation(body, userAgent || '');
   }
 
   @Post('change-password')
@@ -197,7 +215,9 @@ export class WorkspaceController {
           'You do not have permission to export briefing PDFs.',
         );
       }
-    } else if (!hasAnyPermission(principal, ['reports.view', 'reports.export'])) {
+    } else if (
+      !hasAnyPermission(principal, ['reports.view', 'reports.export'])
+    ) {
       throw new ForbiddenException(
         'You do not have permission (reports.view) to view briefings.',
       );
@@ -216,7 +236,11 @@ export class WorkspaceController {
         : Promise.resolve([]),
       canNews
         ? this.news.collectedProblems()
-        : Promise.resolve({ articles: 0, problemsCollected: 0, byCategory: [] }),
+        : Promise.resolve({
+            articles: 0,
+            problemsCollected: 0,
+            byCategory: [],
+          }),
     ]);
     const briefing = buildBriefing({
       generatedOn: new Date().toISOString().slice(0, 10),
@@ -237,7 +261,12 @@ export class WorkspaceController {
           updatedValues: { section: 'briefing', format: 'pdf' },
         });
       }
-      sendFile(res, 'one-page-report.pdf', 'application/pdf', briefingPdf(briefing));
+      sendFile(
+        res,
+        'one-page-report.pdf',
+        'application/pdf',
+        briefingPdf(briefing),
+      );
       return;
     }
     res.json(briefing);
@@ -245,7 +274,11 @@ export class WorkspaceController {
 
   @Get('reports/export')
   @UseGuards(IamAuthGuard)
-  @RequireAnyPermission('grievances.export', 'projects.export', 'reports.export')
+  @RequireAnyPermission(
+    'grievances.export',
+    'projects.export',
+    'reports.export',
+  )
   async export(
     @Query('section') section: string,
     @Query('format') format: string,
@@ -263,7 +296,12 @@ export class WorkspaceController {
 
   @Get('records/:id/pdf')
   @UseGuards(IamAuthGuard)
-  @RequireAnyPermission('grievances.download', 'projects.download', 'records.download', 'reports.export')
+  @RequireAnyPermission(
+    'grievances.download',
+    'projects.download',
+    'records.download',
+    'reports.export',
+  )
   async pdf(
     @Param('id') id: string,
     @Headers('authorization') authorization: string | undefined,
@@ -285,7 +323,13 @@ export class WorkspaceController {
 
   @Post('records')
   @UseGuards(IamAuthGuard)
-  @RequireAnyPermission('grievances.create', 'projects.create', 'campaigns.create', 'events.create', 'schedule.create')
+  @RequireAnyPermission(
+    'grievances.create',
+    'projects.create',
+    'campaigns.create',
+    'events.create',
+    'schedule.create',
+  )
   async create(
     @Body() body: CreateRecordDto,
     @Headers('authorization') authorization?: string,
@@ -365,7 +409,12 @@ export class WorkspaceController {
 
   @Delete('records/:id')
   @UseGuards(IamAuthGuard)
-  @RequireAnyPermission('grievances.delete', 'projects.delete', 'campaigns.delete', 'events.delete')
+  @RequireAnyPermission(
+    'grievances.delete',
+    'projects.delete',
+    'campaigns.delete',
+    'events.delete',
+  )
   async remove(
     @Param('id') id: string,
     @Headers('authorization') authorization?: string,
@@ -415,7 +464,8 @@ export class WorkspaceController {
       );
     }
     try {
-      let preScanned: { extractedText?: string; structuredData?: any } | undefined;
+      let preScanned:
+        { extractedText?: string; structuredData?: any } | undefined;
       if (body?.extractedText) {
         let parsedStruct: any = undefined;
         if (body.structuredData) {
@@ -443,7 +493,10 @@ export class WorkspaceController {
         principal,
       );
     } catch (err: unknown) {
-      if (err instanceof ForbiddenException || err instanceof UnauthorizedException) {
+      if (
+        err instanceof ForbiddenException ||
+        err instanceof UnauthorizedException
+      ) {
         throw err;
       }
       const msg = err instanceof Error ? err.message : String(err);
@@ -560,7 +613,10 @@ export class WorkspaceController {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       this.logger.warn(`Scan preview fallback engaged: ${msg}`);
-      const fallbackData = this.grokScanner.heuristicExtraction('', file.originalname || 'document');
+      const fallbackData = this.grokScanner.heuristicExtraction(
+        '',
+        file.originalname || 'document',
+      );
       return {
         filename: file.originalname,
         mimeType: file.mimetype,
@@ -695,7 +751,9 @@ export class WorkspaceController {
     const isInvalidName = (name?: string) =>
       !name ||
       name.trim().length < 3 ||
-      /^(handwritten|visitor|doc|petition|form|scan|document)/i.test(name.trim());
+      /^(handwritten|visitor|doc|petition|form|scan|document)/i.test(
+        name.trim(),
+      );
 
     let finalName = '';
     if (!isInvalidName(gd.applicantName) && !isInvalidName(sd.applicantName)) {
@@ -712,8 +770,10 @@ export class WorkspaceController {
     const rawCategories: string[] = [];
     if (gd.category) rawCategories.push(gd.category);
     if (sd.category) rawCategories.push(sd.category);
-    if (Array.isArray(gd.categories)) rawCategories.push(...gd.categories.map(String));
-    if (Array.isArray(sd.categories)) rawCategories.push(...sd.categories.map(String));
+    if (Array.isArray(gd.categories))
+      rawCategories.push(...gd.categories.map(String));
+    if (Array.isArray(sd.categories))
+      rawCategories.push(...sd.categories.map(String));
     const matchedCategories = matchIssueCategories(rawCategories);
 
     const combinedData = {
@@ -730,7 +790,10 @@ export class WorkspaceController {
       date: gd.date || sd.date || '',
       referenceName: gd.referenceName || sd.referenceName || '',
       referenceNumber: gd.referenceNumber || sd.referenceNumber || '',
-      category: gd.category || sd.category || (matchedCategories.length > 0 ? matchedCategories.join(', ') : ''),
+      category:
+        gd.category ||
+        sd.category ||
+        (matchedCategories.length > 0 ? matchedCategories.join(', ') : ''),
       categories: matchedCategories,
       others: gd.others || sd.others || '',
       actionTaken: gd.actionTaken || sd.actionTaken || '',
@@ -775,7 +838,6 @@ export class WorkspaceController {
       modelUsed: gResult?.modelUsed || sResult?.modelUsed || 'grok-ai',
     };
   }
-
 }
 
 @Controller('api/progress')
