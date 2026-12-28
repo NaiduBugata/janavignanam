@@ -67,16 +67,49 @@ function scrubSensitiveText(raw: string): string {
     .replace(/re_[A-Za-z0-9_]{8,}/g, '[REDACTED_KEY]');
 }
 
+function extractRawErrorDetails(rawError: unknown): string {
+  if (typeof rawError === 'string') return rawError.trim();
+  if (!rawError || typeof rawError !== 'object') return '';
+
+  const errObj = rawError as {
+    message?: unknown;
+    code?: unknown;
+    errno?: unknown;
+    syscall?: unknown;
+    address?: unknown;
+    port?: unknown;
+    errors?: unknown[];
+  };
+
+  const parts: string[] = [];
+  if (typeof errObj.code === 'string' && errObj.code.trim()) {
+    parts.push(errObj.code.trim());
+  }
+  if (typeof errObj.syscall === 'string' && errObj.syscall.trim()) {
+    parts.push(errObj.syscall.trim());
+  }
+  if (typeof errObj.port === 'number' && Number.isFinite(errObj.port)) {
+    parts.push(`port=${errObj.port}`);
+  }
+  if (typeof errObj.message === 'string' && errObj.message.trim()) {
+    parts.push(errObj.message.trim());
+  }
+  if (Array.isArray(errObj.errors) && errObj.errors.length > 0) {
+    const subParts = errObj.errors
+      .map((sub) => extractRawErrorDetails(sub))
+      .filter(Boolean);
+    if (subParts.length > 0) {
+      parts.push(subParts.join('; '));
+    }
+  }
+  return parts.join(' ').trim();
+}
+
 export function classifyEmailFailure(rawError: unknown): {
   code: EmailFailureCategory;
   message: string;
 } {
-  const raw =
-    typeof rawError === 'string'
-      ? rawError.trim()
-      : rawError instanceof Error
-        ? rawError.message.trim()
-        : '';
+  const raw = extractRawErrorDetails(rawError);
   if (!raw) {
     return {
       code: 'UNEXPECTED_ERROR',
@@ -159,12 +192,12 @@ export function classifyEmailFailure(rawError: unknown): {
   if (
     lower.includes('tls') ||
     lower.includes('certificate') ||
-    lower.includes('ssl')
+    lower.includes('ssl') ||
+    lower.includes('wrong version number')
   ) {
     return {
       code: 'TLS_CONFIG_ERROR',
-      message:
-        'TLS/SSL handshake failed while connecting to the SMTP mail server.',
+      message: `TLS/SSL handshake failed connecting to SMTP server (${scrubbed.slice(0, 140)}).`,
     };
   }
   if (
@@ -172,23 +205,25 @@ export function classifyEmailFailure(rawError: unknown): {
     lower.includes('timed out') ||
     lower.includes('etimedout') ||
     lower.includes('econnrefused') ||
-    lower.includes('ehostunreach')
+    lower.includes('enetunreach') ||
+    lower.includes('ehostunreach') ||
+    lower.includes('enotfound') ||
+    lower.includes('eai_again')
   ) {
     return {
       code: 'SMTP_CONNECTION_TIMEOUT',
-      message:
-        'Email provider connection timed out. Check SMTP/Resend connectivity.',
+      message: `SMTP network connection failed from runtime (${scrubbed.slice(0, 180)}). Check whether Railway permits outbound SMTP or verify a Resend sender domain.`,
     };
   }
   if (lower.includes('resend_http_4') || lower.includes('smtp_5')) {
     return {
       code: 'PROVIDER_REJECTED',
-      message: scrubbed.slice(0, 240),
+      message: scrubbed.slice(0, 360),
     };
   }
   return {
     code: 'UNEXPECTED_ERROR',
-    message: scrubbed.slice(0, 240),
+    message: scrubbed.slice(0, 360),
   };
 }
 
@@ -286,7 +321,7 @@ function readSmtpReply(
     let buffer = '';
     const onTimeout = () => {
       cleanup();
-      reject(new Error('smtp_timeout'));
+      reject(new Error('smtp_connection_timeout'));
     };
     const timer = setTimeout(onTimeout, timeoutMs);
 
@@ -306,14 +341,22 @@ function readSmtpReply(
       cleanup();
       reject(err);
     };
+    const onClose = () => {
+      cleanup();
+      reject(new Error('smtp_connection_closed_before_reply'));
+    };
     const cleanup = () => {
       clearTimeout(timer);
       socket.off('data', onData);
       socket.off('error', onError);
+      socket.off('timeout', onTimeout);
+      socket.off('close', onClose);
     };
 
     socket.on('data', onData);
     socket.on('error', onError);
+    socket.on('timeout', onTimeout);
+    socket.on('close', onClose);
   });
 }
 
@@ -348,15 +391,21 @@ function buildMimeMessage(
   ].join('\r\n');
 }
 
-export async function sendViaSmtp(
+export async function sendViaSmtpAttempt(
   cfg: SmtpConfig,
   input: EmailSubmissionInput,
 ): Promise<EmailSubmissionResult> {
   const attemptTimestamp = new Date().toISOString();
   const operationType = input.operationType || 'create_user';
-  let socket: net.Socket | tls.TLSSocket = cfg.secure
-    ? tls.connect({ host: cfg.host, port: cfg.port, servername: cfg.host })
-    : net.connect({ host: cfg.host, port: cfg.port });
+  // Connect TCP via IPv4 explicitly (`family: 4`) so containers without IPv6 egress
+  // do not fail with an empty-message AggregateError before trying IPv4.
+  const rawSocket = net.connect({
+    host: cfg.host,
+    port: cfg.port,
+    family: 4,
+    timeout: 12000,
+  });
+  let socket: net.Socket | tls.TLSSocket = rawSocket;
 
   const cmd = async (
     line: string,
@@ -372,6 +421,44 @@ export async function sendViaSmtp(
   };
 
   try {
+    await new Promise<void>((resolve, reject) => {
+      const cleanup = () => {
+        rawSocket.off('connect', onConnect);
+        rawSocket.off('error', onError);
+        rawSocket.off('timeout', onTimeout);
+      };
+      const onConnect = () => {
+        cleanup();
+        resolve();
+      };
+      const onError = (err: Error) => {
+        cleanup();
+        reject(err);
+      };
+      const onTimeout = () => {
+        cleanup();
+        reject(new Error('smtp_connection_timeout'));
+      };
+      rawSocket.on('connect', onConnect);
+      rawSocket.on('error', onError);
+      rawSocket.on('timeout', onTimeout);
+    });
+
+    if (cfg.secure) {
+      socket = await new Promise<tls.TLSSocket>((resolve, reject) => {
+        const tlsSock = tls.connect(
+          {
+            socket: rawSocket,
+            servername: cfg.host,
+            rejectUnauthorized: true,
+            timeout: 12000,
+          },
+          () => resolve(tlsSock),
+        );
+        tlsSock.once('error', reject);
+      });
+    }
+
     const greeting = await readSmtpReply(socket);
     if (greeting.code !== 220) {
       throw new Error(
@@ -382,8 +469,14 @@ export async function sendViaSmtp(
     if (!cfg.secure) {
       await cmd('STARTTLS', [220]);
       socket = await new Promise<tls.TLSSocket>((resolve, reject) => {
-        const upgraded = tls.connect({ socket, servername: cfg.host }, () =>
-          resolve(upgraded),
+        const upgraded = tls.connect(
+          {
+            socket,
+            servername: cfg.host,
+            rejectUnauthorized: true,
+            timeout: 12000,
+          },
+          () => resolve(upgraded),
         );
         upgraded.once('error', reject);
       });
@@ -426,9 +519,7 @@ export async function sendViaSmtp(
     };
   } catch (err) {
     socket.destroy();
-    const classified = classifyEmailFailure(
-      err instanceof Error ? err.message : 'smtp_delivery_failed',
-    );
+    const classified = classifyEmailFailure(err);
     return {
       submitted: false,
       provider: 'smtp',
@@ -447,6 +538,41 @@ export async function sendViaSmtp(
       },
     };
   }
+}
+
+export async function sendViaSmtp(
+  cfg: SmtpConfig,
+  input: EmailSubmissionInput,
+): Promise<EmailSubmissionResult> {
+  const first = await sendViaSmtpAttempt(cfg, input);
+  if (first.submitted) return first;
+
+  // If Option A (port 465 implicit TLS) fails at TCP/TLS connect level,
+  // automatically test Option B (port 587 STARTTLS) before giving up.
+  if (
+    cfg.port === 465 &&
+    (first.errorCode === 'SMTP_CONNECTION_TIMEOUT' ||
+      first.errorCode === 'TLS_CONFIG_ERROR')
+  ) {
+    const startTlsResult = await sendViaSmtpAttempt(
+      { ...cfg, port: 587, secure: false },
+      input,
+    );
+    if (startTlsResult.submitted) {
+      return startTlsResult;
+    }
+    return {
+      ...startTlsResult,
+      error: `Port 465 TLS failed (${first.error}); Port 587 STARTTLS also failed (${startTlsResult.error})`,
+      diagnostics: {
+        ...startTlsResult.diagnostics,
+        errorMessage: `Port 465 TLS failed (${first.error}); Port 587 STARTTLS also failed (${startTlsResult.error})`,
+        retryCount: 1,
+      },
+    };
+  }
+
+  return first;
 }
 
 export async function deliverCredentialEmail(

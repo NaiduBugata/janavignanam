@@ -1524,7 +1524,8 @@ export class IamService implements OnModuleInit {
         );
 
         const sanitizedReason = delivery.error
-          ? sanitizeEmailErrorMessage(delivery.error)
+          ? delivery.diagnostics?.errorMessage ||
+            sanitizeEmailErrorMessage(delivery.error)
           : null;
         const result = {
           user: sanitizeUserResponse(principal),
@@ -2341,7 +2342,8 @@ export class IamService implements OnModuleInit {
         },
       });
       const sanitizedReason = delivery.error
-        ? sanitizeEmailErrorMessage(delivery.error)
+        ? delivery.diagnostics?.errorMessage ||
+          sanitizeEmailErrorMessage(delivery.error)
         : null;
       await this.recordAudit({
         actorUserId: actor.id,
@@ -2578,7 +2580,8 @@ export class IamService implements OnModuleInit {
         },
       );
       const sanitizedReason = delivery.error
-        ? sanitizeEmailErrorMessage(delivery.error)
+        ? delivery.diagnostics?.errorMessage ||
+          sanitizeEmailErrorMessage(delivery.error)
         : null;
       await this.recordAudit({
         actorUserId: actor.id,

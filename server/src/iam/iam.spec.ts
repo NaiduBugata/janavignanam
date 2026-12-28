@@ -372,7 +372,7 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
       'Your temporary password is valid for 24 hours.',
     );
     expect(mail.text).toContain(
-      'For security purposes, you must change your password immediately after your first successful login before accessing the dashboard.',
+      'You must change your password immediately after your first successful login before accessing the dashboard.',
     );
     expect(mail.text).toContain('https://janavignanam-three.vercel.app');
     expect(mail.text).toContain('JanaVignanam Administration');
@@ -1044,5 +1044,19 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     expect(fallbackResult.diagnostics.emailProvider).toBe('smtp');
     expect(fallbackResult.diagnostics.operationType).toBe('resend_credentials');
     expect(smtpSent).toEqual(['office@gmail.com->staff.member@gmail.com']);
+
+    // AggregateError with empty .message (e.g., Node 24 ENETUNREACH/ECONNREFUSED) surfaces exact socket error codes cleanly
+    const { classifyEmailFailure } = await import('./iam-email');
+    const aggErr = new AggregateError(
+      [
+        Object.assign(new Error('connect ENETUNREACH'), { code: 'ENETUNREACH' }),
+        Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' }),
+      ],
+      '',
+    );
+    const classifiedAgg = classifyEmailFailure(aggErr);
+    expect(classifiedAgg.code).toBe('SMTP_CONNECTION_TIMEOUT');
+    expect(classifiedAgg.message).toContain('ENETUNREACH');
+    expect(classifiedAgg.message).toContain('ETIMEDOUT');
   });
 });
