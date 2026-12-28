@@ -103,17 +103,20 @@ export class WorkspaceController {
   async changePassword(
     @Body() body: ChangePasswordDto,
     @Headers('authorization') authorization?: string,
+    @Headers('user-agent') userAgent?: string,
   ) {
     if (!this.iam) {
       throw new ForbiddenException('Password management unavailable.');
     }
-    const principal = await this.workspace.authenticate(bearer(authorization));
-    return this.iam.changePassword(principal, body);
+    const principal = await this.workspace.authenticate(bearer(authorization), {
+      allowOnboarding: true,
+    });
+    return this.iam.changePassword(principal, body, userAgent || '');
   }
 
   @Get('me')
   me(@Headers('authorization') authorization?: string) {
-    return this.workspace.me(bearer(authorization));
+    return this.workspace.me(bearer(authorization), { allowOnboarding: true });
   }
 
   @Get('summary')

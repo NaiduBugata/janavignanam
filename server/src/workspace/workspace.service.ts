@@ -335,9 +335,12 @@ export class WorkspaceService {
     return { token: this.sign(user.id), user };
   }
 
-  async authenticate(token: string): Promise<AuthenticatedPrincipal> {
+  async authenticate(
+    token: string,
+    options: { allowOnboarding?: boolean } = {},
+  ): Promise<AuthenticatedPrincipal> {
     if (this.iam) {
-      return this.iam.authenticateToken(token);
+      return this.iam.authenticateToken(token, options);
     }
     const id = this.verify(token);
     await this.ready();
@@ -346,6 +349,14 @@ export class WorkspaceService {
     const principal = buildAuthenticatedPrincipal(doc, null);
     if (principal.status !== 'active' || isAccountExpired(principal.accessExpiresAt)) {
       throw new UnauthorizedException('Session expired');
+    }
+    if (principal.mustChangePassword && !options.allowOnboarding) {
+      throw new ForbiddenException({
+        statusCode: 403,
+        code: 'PASSWORD_CHANGE_REQUIRED',
+        message:
+          'For your security, you must change your temporary password before accessing JanaVignanam.',
+      });
     }
     return principal;
   }
@@ -357,8 +368,11 @@ export class WorkspaceService {
     return { loggedOut: true };
   }
 
-  async me(token: string): Promise<WorkspaceUser> {
-    const principal = await this.authenticate(token);
+  async me(
+    token: string,
+    options: { allowOnboarding?: boolean } = {},
+  ): Promise<WorkspaceUser> {
+    const principal = await this.authenticate(token, options);
     return {
       id: principal.id,
       email: principal.email,
@@ -366,7 +380,9 @@ export class WorkspaceService {
       role: principal.role,
       roleName: principal.roleName,
       workspaceId: principal.workspaceId,
-      effectivePermissions: principal.effectivePermissions,
+      effectivePermissions: principal.mustChangePassword
+        ? []
+        : principal.effectivePermissions,
       mustChangePassword: principal.mustChangePassword,
       isProtectedOwner: principal.isProtectedOwner,
       isSuperAdmin: principal.isSuperAdmin,

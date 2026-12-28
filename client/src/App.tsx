@@ -218,7 +218,17 @@ function App() {
 
   const expireOn401 = useCallback(
     (err: unknown): boolean => {
-      if (!(err instanceof ApiError) || err.status !== 401) return false;
+      if (!(err instanceof ApiError)) return false;
+      if (err.status === 403 && err.code === "PASSWORD_CHANGE_REQUIRED") {
+        setSession((prev) => {
+          if (!prev) return prev;
+          const next = { ...prev, mustChangePassword: true, effectivePermissions: [] };
+          localStorage.setItem(SESSION_KEY, JSON.stringify(next));
+          return next;
+        });
+        return true;
+      }
+      if (err.status !== 401) return false;
       localStorage.removeItem(SESSION_KEY);
       clearWorkspaceState();
       setLoginNotice("Your session expired or was revoked. Please sign in again.");
@@ -364,11 +374,31 @@ function App() {
       <ForcePasswordChangeModal
         token={session.token}
         email={session.email}
+        name={session.name}
         onSignOut={signOut}
-        onSuccess={() => {
-          const updated: Session = { ...session, mustChangePassword: false };
+        onSuccess={({ token: freshToken, user: freshUser, message }) => {
+          const updated: Session = {
+            id: freshUser.id,
+            token: freshToken,
+            email: freshUser.email,
+            name: freshUser.name,
+            role: freshUser.role,
+            roleName: freshUser.roleName,
+            workspaceId: freshUser.workspaceId,
+            effectivePermissions: freshUser.effectivePermissions,
+            mustChangePassword: false,
+            isProtectedOwner: freshUser.isProtectedOwner,
+            isSuperAdmin: freshUser.isSuperAdmin,
+          };
           localStorage.setItem(SESSION_KEY, JSON.stringify(updated));
           setSession(updated);
+          setNotice(message || "Password changed successfully. Your account is now ready to use.");
+          const firstNav = nav.find((item) =>
+            canViewSection(item.id, freshUser.effectivePermissions),
+          );
+          if (firstNav) {
+            navigate(firstNav.path, { replace: true });
+          }
         }}
       />
     );
@@ -499,7 +529,17 @@ function App() {
             </div>
           </header>
           {panel && <div className="border-b bg-card px-5 py-3 text-sm whitespace-pre-line text-muted-foreground md:px-10">{panelBody}</div>}
-          {notice && <div className="border-b bg-destructive/10 px-5 py-3 text-sm text-destructive md:px-10">{notice}</div>}
+          {notice && (
+            <div
+              className={`border-b px-5 py-3 text-sm md:px-10 ${
+                notice.startsWith("Password changed successfully")
+                  ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
+                  : "bg-destructive/10 text-destructive"
+              }`}
+            >
+              {notice}
+            </div>
+          )}
           <div className={section === "news" && sectionAllowed ? "h-[calc(100vh-5rem)]" : "mx-auto max-w-7xl p-5 md:p-10"}>
             {!permissionsLoaded ? (
               <div className="rounded-xl border bg-card p-8 text-sm text-muted-foreground">

@@ -2,10 +2,12 @@ import { apiUrl } from "./apiBase";
 
 export class ApiError extends Error {
   status: number;
+  code?: string;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -19,10 +21,10 @@ export async function api<T>(path: string, options: { method?: string; body?: un
     },
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
   });
-  const data = (await response.json().catch(() => ({}))) as { message?: string | string[]; error?: string };
+  const data = (await response.json().catch(() => ({}))) as { message?: string | string[]; error?: string; code?: string };
   if (!response.ok) {
     const message = Array.isArray(data.message) ? data.message.join(", ") : data.message || data.error || `Request failed (${response.status})`;
-    throw new ApiError(message, response.status);
+    throw new ApiError(message, response.status, data.code);
   }
   return data as T;
 }
@@ -36,10 +38,10 @@ export async function apiUpload<T>(path: string, formData: FormData, token?: str
     },
     body: formData,
   });
-  const data = (await response.json().catch(() => ({}))) as { message?: string | string[]; error?: string };
+  const data = (await response.json().catch(() => ({}))) as { message?: string | string[]; error?: string; code?: string };
   if (!response.ok) {
     const message = Array.isArray(data.message) ? data.message.join(", ") : data.message || data.error || `Request failed (${response.status})`;
-    throw new ApiError(message, response.status);
+    throw new ApiError(message, response.status, data.code);
   }
   return data as T;
 }

@@ -812,9 +812,20 @@ export default function UploadPage() {
       <ForcePasswordChangeModal
         token={session.token}
         email={session.email}
+        name={session.name}
         onSignOut={signOut}
-        onSuccess={() => {
-          const updated = { ...session, mustChangePassword: false };
+        onSuccess={({ token: freshToken, user: freshUser }) => {
+          const updated: Session = {
+            id: freshUser.id,
+            token: freshToken,
+            email: freshUser.email,
+            name: freshUser.name,
+            role: freshUser.role,
+            roleName: freshUser.roleName,
+            workspaceId: freshUser.workspaceId,
+            effectivePermissions: freshUser.effectivePermissions,
+            mustChangePassword: false,
+          };
           localStorage.setItem(UPLOAD_SESSION, JSON.stringify(updated));
           setSession(updated);
         }}
