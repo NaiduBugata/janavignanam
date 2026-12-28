@@ -86,6 +86,7 @@ export function IamUsersTab({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [resendingUserId, setResendingUserId] = useState("");
 
   const [createOpen, setCreateOpen] = useState(false);
 
@@ -229,6 +230,7 @@ export function IamUsersTab({
   };
 
   const handleResendCredentials = async (u: IamUserProfile) => {
+    if (resendingUserId) return;
     if (
       !window.confirm(
         `Generate fresh temporary credentials for ${u.name} (${u.email}) and invalidate previous temporary credentials?`,
@@ -238,21 +240,23 @@ export function IamUsersTab({
     }
     setError("");
     setNotice("");
+    setResendingUserId(u.id);
     try {
       const res = await iamApi.resendCredentials(token, u.id);
       if (res?.emailDelivery?.emailSent) {
         setNotice(res.emailDelivery.message);
       } else {
-        setError(
-          res?.emailDelivery?.message ||
-            "Temporary credentials updated, but email delivery status could not be confirmed.",
-        );
+        const msg = res?.emailDelivery?.message || "Temporary credentials updated, but email delivery failed.";
+        const reason = res?.emailDelivery?.error;
+        setError(reason ? `${msg} (${reason})` : msg);
       }
       await loadUsers();
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Could not resend credentials.",
       );
+    } finally {
+      setResendingUserId("");
     }
   };
 
@@ -526,23 +530,35 @@ export function IamUsersTab({
                     </span>
                   </td>
                   <td className="p-3">
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        title={u.credentialDeliveryError || undefined}
-                        className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold ${deliveryBadgeClasses(u.credentialDeliveryStatus)}`}
-                      >
-                        {formatDeliveryStatusLabel(u.credentialDeliveryStatus)}
-                      </span>
-                      {u.credentialDeliveryStatus === "submitted" &&
-                      u.credentialEmailProviderId ? (
-                        <button
-                          type="button"
-                          onClick={() => void handleCheckDelivery(u)}
-                          className="rounded border p-1 text-muted-foreground hover:bg-muted"
-                          title="Check Delivery Tracking"
+                    <div className="flex flex-col gap-1">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          title={u.credentialDeliveryError || undefined}
+                          className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold ${deliveryBadgeClasses(u.credentialDeliveryStatus)}`}
                         >
-                          <RefreshCw className="size-3" />
-                        </button>
+                          {formatDeliveryStatusLabel(u.credentialDeliveryStatus)}
+                        </span>
+                        {u.credentialDeliveryStatus === "submitted" &&
+                        u.credentialEmailProviderId ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleCheckDelivery(u)}
+                            className="rounded border p-1 text-muted-foreground hover:bg-muted"
+                            title="Check Delivery Tracking"
+                          >
+                            <RefreshCw className="size-3" />
+                          </button>
+                        ) : null}
+                      </div>
+                      {(u.credentialDeliveryStatus === "failed" ||
+                        u.credentialDeliveryStatus === "bounced") &&
+                      u.credentialDeliveryError ? (
+                        <p
+                          title={u.credentialDeliveryError}
+                          className="max-w-[210px] truncate text-[10px] text-destructive"
+                        >
+                          {u.credentialDeliveryError}
+                        </p>
                       ) : null}
                     </div>
                   </td>
@@ -608,12 +624,15 @@ export function IamUsersTab({
                       {canInvite && !u.isProtectedOwner && u.mustChangePassword ? (
                         <button
                           type="button"
+                          disabled={resendingUserId === u.id}
                           onClick={() => void handleResendCredentials(u)}
-                          className="inline-flex items-center gap-1 rounded border border-primary/40 px-2 py-1 text-[11px] text-primary hover:bg-primary/10"
+                          className="inline-flex items-center gap-1 rounded border border-primary/40 px-2 py-1 text-[11px] text-primary hover:bg-primary/10 disabled:opacity-50"
                           title="Resend Credentials"
                         >
                           <Send className="size-3" />
-                          Resend Credentials
+                          {resendingUserId === u.id
+                            ? "Sending…"
+                            : "Resend Credentials"}
                         </button>
                       ) : null}
                       {canResetPassword && !u.isProtectedOwner && !u.mustChangePassword ? (
@@ -715,10 +734,11 @@ export function IamUsersTab({
             if (res?.emailDelivery?.emailSent) {
               setNotice(res.emailDelivery.message);
             } else {
-              setError(
+              const msg =
                 res?.emailDelivery?.message ||
-                  "User account created, but credential email delivery could not be verified.",
-              );
+                "User account created, but credential email delivery could not be verified.";
+              const reason = res?.emailDelivery?.error;
+              setError(reason ? `${msg} (${reason})` : msg);
             }
             void loadUsers();
           }}
@@ -774,6 +794,17 @@ export function IamUsersTab({
               <div>
                 <dt className="text-muted-foreground">Last Login</dt>
                 <dd>{formatShortDate(detailUser.lastLoginAt)}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Credential Email Status</dt>
+                <dd>
+                  {formatDeliveryStatusLabel(detailUser.credentialDeliveryStatus)}
+                  {detailUser.credentialDeliveryError ? (
+                    <span className="mt-0.5 block text-[11px] text-destructive">
+                      {detailUser.credentialDeliveryError}
+                    </span>
+                  ) : null}
+                </dd>
               </div>
             </dl>
             <div className="mt-4 rounded-xl border bg-background/50 p-3 text-xs">

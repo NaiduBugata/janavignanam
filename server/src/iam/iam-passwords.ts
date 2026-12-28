@@ -52,7 +52,10 @@ export function generateTemporaryPassword(
       .some((t) => lower.includes(t));
     if (!leaksToken) return candidate;
   }
-  return Array.from({ length: safeLen }, () => ALL_CHARS[randomInt(ALL_CHARS.length)]).join('');
+  return Array.from(
+    { length: safeLen },
+    () => ALL_CHARS[randomInt(ALL_CHARS.length)],
+  ).join('');
 }
 
 export function validateNewPasswordStrength(
@@ -78,16 +81,16 @@ export function validateNewPasswordStrength(
       error: 'New password exceeds maximum supported length (256 characters).',
     };
   }
-  if (!newPassword.trim() || /^\s|\s$/.test(newPassword) && newPassword.trim().length < 12) {
+  if (
+    !newPassword.trim() ||
+    (/^\s|\s$/.test(newPassword) && newPassword.trim().length < 12)
+  ) {
     return {
       valid: false,
       error: 'Password cannot consist solely of whitespace.',
     };
   }
-  if (
-    options.temporaryPassword &&
-    newPassword === options.temporaryPassword
-  ) {
+  if (options.temporaryPassword && newPassword === options.temporaryPassword) {
     return {
       valid: false,
       error: 'New password cannot be the same as your temporary password.',
@@ -98,7 +101,8 @@ export function validateNewPasswordStrength(
   if (COMMON_PASSWORDS.has(lower)) {
     return {
       valid: false,
-      error: 'This password is too common. Choose a stronger, unique password or passphrase.',
+      error:
+        'This password is too common. Choose a stronger, unique password or passphrase.',
     };
   }
 
@@ -172,19 +176,18 @@ export function buildWelcomeCredentialEmail(params: {
   const designation = params.designation.trim() || 'Staff Member';
   const role = params.roleName.trim() || 'Staff';
   const loginEmail = params.email.trim().toLowerCase();
-  const loginUrl = params.loginUrl.trim() || 'https://janavignanam-three.vercel.app';
+  const loginUrl =
+    params.loginUrl.trim() || 'https://janavignanam-three.vercel.app';
   const tempPass = params.temporaryPassword;
 
-  const subject = 'Your JanaVignanam Account Has Been Created';
+  const subject = 'JanaVignanam – Your Account Login Credentials';
 
   const text = [
     `Dear ${fullName},`,
     '',
-    'Welcome to JanaVignanam.',
+    'Your JanaVignanam account has been created successfully by the authorized administrator.',
     '',
-    'Your official account has been successfully created by your authorized office administrator.',
-    '',
-    'Your account details are provided below:',
+    'Your login details are:',
     '',
     `Full Name: ${fullName}`,
     '',
@@ -196,23 +199,18 @@ export function buildWelcomeCredentialEmail(params: {
     '',
     `Temporary Password: ${tempPass}`,
     '',
-    'Password Validity: 24 Hours',
-    '',
     'Login Portal:',
-    '',
     loginUrl,
     '',
-    'For security purposes, you are required to change your temporary password during your first login before accessing the dashboard.',
+    'Your temporary password is valid for 24 hours.',
     '',
-    'Your account access is restricted according to the roles, permissions and geographical access assigned by your administrator.',
+    'You must change your password immediately after your first successful login before accessing the dashboard.',
     '',
     'Please keep your login credentials confidential.',
     '',
     'Regards,',
     '',
     'JanaVignanam Administration',
-    '',
-    'This is an automatically generated email. Do not share your login credentials with anyone.',
   ].join('\n');
 
   const html = `<!DOCTYPE html>
@@ -226,9 +224,8 @@ export function buildWelcomeCredentialEmail(params: {
     </div>
     <div style="padding:24px;font-size:14px;line-height:1.6;color:#e4e4e7;">
       <p style="margin:0 0 12px;">Dear <strong>${escapeHtml(fullName)}</strong>,</p>
-      <p style="margin:0 0 12px;">Welcome to JanaVignanam.</p>
-      <p style="margin:0 0 16px;">Your official account has been successfully created by your authorized office administrator.</p>
-      <p style="margin:0 0 12px;font-weight:600;color:#eab308;">Your account details are provided below:</p>
+      <p style="margin:0 0 16px;">Your JanaVignanam account has been created successfully by the authorized administrator.</p>
+      <p style="margin:0 0 12px;font-weight:600;color:#eab308;">Your login details are:</p>
       <table role="presentation" style="width:100%;border-collapse:collapse;background-color:#0a0a0b;border:1px solid #27272a;border-radius:8px;margin-bottom:18px;">
         <tr><td style="padding:10px 14px;color:#a1a1aa;border-bottom:1px solid #27272a;width:42%;">Full Name</td><td style="padding:10px 14px;color:#ffffff;font-weight:600;border-bottom:1px solid #27272a;">${escapeHtml(fullName)}</td></tr>
         <tr><td style="padding:10px 14px;color:#a1a1aa;border-bottom:1px solid #27272a;">Designation</td><td style="padding:10px 14px;color:#ffffff;border-bottom:1px solid #27272a;">${escapeHtml(designation)}</td></tr>
@@ -242,12 +239,11 @@ export function buildWelcomeCredentialEmail(params: {
         <a href="${escapeHtml(loginUrl)}" style="display:inline-block;background-color:#eab308;color:#0a0a0b;text-decoration:none;font-weight:700;padding:11px 20px;border-radius:8px;">Open Login Portal</a>
       </p>
       <p style="margin:0 0 12px;color:#a1a1aa;font-size:12px;">${escapeHtml(loginUrl)}</p>
-      <p style="margin:0 0 12px;">For security purposes, you are required to change your temporary password during your first login before accessing the dashboard.</p>
-      <p style="margin:0 0 12px;">Your account access is restricted according to the roles, permissions and geographical access assigned by your administrator.</p>
+      <p style="margin:0 0 12px;">Your temporary password is valid for 24 hours.</p>
+      <p style="margin:0 0 12px;">You must change your password immediately after your first successful login before accessing the dashboard.</p>
       <p style="margin:0 0 18px;">Please keep your login credentials confidential.</p>
       <p style="margin:0 0 4px;">Regards,</p>
-      <p style="margin:0 0 16px;font-weight:700;color:#eab308;">JanaVignanam Administration</p>
-      <p style="margin:0;padding-top:12px;border-top:1px solid #27272a;font-size:11px;color:#71717a;">This is an automatically generated email. Do not share your login credentials with anyone.</p>
+      <p style="margin:0;font-weight:700;color:#eab308;">JanaVignanam Administration</p>
     </div>
   </div>
 </body>

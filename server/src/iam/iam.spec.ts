@@ -46,7 +46,7 @@ interface CapturedEmail {
 
 function createEmailMock(options: { fail?: boolean; lastEvent?: string } = {}) {
   const sent: CapturedEmail[] = [];
-  const fetchMock: typeof fetch = (async (
+  const fetchMock: typeof fetch = async (
     input: Parameters<typeof fetch>[0],
     init?: RequestInit,
   ) => {
@@ -81,7 +81,7 @@ function createEmailMock(options: { fail?: boolean; lastEvent?: string } = {}) {
       } as unknown as Response;
     }
     throw new Error(`Unexpected fetch URL in IAM test: ${url}`);
-  }) as typeof fetch;
+  };
 
   return { sent, fetchMock };
 }
@@ -227,7 +227,10 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     expect(emailer.sent).toHaveLength(1);
     expect(emailer.sent[0].to).toEqual([dto.email.trim().toLowerCase()]);
     const tempPass = extractTempPasswordFromEmail(emailer.sent[0].text);
-    const firstLogin = await iam.login(dto.email.trim().toLowerCase(), tempPass);
+    const firstLogin = await iam.login(
+      dto.email.trim().toLowerCase(),
+      tempPass,
+    );
     expect(firstLogin.onboardingRequired).toBe(true);
     expect(firstLogin.code).toBe('PASSWORD_CHANGE_REQUIRED');
     const onboardPrincipal = await iam.authenticateToken(firstLogin.token, {
@@ -298,7 +301,9 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     expect(mpLogin.user.workspaceId).toBe('default');
     expect(mpLogin.user.isProtectedOwner).toBe(true);
     expect(mpLogin.user.effectivePermissions).toContain('iam.users.create');
-    expect(mpLogin.user.effectivePermissions).toContain('schedule.share_whatsapp');
+    expect(mpLogin.user.effectivePermissions).toContain(
+      'schedule.share_whatsapp',
+    );
 
     const paLogin = await iam.login('pa@example.com', 'Password123!');
     expect(paLogin.onboardingRequired).toBeUndefined();
@@ -352,15 +357,22 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
 
     // Verify exact welcome email specification
     const mail = emailer.sent[0];
-    expect(mail.subject).toBe('Your JanaVignanam Account Has Been Created');
+    expect(mail.subject).toBe('JanaVignanam – Your Account Login Credentials');
     expect(mail.to).toEqual(['pa1@example.com']);
     expect(mail.text).toContain('Dear Kiran Kumar,');
+    expect(mail.text).toContain(
+      'Your JanaVignanam account has been created successfully by the authorized administrator.',
+    );
+    expect(mail.text).toContain('Your login details are:');
     expect(mail.text).toContain('Full Name: Kiran Kumar');
     expect(mail.text).toContain('Designation: Personal Assistant');
     expect(mail.text).toContain('Assigned Role: Personal Assistant');
     expect(mail.text).toContain('Login Email: pa1@example.com');
-    expect(mail.text).toContain('Password Validity: 24 Hours');
+    expect(mail.text).toContain(
+      'Your temporary password is valid for 24 hours.',
+    );
     expect(mail.text).toContain('https://janavignanam-three.vercel.app');
+    expect(mail.text).toContain('JanaVignanam Administration');
     expect(mail.html).toContain('#eab308');
 
     const extractedTemp = extractTempPasswordFromEmail(mail.text);
@@ -435,7 +447,10 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
         { provide: IamService, useValue: iam },
         { provide: WorkspaceService, useValue: workspace },
         { provide: ScheduleService, useValue: schedules },
-        { provide: GrokScannerService, useValue: new GrokScannerService(config) },
+        {
+          provide: GrokScannerService,
+          useValue: new GrokScannerService(config),
+        },
         {
           provide: NewsService,
           useValue: {
@@ -451,7 +466,9 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     }).compile();
 
     const app: INestApplication<App> = moduleRef.createNestApplication();
-    app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
+    app.useGlobalPipes(
+      new ValidationPipe({ whitelist: true, transform: true }),
+    );
     await app.init();
 
     try {
@@ -646,7 +663,11 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     // Expired temporary password rejected on login and audited
     const expUser = await iam.createUser(
       mp,
-      { name: 'Expired Temp', email: 'expired-temp@example.com', role: 'viewer' },
+      {
+        name: 'Expired Temp',
+        email: 'expired-temp@example.com',
+        role: 'viewer',
+      },
       emailer.fetchMock,
     );
     const expTemp = extractTempPasswordFromEmail(
@@ -733,9 +754,9 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
         permissionDenials: [],
       }),
     ).rejects.toThrow(ForbiddenException);
-    await expect(iam.suspendUser(delAdmin.principal, legacyMpId)).rejects.toThrow(
-      ForbiddenException,
-    );
+    await expect(
+      iam.suspendUser(delAdmin.principal, legacyMpId),
+    ).rejects.toThrow(ForbiddenException);
     await expect(iam.suspendUser(mp, legacyMpId)).rejects.toThrow(
       ForbiddenException,
     );
@@ -765,7 +786,9 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
       },
       mpBPrincipal,
     );
-    await expect(workspace.get(recB.id, mp)).rejects.toThrow(ForbiddenException);
+    await expect(workspace.get(recB.id, mp)).rejects.toThrow(
+      ForbiddenException,
+    );
 
     // Location & RAG isolation enforced cleanly
     const recNrt = await workspace.create(
@@ -854,15 +877,19 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
 
     const created = await iam.createUser(
       mp,
-      { name: 'Suspend Target', email: 'suspend-target@example.com', role: 'pa' },
+      {
+        name: 'Suspend Target',
+        email: 'suspend-target@example.com',
+        role: 'pa',
+      },
       emailer.fetchMock,
     );
     const temp = extractTempPasswordFromEmail(emailer.sent[0].text);
 
     await iam.suspendUser(mp, created.user.id);
-    await expect(
-      iam.login('suspend-target@example.com', temp),
-    ).rejects.toThrow(UnauthorizedException);
+    await expect(iam.login('suspend-target@example.com', temp)).rejects.toThrow(
+      UnauthorizedException,
+    );
   });
 
   it('persists permission deduplication, location hierarchy checks, and role updates across restarts', async () => {
@@ -876,7 +903,11 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
         name: 'Persist Officer',
         email: 'persist-officer@example.com',
         role: 'viewer',
-        permissionGrants: ['grievances.view', 'grievances.view', 'schedule.view'],
+        permissionGrants: [
+          'grievances.view',
+          'grievances.view',
+          'schedule.view',
+        ],
         locationScope: {
           mode: 'mandals',
           constituencies: ['Vinukonda'],
@@ -920,5 +951,58 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     expect(persisted.effectivePermissions).toContain('news.view');
     expect(persisted.effectivePermissions).not.toContain('dashboard.view');
     expect(persisted.locationScope.mandals).toEqual(['Savalyapuram']);
+  });
+
+  it('sanitizes Resend 403 domain restriction errors and falls back to SMTP when configured', async () => {
+    const { deliverCredentialEmail, sanitizeEmailErrorMessage } =
+      await import('./iam-email');
+
+    const sanitized403 = sanitizeEmailErrorMessage(
+      'resend_http_403: {"message":"You can only send testing emails to your own email address (owner@gmail.com). To send emails to other recipients, please verify a domain at resend.com/domains"}',
+    );
+    expect(sanitized403).toContain('sender domain is not verified');
+    expect(sanitized403).not.toContain('re_');
+
+    // Sandbox 403 from Resend automatically falls back to SMTP when SMTP is configured
+    const smtpSent: string[] = [];
+    const fallbackResult = await deliverCredentialEmail(
+      {
+        to: 'staff.member@gmail.com',
+        subject: 'JanaVignanam – Your Account Login Credentials',
+        text: 'Temp pass test',
+        html: '<p>Temp pass test</p>',
+      },
+      {
+        env: {
+          EMAIL_ENABLED: 'true',
+          RESEND_API_KEY: 're_test_key',
+          SMTP_FROM_EMAIL: 'onboarding@resend.dev',
+          SMTP_HOST: 'smtp.gmail.com',
+          SMTP_PORT: '465',
+          SMTP_USERNAME: 'office@gmail.com',
+          SMTP_PASSWORD: 'app-password',
+        },
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              message:
+                'You can only send testing emails to your own email address (owner@gmail.com). To send emails to other recipients, please verify a domain at resend.com/domains',
+            }),
+            { status: 403 },
+          ),
+        smtpSender: async (cfg, input) => {
+          smtpSent.push(`${cfg.fromEmail}->${input.to}`);
+          return {
+            submitted: true,
+            provider: 'smtp',
+            providerId: null,
+            error: null,
+          };
+        },
+      },
+    );
+    expect(fallbackResult.submitted).toBe(true);
+    expect(fallbackResult.provider).toBe('smtp');
+    expect(smtpSent).toEqual(['office@gmail.com->staff.member@gmail.com']);
   });
 });

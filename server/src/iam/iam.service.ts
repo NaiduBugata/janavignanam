@@ -61,6 +61,7 @@ import {
   generateTemporaryPassword,
   validateNewPasswordStrength,
 } from './iam-passwords';
+import { deliverCredentialEmail, sanitizeEmailErrorMessage } from './iam-email';
 import {
   type AcceptInvitationDto,
   type ChangePasswordDto,
@@ -178,7 +179,10 @@ export class IamService implements OnModuleInit {
   >();
   private readonly rateBuckets = new Map<string, number[]>();
   private readonly userLocks = new Map<string, Promise<unknown>>();
-  private readonly createRequests = new Map<string, { at: number; response: unknown }>();
+  private readonly createRequests = new Map<
+    string,
+    { at: number; response: unknown }
+  >();
 
   constructor(
     private readonly db: DatabaseService,
@@ -237,10 +241,7 @@ export class IamService implements OnModuleInit {
     this.rateBuckets.set(bucketKey, prev);
   }
 
-  private async withUserLock<T>(
-    key: string,
-    fn: () => Promise<T>,
-  ): Promise<T> {
+  private async withUserLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
     const prev = this.userLocks.get(key) || Promise.resolve();
     const next = prev.catch(() => undefined).then(fn);
     this.userLocks.set(key, next);
@@ -358,7 +359,7 @@ export class IamService implements OnModuleInit {
     if (typeof this.db.withTransaction === 'function') {
       return this.db.withTransaction(fn);
     }
-    return fn((name) => this.db.collection(name) as unknown as PgDocumentCollection);
+    return fn((name) => this.db.collection(name));
   }
 
   private async findCustomRole(
@@ -408,7 +409,11 @@ export class IamService implements OnModuleInit {
     userDoc: Record<string, unknown>,
     userAgent = '',
     options: { onboardingOnly?: boolean } = {},
-  ): Promise<{ token: string; sessionId: string; principal: AuthenticatedPrincipal }> {
+  ): Promise<{
+    token: string;
+    sessionId: string;
+    principal: AuthenticatedPrincipal;
+  }> {
     const userId = String(userDoc._id);
     const workspaceId =
       typeof userDoc.workspaceId === 'string' && userDoc.workspaceId.trim()
@@ -566,7 +571,10 @@ export class IamService implements OnModuleInit {
         'Your account has been suspended. Contact the workspace administrator.',
       );
     }
-    if (principal.status === 'inactive' || principal.status === 'pending_invitation') {
+    if (
+      principal.status === 'inactive' ||
+      principal.status === 'pending_invitation'
+    ) {
       throw new UnauthorizedException('Your account is not active.');
     }
     if (principal.status === 'pending' && !principal.mustChangePassword) {
@@ -586,7 +594,10 @@ export class IamService implements OnModuleInit {
       );
     }
 
-    if ((principal.mustChangePassword || sessOnboarding) && !options.allowOnboarding) {
+    if (
+      (principal.mustChangePassword || sessOnboarding) &&
+      !options.allowOnboarding
+    ) {
       throw new ForbiddenException({
         statusCode: 403,
         code: 'PASSWORD_CHANGE_REQUIRED',
@@ -611,11 +622,15 @@ export class IamService implements OnModuleInit {
     code?: string;
     user: ReturnType<typeof sanitizeUserResponse>;
   }> {
-    const normalized = String(email || '').trim().toLowerCase();
+    const normalized = String(email || '')
+      .trim()
+      .toLowerCase();
     this.checkRateLimit(`login:${normalized}`, 15);
     await this.ready();
 
-    const doc = await this.db.collection(USERS_COLL).findOne({ email: normalized });
+    const doc = await this.db
+      .collection(USERS_COLL)
+      .findOne({ email: normalized });
     if (!doc || !verifyPassword(password, String(doc.passwordHash || ''))) {
       throw new UnauthorizedException('Email or password is incorrect');
     }
@@ -706,7 +721,10 @@ export class IamService implements OnModuleInit {
       };
     }
 
-    const { token, principal } = await this.createSessionForUser(doc, userAgent);
+    const { token, principal } = await this.createSessionForUser(
+      doc,
+      userAgent,
+    );
     return {
       token,
       user: sanitizeUserResponse(principal),
@@ -754,7 +772,10 @@ export class IamService implements OnModuleInit {
       const customRole = await this.findCustomRole(String(doc.role || ''), ws);
       const currentPrincipal = buildAuthenticatedPrincipal(doc, customRole);
 
-      if (currentPrincipal.status === 'suspended' || currentPrincipal.status === 'inactive') {
+      if (
+        currentPrincipal.status === 'suspended' ||
+        currentPrincipal.status === 'inactive'
+      ) {
         throw new UnauthorizedException('Your account is not active.');
       }
       if (isAccountExpired(currentPrincipal.accessExpiresAt)) {
@@ -855,7 +876,8 @@ export class IamService implements OnModuleInit {
 
       return {
         changed: true,
-        message: 'Password changed successfully. Your account is now ready to use.',
+        message:
+          'Password changed successfully. Your account is now ready to use.',
         token,
         user: sanitizeUserResponse(freshPrincipal),
       };
@@ -931,7 +953,9 @@ export class IamService implements OnModuleInit {
         previousValues: { status: currentStatus },
         updatedValues: { status: 'active' },
       });
-      return saved || { ...userDoc, status: 'active', mustChangePassword: false };
+      return (
+        saved || { ...userDoc, status: 'active', mustChangePassword: false }
+      );
     });
 
     this.invalidateUserCache(userId);
@@ -979,9 +1003,7 @@ export class IamService implements OnModuleInit {
             ? row.workspaceId.trim()
             : 'default';
         if (ws !== workspaceId) continue;
-        const d = String(
-          row.followUpDepartment || row.department || '',
-        ).trim();
+        const d = String(row.followUpDepartment || row.department || '').trim();
         if (d) extra.push(d);
       }
     } catch {
@@ -1005,11 +1027,12 @@ export class IamService implements OnModuleInit {
       return buildAuthenticatedPrincipal(u, custom);
     });
 
-    const permissionChanges = recentAudit.items.filter((a) =>
-      String(a.action || '').includes('permission') ||
-      String(a.action || '').includes('role') ||
-      String(a.action || '').includes('location') ||
-      String(a.action || '').includes('department'),
+    const permissionChanges = recentAudit.items.filter(
+      (a) =>
+        String(a.action || '').includes('permission') ||
+        String(a.action || '').includes('role') ||
+        String(a.action || '').includes('location') ||
+        String(a.action || '').includes('department'),
     );
 
     return {
@@ -1239,268 +1262,284 @@ export class IamService implements OnModuleInit {
       }
     }
 
-    return this.withUserLock(`create:${actor.workspaceId}:${email}`, async () => {
-      if (idempotencyKey) {
-        const existingByKey = await this.db
-          .collection(USERS_COLL)
-          .findOne({ createRequestId: `${actor.workspaceId}:${idempotencyKey}` })
-          .catch(() => null);
-        if (existingByKey) {
-          const custom = await this.findCustomRole(
-            String(existingByKey.role || ''),
-            actor.workspaceId,
-          );
-          const p = buildAuthenticatedPrincipal(existingByKey, custom);
-          return {
-            user: sanitizeUserResponse(p),
-            emailDelivery: {
-              status: p.credentialDeliveryStatus,
-              emailSent:
-                p.credentialDeliveryStatus === 'submitted' ||
-                p.credentialDeliveryStatus === 'delivered',
-              providerId: p.credentialEmailProviderId,
-              message:
-                p.credentialDeliveryStatus === 'submitted' ||
-                p.credentialDeliveryStatus === 'delivered'
-                  ? 'User created successfully. Login credentials have been submitted for email delivery.'
-                  : 'User account created successfully, but credential email delivery failed. Please use Resend Credentials.',
-            },
-          };
-        }
-      }
-
-      const existing = await this.db.collection(USERS_COLL).findOne({ email });
-      if (existing) {
-        throw new ConflictException(
-          'An account with this email already exists.',
-        );
-      }
-
-      const roleInfo = await this.resolveRoleForAssignment(
-        dto.role,
-        actor.workspaceId,
-      );
-      const grants = dto.permissionGrants || [];
-      const denials = dto.permissionDenials || [];
-      if (!isValidPermissionList(grants) || !isValidPermissionList(denials)) {
-        throw new BadRequestException('Unknown permission identifier provided.');
-      }
-
-      const combinedRequested = [
-        ...new Set([...roleInfo.permissions, ...grants]),
-      ].filter((p) => !denials.includes(p));
-      const delegation = validateDelegationAuthority({
-        actor,
-        targetRoleId: roleInfo.id,
-        targetPermissions: combinedRequested,
-      });
-      if (!delegation.allowed) {
-        throw new ForbiddenException(delegation.reason);
-      }
-
-      const hierarchy = await this.getWorkspaceHierarchy(actor.workspaceId);
-      const locScope = normalizeLocationScope(dto.locationScope);
-      const locCheck = validateLocationScopeAgainstHierarchy(
-        locScope,
-        hierarchy,
-      );
-      if (!locCheck.valid) {
-        throw new BadRequestException(
-          locCheck.error || 'Invalid location scope.',
-        );
-      }
-
-      const deptScope = normalizeDepartmentScope(dto.departmentScope);
-      const recordScope: RecordOwnershipScope = normalizeRecordScope(
-        dto.recordScope,
-      );
-      const accessExpiresAt = this.validateExpiryDate(dto.accessExpiresAt);
-
-      const status: AccountStatus =
-        dto.status === 'inactive'
-          ? 'inactive'
-          : dto.status === 'pending'
-            ? 'pending'
-            : 'active';
-
-      // Exclusively backend-generated 18-char cryptographic temporary password (24h TTL)
-      const tempPassword = generateTemporaryPassword(18, [
-        dto.name,
-        email,
-        dto.mobile || '',
-      ]);
-      const nowMs = Date.now();
-      const now = new Date(nowMs).toISOString();
-      const tempExpiresAt = new Date(nowMs + TEMP_PASSWORD_TTL_MS).toISOString();
-
-      const userDoc: Record<string, unknown> = {
-        email,
-        name: dto.name.trim(),
-        mobile: (dto.mobile || '').trim(),
-        designation: (dto.designation || '').trim() || roleInfo.name,
-        department: (dto.department || '').trim(),
-        employeeId: (dto.employeeId || '').trim(),
-        role: roleInfo.id,
-        workspaceId: actor.workspaceId,
-        iamManaged: true,
-        status,
-        accessExpiresAt,
-        mustChangePassword: true,
-        temporaryPasswordExpiresAt: tempExpiresAt,
-        passwordChangedAt: null,
-        onboardingCompleted: false,
-        credentialDeliveryStatus: 'pending',
-        credentialEmailSentAt: null,
-        credentialEmailProviderId: null,
-        credentialDeliveryError: null,
-        passwordHash: hashPassword(tempPassword),
-        permissionGrants: [...new Set(grants)],
-        permissionDenials: [...new Set(denials)],
-        locationScope: locCheck.normalized,
-        departmentScope: deptScope,
-        recordScope,
-        permissionVersion: 1,
-        createdBy: actor.id,
-        createdByEmail: actor.email,
-        createdByUserId: actor.id,
-        createdAt: now,
-        updatedAt: now,
-        ...(idempotencyKey
-          ? { createRequestId: `${actor.workspaceId}:${idempotencyKey}` }
-          : {}),
-      };
-
-      let createdId = '';
-      try {
-        await this.runInTransaction(async (coll) => {
-          const inserted = await coll(USERS_COLL).insertOne(userDoc);
-          createdId = String(inserted.insertedId);
-
-          await coll(AUDIT_COLL).insertOne({
-            eventId: `aud_${randomUUID()}`,
-            actorUserId: actor.id,
-            actorEmail: actor.email,
-            targetId: createdId,
-            targetType: 'user',
-            workspaceId: actor.workspaceId,
-            action: 'USER_CREATED',
-            timestamp: now,
-            outcome: 'success',
-            previousValues: null,
-            updatedValues: {
-              email,
-              name: userDoc.name,
-              role: roleInfo.id,
-              status,
-              locationScope: locCheck.normalized,
-              departmentScope: deptScope,
-              recordScope,
-              accessExpiresAt,
-              effectivePermissionsCount: combinedRequested.length,
-            },
-          });
-
-          await coll(AUDIT_COLL).insertOne({
-            eventId: `aud_${randomUUID()}`,
-            actorUserId: actor.id,
-            actorEmail: actor.email,
-            targetId: createdId,
-            targetType: 'credential',
-            workspaceId: actor.workspaceId,
-            action: 'TEMPORARY_CREDENTIAL_GENERATED',
-            timestamp: now,
-            outcome: 'success',
-            updatedValues: {
-              temporaryPasswordExpiresAt: tempExpiresAt,
-              mustChangePassword: true,
-            },
-          });
-        });
-      } catch (err) {
-        if (createdId && typeof this.db.withTransaction !== 'function') {
-          await this.db
+    return this.withUserLock(
+      `create:${actor.workspaceId}:${email}`,
+      async () => {
+        if (idempotencyKey) {
+          const existingByKey = await this.db
             .collection(USERS_COLL)
-            .deleteOne({ _id: asId(createdId) })
-            .catch(() => undefined);
+            .findOne({
+              createRequestId: `${actor.workspaceId}:${idempotencyKey}`,
+            })
+            .catch(() => null);
+          if (existingByKey) {
+            const custom = await this.findCustomRole(
+              String(existingByKey.role || ''),
+              actor.workspaceId,
+            );
+            const p = buildAuthenticatedPrincipal(existingByKey, custom);
+            return {
+              user: sanitizeUserResponse(p),
+              emailDelivery: {
+                status: p.credentialDeliveryStatus,
+                emailSent:
+                  p.credentialDeliveryStatus === 'submitted' ||
+                  p.credentialDeliveryStatus === 'delivered',
+                providerId: p.credentialEmailProviderId,
+                message:
+                  p.credentialDeliveryStatus === 'submitted' ||
+                  p.credentialDeliveryStatus === 'delivered'
+                    ? 'User created successfully. Login credentials have been submitted for email delivery.'
+                    : 'User account created successfully, but credential email delivery failed. Please use Resend Credentials.',
+              },
+            };
+          }
         }
-        throw err;
-      }
 
-      // Immediately deliver temporary credentials via existing Resend integration
-      const delivery = await this.submitWelcomeCredentialEmail(
-        {
-          userId: createdId,
-          email,
-          fullName: String(userDoc.name),
-          designation: String(userDoc.designation || roleInfo.name),
-          roleName: roleInfo.name,
-          temporaryPassword: tempPassword,
-          idempotencyKey: `welcome-${createdId}-v1`,
-        },
-        fetchImpl,
-      );
+        const existing = await this.db
+          .collection(USERS_COLL)
+          .findOne({ email });
+        if (existing) {
+          throw new ConflictException(
+            'An account with this email already exists.',
+          );
+        }
 
-      const emailSentAt = delivery.submitted ? new Date().toISOString() : null;
-      const deliveryStatus = delivery.submitted ? 'submitted' : 'failed';
-      const deliveryPatch: Record<string, unknown> = {
-        credentialDeliveryStatus: deliveryStatus,
-        credentialEmailSentAt: emailSentAt,
-        credentialEmailProviderId: delivery.providerId || null,
-        credentialDeliveryError: delivery.error || null,
-        updatedAt: new Date().toISOString(),
-      };
-      await this.db
-        .collection(USERS_COLL)
-        .findOneAndUpdate({ _id: asId(createdId) }, { $set: deliveryPatch });
+        const roleInfo = await this.resolveRoleForAssignment(
+          dto.role,
+          actor.workspaceId,
+        );
+        const grants = dto.permissionGrants || [];
+        const denials = dto.permissionDenials || [];
+        if (!isValidPermissionList(grants) || !isValidPermissionList(denials)) {
+          throw new BadRequestException(
+            'Unknown permission identifier provided.',
+          );
+        }
 
-      await this.recordAudit({
-        actorUserId: actor.id,
-        actorEmail: actor.email,
-        targetId: createdId,
-        targetType: 'email_delivery',
-        workspaceId: actor.workspaceId,
-        action: delivery.submitted
-          ? 'CREDENTIAL_EMAIL_SUBMITTED'
-          : 'CREDENTIAL_EMAIL_FAILED',
-        outcome: delivery.submitted ? 'success' : 'failure',
-        updatedValues: {
-          recipient: email,
-          provider: 'resend',
-          providerId: delivery.providerId || null,
-          reason: delivery.error || null,
-        },
-      });
-
-      const customRole = await this.findCustomRole(
-        roleInfo.id,
-        actor.workspaceId,
-      );
-      const principal = buildAuthenticatedPrincipal(
-        { ...userDoc, ...deliveryPatch, _id: createdId },
-        customRole,
-      );
-
-      const result = {
-        user: sanitizeUserResponse(principal),
-        emailDelivery: {
-          status: deliveryStatus,
-          emailSent: delivery.submitted,
-          providerId: delivery.providerId || null,
-          error: delivery.error || null,
-          message: delivery.submitted
-            ? 'User created successfully. Login credentials have been submitted for email delivery.'
-            : 'User account created successfully, but credential email delivery failed. Please use Resend Credentials.',
-        },
-      };
-
-      if (idempotencyKey) {
-        this.createRequests.set(`${actor.workspaceId}:${idempotencyKey}`, {
-          at: Date.now(),
-          response: result,
+        const combinedRequested = [
+          ...new Set([...roleInfo.permissions, ...grants]),
+        ].filter((p) => !denials.includes(p));
+        const delegation = validateDelegationAuthority({
+          actor,
+          targetRoleId: roleInfo.id,
+          targetPermissions: combinedRequested,
         });
-      }
-      return result;
-    });
+        if (!delegation.allowed) {
+          throw new ForbiddenException(delegation.reason);
+        }
+
+        const hierarchy = await this.getWorkspaceHierarchy(actor.workspaceId);
+        const locScope = normalizeLocationScope(dto.locationScope);
+        const locCheck = validateLocationScopeAgainstHierarchy(
+          locScope,
+          hierarchy,
+        );
+        if (!locCheck.valid) {
+          throw new BadRequestException(
+            locCheck.error || 'Invalid location scope.',
+          );
+        }
+
+        const deptScope = normalizeDepartmentScope(dto.departmentScope);
+        const recordScope: RecordOwnershipScope = normalizeRecordScope(
+          dto.recordScope,
+        );
+        const accessExpiresAt = this.validateExpiryDate(dto.accessExpiresAt);
+
+        const status: AccountStatus =
+          dto.status === 'inactive'
+            ? 'inactive'
+            : dto.status === 'pending'
+              ? 'pending'
+              : 'active';
+
+        // Exclusively backend-generated 18-char cryptographic temporary password (24h TTL)
+        const tempPassword = generateTemporaryPassword(18, [
+          dto.name,
+          email,
+          dto.mobile || '',
+        ]);
+        const nowMs = Date.now();
+        const now = new Date(nowMs).toISOString();
+        const tempExpiresAt = new Date(
+          nowMs + TEMP_PASSWORD_TTL_MS,
+        ).toISOString();
+
+        const userDoc: Record<string, unknown> = {
+          email,
+          name: dto.name.trim(),
+          mobile: (dto.mobile || '').trim(),
+          designation: (dto.designation || '').trim() || roleInfo.name,
+          department: (dto.department || '').trim(),
+          employeeId: (dto.employeeId || '').trim(),
+          role: roleInfo.id,
+          workspaceId: actor.workspaceId,
+          iamManaged: true,
+          status,
+          accessExpiresAt,
+          mustChangePassword: true,
+          temporaryPasswordExpiresAt: tempExpiresAt,
+          passwordChangedAt: null,
+          onboardingCompleted: false,
+          credentialDeliveryStatus: 'pending',
+          credentialEmailSentAt: null,
+          credentialEmailProviderId: null,
+          credentialDeliveryError: null,
+          passwordHash: hashPassword(tempPassword),
+          permissionGrants: [...new Set(grants)],
+          permissionDenials: [...new Set(denials)],
+          locationScope: locCheck.normalized,
+          departmentScope: deptScope,
+          recordScope,
+          permissionVersion: 1,
+          createdBy: actor.id,
+          createdByEmail: actor.email,
+          createdByUserId: actor.id,
+          createdAt: now,
+          updatedAt: now,
+          ...(idempotencyKey
+            ? { createRequestId: `${actor.workspaceId}:${idempotencyKey}` }
+            : {}),
+        };
+
+        let createdId = '';
+        try {
+          await this.runInTransaction(async (coll) => {
+            const inserted = await coll(USERS_COLL).insertOne(userDoc);
+            createdId = String(inserted.insertedId);
+
+            await coll(AUDIT_COLL).insertOne({
+              eventId: `aud_${randomUUID()}`,
+              actorUserId: actor.id,
+              actorEmail: actor.email,
+              targetId: createdId,
+              targetType: 'user',
+              workspaceId: actor.workspaceId,
+              action: 'USER_CREATED',
+              timestamp: now,
+              outcome: 'success',
+              previousValues: null,
+              updatedValues: {
+                email,
+                name: userDoc.name,
+                role: roleInfo.id,
+                status,
+                locationScope: locCheck.normalized,
+                departmentScope: deptScope,
+                recordScope,
+                accessExpiresAt,
+                effectivePermissionsCount: combinedRequested.length,
+              },
+            });
+
+            await coll(AUDIT_COLL).insertOne({
+              eventId: `aud_${randomUUID()}`,
+              actorUserId: actor.id,
+              actorEmail: actor.email,
+              targetId: createdId,
+              targetType: 'credential',
+              workspaceId: actor.workspaceId,
+              action: 'TEMPORARY_CREDENTIAL_GENERATED',
+              timestamp: now,
+              outcome: 'success',
+              updatedValues: {
+                temporaryPasswordExpiresAt: tempExpiresAt,
+                mustChangePassword: true,
+              },
+            });
+          });
+        } catch (err) {
+          if (createdId && typeof this.db.withTransaction !== 'function') {
+            await this.db
+              .collection(USERS_COLL)
+              .deleteOne({ _id: asId(createdId) })
+              .catch(() => undefined);
+          }
+          throw err;
+        }
+
+        // Immediately deliver temporary credentials via existing Resend integration
+        const delivery = await this.submitWelcomeCredentialEmail(
+          {
+            userId: createdId,
+            email,
+            fullName: String(userDoc.name),
+            designation: String(userDoc.designation || roleInfo.name),
+            roleName: roleInfo.name,
+            temporaryPassword: tempPassword,
+            idempotencyKey: `welcome-${createdId}-v1`,
+          },
+          fetchImpl,
+        );
+
+        const emailSentAt = delivery.submitted
+          ? new Date().toISOString()
+          : null;
+        const deliveryStatus = delivery.submitted ? 'submitted' : 'failed';
+        const deliveryPatch: Record<string, unknown> = {
+          credentialDeliveryStatus: deliveryStatus,
+          credentialEmailSentAt: emailSentAt,
+          credentialEmailProviderId: delivery.providerId || null,
+          credentialDeliveryError: delivery.error || null,
+          updatedAt: new Date().toISOString(),
+        };
+        await this.db
+          .collection(USERS_COLL)
+          .findOneAndUpdate({ _id: asId(createdId) }, { $set: deliveryPatch });
+
+        await this.recordAudit({
+          actorUserId: actor.id,
+          actorEmail: actor.email,
+          targetId: createdId,
+          targetType: 'email_delivery',
+          workspaceId: actor.workspaceId,
+          action: delivery.submitted
+            ? 'CREDENTIAL_EMAIL_SUBMITTED'
+            : 'CREDENTIAL_EMAIL_FAILED',
+          outcome: delivery.submitted ? 'success' : 'failure',
+          updatedValues: {
+            recipient: email,
+            provider: delivery.provider || 'resend',
+            providerId: delivery.providerId || null,
+            reason: delivery.error || null,
+          },
+        });
+
+        const customRole = await this.findCustomRole(
+          roleInfo.id,
+          actor.workspaceId,
+        );
+        const principal = buildAuthenticatedPrincipal(
+          { ...userDoc, ...deliveryPatch, _id: createdId },
+          customRole,
+        );
+
+        const sanitizedReason = delivery.error
+          ? sanitizeEmailErrorMessage(delivery.error)
+          : null;
+        const result = {
+          user: sanitizeUserResponse(principal),
+          emailDelivery: {
+            status: deliveryStatus,
+            emailSent: delivery.submitted,
+            providerId: delivery.providerId || null,
+            error: sanitizedReason,
+            message: delivery.submitted
+              ? 'User created successfully. Login credentials have been submitted for email delivery.'
+              : 'User account created successfully, but credential email delivery failed. Please use Resend Credentials.',
+          },
+        };
+
+        if (idempotencyKey) {
+          this.createRequests.set(`${actor.workspaceId}:${idempotencyKey}`, {
+            at: Date.now(),
+            response: result,
+          });
+        }
+        return result;
+      },
+    );
   }
 
   private publicAppUrl(): string {
@@ -1523,26 +1562,12 @@ export class IamService implements OnModuleInit {
       idempotencyKey: string;
     },
     fetchImpl: typeof fetch = fetch,
-  ): Promise<{ submitted: boolean; providerId?: string | null; error?: string }> {
-    const enabled = ['1', 'true', 'yes', 'on'].includes(
-      (process.env.EMAIL_ENABLED || '').trim().toLowerCase(),
-    );
-    const resendKey = (process.env.RESEND_API_KEY || '').trim();
-    if (!enabled) {
-      return { submitted: false, error: 'email_disabled' };
-    }
-    if (!resendKey) {
-      return { submitted: false, error: 'resend_api_key_missing' };
-    }
-    const fromEmail = (
-      process.env.SMTP_FROM_EMAIL ||
-      process.env.SMTP_USERNAME ||
-      ''
-    ).trim();
-    if (!fromEmail) {
-      return { submitted: false, error: 'sender_email_not_configured' };
-    }
-
+  ): Promise<{
+    submitted: boolean;
+    provider?: 'resend' | 'smtp' | 'none';
+    providerId?: string | null;
+    error?: string;
+  }> {
     const message = buildWelcomeCredentialEmail({
       fullName: params.fullName,
       designation: params.designation,
@@ -1552,52 +1577,22 @@ export class IamService implements OnModuleInit {
       loginUrl: this.publicAppUrl(),
     });
 
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 12000);
-      let res: Response;
-      try {
-        res = await fetchImpl('https://api.resend.com/emails', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${resendKey}`,
-            'Content-Type': 'application/json',
-            'Idempotency-Key': params.idempotencyKey,
-          },
-          body: JSON.stringify({
-            from: `JanaVignanam Administration <${fromEmail}>`,
-            to: [params.email],
-            subject: message.subject,
-            text: message.text,
-            html: message.html,
-          }),
-          signal: controller.signal,
-        });
-      } finally {
-        clearTimeout(timer);
-      }
-
-      if (!res.ok) {
-        const bodyText = await res.text().catch(() => '');
-        const msg = bodyText
-          ? `resend_http_${res.status}: ${bodyText.slice(0, 140)}`
-          : `resend_http_${res.status}`;
-        return { submitted: false, error: msg };
-      }
-
-      const data = (await res.json().catch(() => ({}))) as { id?: unknown };
-      const providerId =
-        typeof data.id === 'string' && data.id.trim() ? data.id.trim() : null;
-      return { submitted: true, providerId };
-    } catch (err) {
-      const isTimeout =
-        err instanceof Error &&
-        (err.name === 'AbortError' || err.message.toLowerCase().includes('abort'));
-      return {
-        submitted: false,
-        error: isTimeout ? 'provider_timeout' : 'provider_request_failed',
-      };
-    }
+    const delivery = await deliverCredentialEmail(
+      {
+        to: params.email,
+        subject: message.subject,
+        text: message.text,
+        html: message.html,
+        idempotencyKey: params.idempotencyKey,
+      },
+      { fetchImpl },
+    );
+    return {
+      submitted: delivery.submitted,
+      provider: delivery.provider,
+      providerId: delivery.providerId || null,
+      error: delivery.error || undefined,
+    };
   }
 
   private async sendInvitationEmail(
@@ -2134,7 +2129,9 @@ export class IamService implements OnModuleInit {
       actor.workspaceId,
       userId,
     );
-    const email = String(existing.email || '').trim().toLowerCase();
+    const email = String(existing.email || '')
+      .trim()
+      .toLowerCase();
     const now = new Date().toISOString();
     const expiresAt = new Date(Date.now() + INVITE_TTL_MS).toISOString();
     const rawToken = randomBytes(32).toString('hex');
@@ -2217,7 +2214,10 @@ export class IamService implements OnModuleInit {
         throw new ForbiddenException(delegation.reason);
       }
 
-      if (targetPrincipal.onboardingCompleted || !targetPrincipal.mustChangePassword) {
+      if (
+        targetPrincipal.onboardingCompleted ||
+        !targetPrincipal.mustChangePassword
+      ) {
         throw new BadRequestException(
           'Initial onboarding is already completed for this account. Use Initiate Password Reset instead.',
         );
@@ -2230,7 +2230,9 @@ export class IamService implements OnModuleInit {
       ]);
       const nowMs = Date.now();
       const now = new Date(nowMs).toISOString();
-      const tempExpiresAt = new Date(nowMs + TEMP_PASSWORD_TTL_MS).toISOString();
+      const tempExpiresAt = new Date(
+        nowMs + TEMP_PASSWORD_TTL_MS,
+      ).toISOString();
       const nextVersion = (Number(existing.permissionVersion) || 1) + 1;
 
       await this.db.collection(USERS_COLL).findOneAndUpdate(
@@ -2323,6 +2325,9 @@ export class IamService implements OnModuleInit {
           error: delivery.error || null,
         },
       });
+      const sanitizedReason = delivery.error
+        ? sanitizeEmailErrorMessage(delivery.error)
+        : null;
       await this.recordAudit({
         actorUserId: actor.id,
         actorEmail: actor.email,
@@ -2335,8 +2340,9 @@ export class IamService implements OnModuleInit {
         outcome: delivery.submitted ? 'success' : 'failure',
         updatedValues: {
           recipient: targetPrincipal.email,
+          provider: delivery.provider || 'resend',
           providerId: delivery.providerId || null,
-          reason: delivery.error || null,
+          reason: sanitizedReason,
         },
       });
 
@@ -2346,7 +2352,7 @@ export class IamService implements OnModuleInit {
           status: deliveryStatus,
           emailSent: delivery.submitted,
           providerId: delivery.providerId || null,
-          error: delivery.error || null,
+          error: sanitizedReason,
           message: delivery.submitted
             ? 'New temporary credentials have been generated and submitted for email delivery.'
             : 'New temporary credentials generated, but email delivery failed.',
@@ -2374,7 +2380,9 @@ export class IamService implements OnModuleInit {
       return {
         user: await this.getUserById(actor, userId),
         checked: false,
-        reason: providerId ? 'resend_api_key_missing' : 'no_provider_message_id',
+        reason: providerId
+          ? 'resend_api_key_missing'
+          : 'no_provider_message_id',
       };
     }
 
@@ -2396,10 +2404,13 @@ export class IamService implements OnModuleInit {
       const data = (await res.json().catch(() => ({}))) as {
         last_event?: unknown;
       };
-      const evt = String(data.last_event || '').trim().toLowerCase();
+      const evt = String(data.last_event || '')
+        .trim()
+        .toLowerCase();
       let nextStatus: 'delivered' | 'bounced' | null = null;
       if (evt === 'delivered') nextStatus = 'delivered';
-      else if (evt === 'bounced' || evt === 'complained') nextStatus = 'bounced';
+      else if (evt === 'bounced' || evt === 'complained')
+        nextStatus = 'bounced';
 
       if (nextStatus && existing.credentialDeliveryStatus !== nextStatus) {
         await this.db.collection(USERS_COLL).findOneAndUpdate(
@@ -2472,7 +2483,9 @@ export class IamService implements OnModuleInit {
       ]);
       const nowMs = Date.now();
       const now = new Date(nowMs).toISOString();
-      const tempExpiresAt = new Date(nowMs + TEMP_PASSWORD_TTL_MS).toISOString();
+      const tempExpiresAt = new Date(
+        nowMs + TEMP_PASSWORD_TTL_MS,
+      ).toISOString();
       const nextVersion = (Number(existing.permissionVersion) || 1) + 1;
 
       await this.db.collection(USERS_COLL).findOneAndUpdate(
@@ -2545,6 +2558,9 @@ export class IamService implements OnModuleInit {
           },
         },
       );
+      const sanitizedReason = delivery.error
+        ? sanitizeEmailErrorMessage(delivery.error)
+        : null;
       await this.recordAudit({
         actorUserId: actor.id,
         actorEmail: actor.email,
@@ -2557,8 +2573,9 @@ export class IamService implements OnModuleInit {
         outcome: delivery.submitted ? 'success' : 'failure',
         updatedValues: {
           recipient: targetPrincipal.email,
+          provider: delivery.provider || 'resend',
           providerId: delivery.providerId || null,
-          reason: delivery.error || null,
+          reason: sanitizedReason,
         },
       });
 
@@ -2568,10 +2585,10 @@ export class IamService implements OnModuleInit {
           status: deliveryStatus,
           emailSent: delivery.submitted,
           providerId: delivery.providerId || null,
-          error: delivery.error || null,
+          error: sanitizedReason,
           message: delivery.submitted
             ? 'Password reset initiated. New temporary credentials have been submitted for email delivery.'
-            : 'Password reset initiated, but email delivery failed. Please verify email configuration or use Resend Credentials.',
+            : `Password reset initiated, but email delivery failed: ${sanitizedReason || 'provider error'}`,
         },
       };
     });
@@ -2612,10 +2629,12 @@ export class IamService implements OnModuleInit {
     );
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
-    await this.db.collection(USERS_COLL).findOneAndUpdate(
-      { _id: asId(userId) },
-      { $set: { sessionsRevokedBefore: nowMs, updatedAt: now } },
-    );
+    await this.db
+      .collection(USERS_COLL)
+      .findOneAndUpdate(
+        { _id: asId(userId) },
+        { $set: { sessionsRevokedBefore: nowMs, updatedAt: now } },
+      );
     const count = await this.revokeAllUserSessionsInDb(
       actor.workspaceId,
       userId,
@@ -2654,11 +2673,7 @@ export class IamService implements OnModuleInit {
       .map((s) => {
         const exp = Date.parse(String(s.expiresAt || ''));
         const expired = Number.isFinite(exp) && exp < now;
-        const status = s.revokedAt
-          ? 'revoked'
-          : expired
-            ? 'expired'
-            : 'active';
+        const status = s.revokedAt ? 'revoked' : expired ? 'expired' : 'active';
         return {
           sessionId: String(s.sessionId || s._id || ''),
           userId: String(s.userId || ''),
@@ -2724,18 +2739,18 @@ export class IamService implements OnModuleInit {
       userCounts.set(p.role, (userCounts.get(p.role) || 0) + 1);
     }
 
-    const system = SYSTEM_ROLE_PRESETS.filter(
-      (r) => r.id !== 'superadmin',
-    ).map((r) => ({
-      id: r.id,
-      name: r.name,
-      description: r.description,
-      permissions: [...r.permissions],
-      isSystem: true,
-      isProtected: r.isProtected,
-      isActive: true,
-      userCount: userCounts.get(r.id) || 0,
-    }));
+    const system = SYSTEM_ROLE_PRESETS.filter((r) => r.id !== 'superadmin').map(
+      (r) => ({
+        id: r.id,
+        name: r.name,
+        description: r.description,
+        permissions: [...r.permissions],
+        isSystem: true,
+        isProtected: r.isProtected,
+        isActive: true,
+        userCount: userCounts.get(r.id) || 0,
+      }),
+    );
 
     const custom = customRoles.map((r) => ({
       ...r,
@@ -2759,7 +2774,9 @@ export class IamService implements OnModuleInit {
       throw new ForbiddenException(delegation.reason);
     }
 
-    const existingCustom = await this.listWorkspaceCustomRoles(actor.workspaceId);
+    const existingCustom = await this.listWorkspaceCustomRoles(
+      actor.workspaceId,
+    );
     const nameLower = dto.name.trim().toLowerCase();
     if (
       existingCustom.some((r) => r.name.toLowerCase() === nameLower) ||
@@ -2807,7 +2824,10 @@ export class IamService implements OnModuleInit {
     dto: UpdateRoleDto,
   ) {
     await this.ready();
-    if (PROTECTED_SYSTEM_ROLES.has(normalizeRoleId(roleId)) || SYSTEM_ROLE_MAP.has(normalizeRoleId(roleId))) {
+    if (
+      PROTECTED_SYSTEM_ROLES.has(normalizeRoleId(roleId)) ||
+      SYSTEM_ROLE_MAP.has(normalizeRoleId(roleId))
+    ) {
       throw new ForbiddenException(
         'Built-in system roles cannot be modified directly. Create or duplicate a custom role instead.',
       );
@@ -2824,7 +2844,9 @@ export class IamService implements OnModuleInit {
 
     if (dto.permissions !== undefined) {
       if (!isValidPermissionList(dto.permissions)) {
-        throw new BadRequestException('Unknown permission identifier submitted.');
+        throw new BadRequestException(
+          'Unknown permission identifier submitted.',
+        );
       }
       const delegation = validateDelegationAuthority({
         actor,
@@ -3056,7 +3078,9 @@ export class IamService implements OnModuleInit {
     if (filters.action) {
       const act = filters.action.trim().toLowerCase();
       filtered = filtered.filter((r) =>
-        String(r.action || '').toLowerCase().includes(act),
+        String(r.action || '')
+          .toLowerCase()
+          .includes(act),
       );
     }
     if (filters.outcome) {
@@ -3067,9 +3091,7 @@ export class IamService implements OnModuleInit {
     }
     if (filters.startDate) {
       const startIso = `${filters.startDate.trim()}T00:00:00.000Z`;
-      filtered = filtered.filter(
-        (r) => String(r.timestamp || '') >= startIso,
-      );
+      filtered = filtered.filter((r) => String(r.timestamp || '') >= startIso);
     }
     if (filters.endDate) {
       const endIso = `${filters.endDate.trim()}T23:59:59.999Z`;
