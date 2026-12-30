@@ -12,6 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseService } from '../database/database.service';
 import {
   getDefaultLocationHierarchy,
+  getKnownDepartments,
   normalizePlaceKey,
   samePlaceName,
 } from '../iam/iam-locations';
@@ -465,9 +466,24 @@ export class OfficeDataService implements OnModuleInit {
       // Dynamic workspace DB geo options remain empty when table is not yet populated
     }
 
-    const rawDepartments = this.iam
-      ? await this.iam.getDepartmentsForWorkspace(principal.workspaceId)
-      : [];
+    let extraDepartments: string[] = [];
+    try {
+      const deptRows = await this.db.query<{ dept: string | null }>(
+        `SELECT DISTINCT COALESCE(NULLIF(TRIM(doc->>'followUpDepartment'), ''), NULLIF(TRIM(doc->>'department'), '')) AS dept
+         FROM mediasphere.documents
+         WHERE collection = 'jv_records'
+           AND doc->>'section' IN ('grievances', 'projects')
+           AND COALESCE(NULLIF(TRIM(doc->>'workspaceId'), ''), 'default') = $1
+         LIMIT 100`,
+        [principal.workspaceId],
+      );
+      extraDepartments = deptRows
+        .map((r) => String(r.dept || '').trim())
+        .filter(Boolean);
+    } catch {
+      extraDepartments = [];
+    }
+    const rawDepartments = getKnownDepartments(extraDepartments);
     const departments =
       principal.departmentScope.mode === 'selected'
         ? rawDepartments.filter((d) =>
