@@ -7,6 +7,10 @@ import ActivateAccountPage from "./ActivateAccountPage.tsx";
 import ProgressPage from "./ProgressPage.tsx";
 import ReportPage from "./ReportPage.tsx";
 import UploadPage from "./UploadPage.tsx";
+import {
+  OfficeDataUploadLoginPage,
+  OfficeDataUploadPortal,
+} from "./office-data/OfficeDataUploadPortal.tsx";
 import { registerPwaUpdates } from "./pwa.ts";
 
 registerPwaUpdates();
@@ -32,6 +36,8 @@ createRoot(document.getElementById("root")!).render(
 			<Route path="/progress/:token" element={<ProgressPage />} />
 			<Route path="/reports/:id" element={<ReportPage />} />
 			<Route path="/upload" element={<UploadPage />} />
+			<Route path="/office-data-upload/login" element={<OfficeDataUploadLoginPage />} />
+			<Route path="/office-data-upload" element={<OfficeDataUploadPortal />} />
 			<Route path="/@admin" element={<AdminDesk />} />
 			<Route path="/news/@admin" element={<Navigate to="/@admin" replace />} />
 			<Route path="*" element={<App />} />

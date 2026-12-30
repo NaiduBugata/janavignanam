@@ -23,7 +23,12 @@ export const SENSITIVE_ACTION_SUFFIXES = [
 ];
 
 export function isSensitivePerm(permId: string): boolean {
-  if (permId.startsWith("iam.") || permId === "schedule.share_whatsapp") {
+  if (
+    permId.startsWith("iam.") ||
+    permId === "schedule.share_whatsapp" ||
+    permId === "office_data.verify" ||
+    permId === "office_data.archive"
+  ) {
     return true;
   }
   return SENSITIVE_ACTION_SUFFIXES.some((s) => permId.endsWith(s));

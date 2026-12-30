@@ -41,7 +41,8 @@ export const IAM_MODULES: readonly ModuleDefinition[] = [
   {
     id: 'grievances',
     label: 'Grievances',
-    description: 'Citizen petitions, visitor slips, approvals, documents, and exports.',
+    description:
+      'Citizen petitions, visitor slips, approvals, documents, and exports.',
     actions: {
       view: 'grievances.view',
       create: 'grievances.create',
@@ -60,7 +61,8 @@ export const IAM_MODULES: readonly ModuleDefinition[] = [
   {
     id: 'projects',
     label: 'Projects & Reports',
-    description: 'Constituency development works, progress tracking, and exports.',
+    description:
+      'Constituency development works, progress tracking, and exports.',
     actions: {
       view: 'projects.view',
       create: 'projects.create',
@@ -117,7 +119,8 @@ export const IAM_MODULES: readonly ModuleDefinition[] = [
   {
     id: 'schedule',
     label: 'Schedule',
-    description: 'MP daily schedule, image generation, and authorized WhatsApp sharing.',
+    description:
+      'MP daily schedule, image generation, and authorized WhatsApp sharing.',
     actions: {
       view: 'schedule.view',
       create: 'schedule.create',
@@ -163,16 +166,34 @@ export const IAM_MODULES: readonly ModuleDefinition[] = [
   {
     id: 'reports',
     label: 'Briefings & Reports',
-    description: 'One-page executive briefings and scheduled constituency reports.',
+    description:
+      'One-page executive briefings and scheduled constituency reports.',
     actions: {
       view: 'reports.view',
       export: 'reports.export',
     },
   },
   {
+    id: 'office_data',
+    label: 'MP Office Data Management',
+    description:
+      'Upload, organize, verify, archive, and export official MP office and constituency records.',
+    actions: {
+      view: 'office_data.view',
+      upload: 'office_data.upload',
+      create: 'office_data.create',
+      update: 'office_data.update',
+      approve: 'office_data.verify',
+      delete: 'office_data.archive',
+      export: 'office_data.export',
+      confidential: 'office_data.confidential',
+    },
+  },
+  {
     id: 'iam',
     label: 'Identity & Access Management',
-    description: 'Workspace users, roles, permissions, location scopes, sessions, and audit logs.',
+    description:
+      'Workspace users, roles, permissions, location scopes, sessions, and audit logs.',
     actions: {
       view: 'iam.overview.view',
       create: 'iam.users.create',
@@ -208,7 +229,8 @@ export const EXTRA_PERMISSIONS: readonly PermissionDefinition[] = [
     module: 'iam',
     action: 'create',
     label: 'Invite & Reset Passwords',
-    description: 'Send account invitations and initiate secure password resets.',
+    description:
+      'Send account invitations and initiate secure password resets.',
     sensitive: true,
   },
   {
@@ -263,6 +285,12 @@ const ACTION_LABELS: Record<PermissionAction, string> = {
 export function isSensitivePermission(permissionId: string): boolean {
   if (permissionId.startsWith('iam.')) return true;
   if (permissionId === 'schedule.share_whatsapp') return true;
+  if (
+    permissionId === 'office_data.verify' ||
+    permissionId === 'office_data.archive'
+  ) {
+    return true;
+  }
   return (
     permissionId.endsWith('.delete') ||
     permissionId.endsWith('.approve') ||
@@ -307,16 +335,14 @@ export const VALID_PERMISSION_IDS = new Set<string>(
   PERMISSION_REGISTRY.map((p) => p.id),
 );
 
-export const ALL_NON_IAM_PERMISSIONS: readonly string[] = PERMISSION_REGISTRY
-  .filter((p) => p.module !== 'iam')
-  .map((p) => p.id);
+export const ALL_NON_IAM_PERMISSIONS: readonly string[] =
+  PERMISSION_REGISTRY.filter((p) => p.module !== 'iam').map((p) => p.id);
 
 export const ALL_WORKSPACE_OWNER_PERMISSIONS: readonly string[] =
   PERMISSION_REGISTRY.map((p) => p.id);
 
-export const ALL_IAM_PERMISSIONS: readonly string[] = PERMISSION_REGISTRY
-  .filter((p) => p.module === 'iam')
-  .map((p) => p.id);
+export const ALL_IAM_PERMISSIONS: readonly string[] =
+  PERMISSION_REGISTRY.filter((p) => p.module === 'iam').map((p) => p.id);
 
 export interface SystemRolePreset {
   id: string;
@@ -461,6 +487,21 @@ export const SYSTEM_ROLE_PRESETS: readonly SystemRolePreset[] = [
     isProtected: false,
   },
   {
+    id: 'office_data_operator',
+    name: 'Office Data Operator',
+    description:
+      'Dedicated role for the independent Office Data Upload Portal: upload Excel/CSV/PDF files, create and edit records, view upload history, and export authorized records without MP dashboard or verification privileges.',
+    permissions: [
+      'office_data.view',
+      'office_data.upload',
+      'office_data.create',
+      'office_data.update',
+      'office_data.export',
+    ],
+    isSystem: true,
+    isProtected: false,
+  },
+  {
     id: 'viewer',
     name: 'Viewer / Read Only',
     description:
@@ -478,18 +519,10 @@ export const SYSTEM_ROLE_MAP = new Map<string, SystemRolePreset>(
 export const PROTECTED_SYSTEM_ROLES = new Set<string>(['superadmin', 'mp']);
 
 export type AccountStatus =
-  | 'active'
-  | 'inactive'
-  | 'suspended'
-  | 'pending'
-  | 'pending_invitation';
+  'active' | 'inactive' | 'suspended' | 'pending' | 'pending_invitation';
 
 export type LocationScopeMode =
-  | 'workspace'
-  | 'constituencies'
-  | 'mandals'
-  | 'villages'
-  | 'records';
+  'workspace' | 'constituencies' | 'mandals' | 'villages' | 'records';
 
 export interface LocationScope {
   mode: LocationScopeMode;

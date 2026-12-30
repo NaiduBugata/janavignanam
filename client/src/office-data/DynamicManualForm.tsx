@@ -1,0 +1,531 @@
+import { useEffect, useMemo, useState } from "react";
+import { AlertTriangle, CheckCircle2, FilePlus2, Plus, Save, X } from "lucide-react";
+import { officeDataApi } from "./officeDataApi";
+import type {
+  OfficeDataCatalog,
+  OfficeFieldDefinition,
+  OfficeSectionDefinition,
+} from "./officeDataTypes";
+import { formatInrDisplay } from "./officeDataTypes";
+
+interface DynamicManualFormProps {
+  token: string;
+  section: OfficeSectionDefinition;
+  categoryId: string;
+  geography: OfficeDataCatalog["geography"];
+  onCategoryChange: (catId: string) => void;
+  onSaved: () => void;
+}
+
+const fieldCls =
+  "h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 outline-none focus:border-primary focus:ring-2 focus:ring-primary/20";
+
+export function DynamicManualForm({
+  token,
+  section,
+  categoryId,
+  geography,
+  onCategoryChange,
+  onSaved,
+}: DynamicManualFormProps) {
+  const category = useMemo(
+    () =>
+      section.categories.find((c) => c.id === categoryId) ||
+      section.categories[0],
+    [section, categoryId],
+  );
+
+  const visibleFields = useMemo(
+    () =>
+      section.fields.filter(
+        (f) =>
+          !f.categories ||
+          f.categories.length === 0 ||
+          f.categories.includes(category.id),
+      ),
+    [section, category.id],
+  );
+
+  const [values, setValues] = useState<Record<string, unknown>>({});
+  const [coveredVillages, setCoveredVillages] = useState<string[]>([]);
+  const [villageDraft, setVillageDraft] = useState("");
+  const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    const handler = (e: BeforeUnloadEvent) => {
+      if (dirty) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", handler);
+    return () => window.removeEventListener("beforeunload", handler);
+  }, [dirty]);
+
+  const setField = (key: string, val: unknown) => {
+    setDirty(true);
+    setValues((prev) => ({ ...prev, [key]: val }));
+  };
+
+  const resetForm = () => {
+    setValues({});
+    setCoveredVillages([]);
+    setVillageDraft("");
+    setAttachmentFile(null);
+    setDirty(false);
+  };
+
+  const selectedAc = geography.constituencies.find(
+    (c) =>
+      c.name.toLowerCase() ===
+      String(values.assemblyConstituency || "").toLowerCase(),
+  );
+  const mandals = selectedAc
+    ? selectedAc.mandals
+    : geography.constituencies.flatMap((c) => c.mandals);
+  const selectedMandal = mandals.find(
+    (m) =>
+      m.name.toLowerCase() ===
+      String(values.mandalOrMunicipality || "").toLowerCase(),
+  );
+  const villages = selectedMandal ? selectedMandal.villages : [];
+
+  const handleSubmit = async (
+    submitForVerification: boolean,
+    addAnother: boolean,
+  ) => {
+    setError("");
+    setNotice("");
+    setSaving(true);
+    try {
+      let sourceDocumentId: string | undefined;
+      if (attachmentFile) {
+        const fd = new FormData();
+        fd.append("file", attachmentFile);
+        fd.append("documentCategory", "supporting_document");
+        fd.append("title", `Supporting doc for ${category.label}`);
+        if (values.assemblyConstituency) {
+          fd.append("assemblyConstituency", String(values.assemblyConstituency));
+        }
+        const uploaded = await officeDataApi.uploadDocument(token, fd);
+        sourceDocumentId = uploaded.documentId;
+      }
+
+      const payload: Record<string, unknown> = { ...values };
+      if (section.id === "development_projects" && coveredVillages.length > 0) {
+        payload.coveredVillages = coveredVillages;
+      }
+
+      const res = await officeDataApi.createRecord(token, {
+        section: section.id,
+        category: category.id,
+        data: payload,
+        submitForVerification,
+        sourceDocumentId,
+      });
+
+      setDirty(false);
+      setNotice(
+        `Saved record (${res.record.verificationStatus.replace(/_/g, " ")}) — ID: ${res.record.id.slice(0, 8)}`,
+      );
+      if (addAnother) {
+        resetForm();
+      }
+      onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save record");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (section.id === "official_documents") {
+    return (
+      <div className="rounded-xl border bg-card p-6 text-sm text-muted-foreground">
+        Official documents require an attached file (PDF, DOCX, JPG, or PNG).
+        Switch to the <strong>Upload File</strong> tab to register a new
+        document with metadata and automatic text extraction.
+      </div>
+    );
+  }
+
+  const renderFieldInput = (field: OfficeFieldDefinition) => {
+    const isRequired =
+      field.required || category.defaultRequiredFields.includes(field.key);
+    const val = values[field.key];
+    const strVal = val === null || val === undefined ? "" : String(val);
+
+    if (field.key === "state" || field.key === "district" || field.key === "parliamentaryConstituency") {
+      const listId = `od-manual-${field.key}`;
+      const suggestions =
+        field.key === "state"
+          ? geography.states || []
+          : field.key === "district"
+            ? geography.districts || []
+            : geography.parliamentaryConstituencies || [];
+      return (
+        <>
+          <input
+            type="text"
+            list={listId}
+            value={strVal}
+            placeholder={field.placeholder}
+            required={isRequired}
+            onChange={(e) => setField(field.key, e.target.value)}
+            className={fieldCls}
+          />
+          <datalist id={listId}>
+            {suggestions.map((item) => (
+              <option key={item} value={item} />
+            ))}
+          </datalist>
+        </>
+      );
+    }
+
+    if (field.key === "assemblyConstituency") {
+      return (
+        <select
+          value={strVal}
+          onChange={(e) => {
+            setDirty(true);
+            setValues((prev) => ({
+              ...prev,
+              assemblyConstituency: e.target.value,
+              mandalOrMunicipality: "",
+              villageOrGp: "",
+            }));
+          }}
+          className={fieldCls}
+        >
+          <option value="">Select Assembly Constituency</option>
+          {geography.constituencies.map((c) => (
+            <option key={c.name} value={c.name}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+      );
+    }
+
+    if (field.key === "mandalOrMunicipality") {
+      return (
+        <select
+          value={strVal}
+          onChange={(e) => {
+            const nextM = e.target.value;
+            const match = mandals.find((m) => m.name === nextM);
+            setDirty(true);
+            setValues((prev) => ({
+              ...prev,
+              assemblyConstituency:
+                String(prev.assemblyConstituency || "") ||
+                match?.constituency ||
+                "",
+              mandalOrMunicipality: nextM,
+              villageOrGp: "",
+            }));
+          }}
+          className={fieldCls}
+        >
+          <option value="">Select Mandal / Municipality</option>
+          {mandals.map((m) => (
+            <option key={`${m.constituency}-${m.name}`} value={m.name}>
+              {m.name}
+            </option>
+          ))}
+        </select>
+      );
+    }
+
+    if (field.key === "villageOrGp" && villages.length > 0) {
+      return (
+        <select
+          value={strVal}
+          onChange={(e) => setField(field.key, e.target.value)}
+          className={fieldCls}
+        >
+          <option value="">Select Village / GP</option>
+          {villages.map((v) => (
+            <option key={v} value={v}>
+              {v}
+            </option>
+          ))}
+        </select>
+      );
+    }
+
+    if (field.type === "select" && field.options?.length) {
+      return (
+        <select
+          value={strVal}
+          onChange={(e) => setField(field.key, e.target.value)}
+          className={fieldCls}
+        >
+          <option value="">Select {field.label}</option>
+          {field.options.map((opt) => (
+            <option key={opt} value={opt}>
+              {opt}
+            </option>
+          ))}
+        </select>
+      );
+    }
+
+    if (field.type === "textarea") {
+      return (
+        <textarea
+          rows={3}
+          value={strVal}
+          placeholder={field.placeholder}
+          onChange={(e) => setField(field.key, e.target.value)}
+          className="w-full rounded-lg border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring"
+        />
+      );
+    }
+
+    if (field.type === "date") {
+      return (
+        <input
+          type="date"
+          value={strVal}
+          onChange={(e) => setField(field.key, e.target.value)}
+          className={fieldCls}
+        />
+      );
+    }
+
+    if (field.type === "currency") {
+      const unitHint = String(values.originalUnit || "rupees");
+      return (
+        <div>
+          <input
+            type="text"
+            value={strVal}
+            placeholder={
+              field.placeholder ||
+              "Blank = missing | 0 = explicit zero | e.g. 12.5 Lakhs"
+            }
+            onChange={(e) => setField(field.key, e.target.value)}
+            className={fieldCls}
+          />
+          {strVal && /^\d+(?:\.\d+)?$/.test(strVal.trim()) && (
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              Preview ({unitHint}):{" "}
+              {formatInrDisplay(
+                Number(strVal) *
+                  (unitHint === "crores"
+                    ? 10000000
+                    : unitHint === "lakhs"
+                      ? 100000
+                      : 1),
+              )}
+            </p>
+          )}
+        </div>
+      );
+    }
+
+    return (
+      <input
+        type={
+          field.type === "number" || field.type === "percentage"
+            ? "number"
+            : field.type === "email"
+              ? "email"
+              : "text"
+        }
+        step={field.type === "percentage" ? "0.01" : undefined}
+        value={strVal}
+        placeholder={field.placeholder}
+        required={isRequired}
+        onChange={(e) => setField(field.key, e.target.value)}
+        className={fieldCls}
+      />
+    );
+  };
+
+  return (
+    <div className="space-y-5 rounded-xl border bg-card p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-4">
+        <div>
+          <h3 className="font-display text-lg font-semibold">
+            Manual Entry — {section.label}
+          </h3>
+          <p className="text-xs text-muted-foreground">
+            Fields dynamically adapt to the selected data category. Required
+            fields are marked with *.
+          </p>
+        </div>
+        <div className="w-full sm:w-72">
+          <label className="mb-1 block text-xs font-medium">
+            Data Category
+          </label>
+          <select
+            value={category.id}
+            onChange={(e) => onCategoryChange(e.target.value)}
+            className={fieldCls}
+          >
+            {section.categories.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {dirty && (
+        <div className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+          <AlertTriangle className="size-4 shrink-0" />
+          You have unsaved changes in this form.
+        </div>
+      )}
+
+      {error && (
+        <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+          {error}
+        </div>
+      )}
+      {notice && (
+        <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-700 dark:text-emerald-300">
+          <CheckCircle2 className="size-4 shrink-0" />
+          {notice}
+        </div>
+      )}
+
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {visibleFields.map((field) => {
+          const isRequired =
+            field.required || category.defaultRequiredFields.includes(field.key);
+          const spanClass =
+            field.type === "textarea" ? "sm:col-span-2 lg:col-span-3" : "";
+          return (
+            <div key={field.key} className={spanClass}>
+              <label className="mb-1.5 block text-xs font-medium">
+                {field.label}
+                {isRequired && <span className="ml-1 text-destructive">*</span>}
+              </label>
+              {renderFieldInput(field)}
+              {field.helpText && (
+                <p className="mt-1 text-[11px] text-muted-foreground">
+                  {field.helpText}
+                </p>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {section.id === "development_projects" && (
+        <div className="rounded-lg border bg-muted/20 p-3">
+          <label className="mb-1.5 block text-xs font-medium">
+            Multi-Village Coverage List (avoids duplicating sanctioned cost across villages)
+          </label>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={villageDraft}
+              placeholder="Add covered village name"
+              onChange={(e) => setVillageDraft(e.target.value)}
+              className={fieldCls}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const v = villageDraft.trim();
+                if (v && !coveredVillages.includes(v)) {
+                  setCoveredVillages((prev) => [...prev, v]);
+                  setVillageDraft("");
+                  setDirty(true);
+                }
+              }}
+              className="inline-flex h-10 shrink-0 items-center gap-1 rounded-lg border px-3 text-xs font-medium hover:bg-muted"
+            >
+              <Plus className="size-3.5" />
+              Add Village
+            </button>
+          </div>
+          {coveredVillages.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {coveredVillages.map((v) => (
+                <span
+                  key={v}
+                  className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 text-xs text-primary"
+                >
+                  {v}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCoveredVillages((prev) => prev.filter((x) => x !== v))
+                    }
+                    aria-label={`Remove ${v}`}
+                  >
+                    <X className="size-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="rounded-lg border bg-muted/20 p-3">
+        <label className="mb-1.5 block text-xs font-medium">
+          Attach Supporting Official Document (Optional — PDF, DOCX, JPG, PNG)
+        </label>
+        <input
+          type="file"
+          accept=".pdf,.docx,.jpg,.jpeg,.png"
+          onChange={(e) => {
+            setAttachmentFile(e.target.files?.[0] || null);
+            setDirty(true);
+          }}
+          className="text-xs text-muted-foreground file:mr-3 file:rounded-lg file:border-0 file:bg-primary/10 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-primary"
+        />
+      </div>
+
+      <div className="flex flex-wrap items-center justify-end gap-2 border-t pt-4">
+        <button
+          type="button"
+          onClick={resetForm}
+          disabled={saving}
+          className="inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium hover:bg-muted"
+        >
+          Clear Form
+        </button>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => void handleSubmit(false, false)}
+          className="inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium hover:bg-muted disabled:opacity-60"
+        >
+          <Save className="size-3.5" />
+          Save Draft
+        </button>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => void handleSubmit(true, true)}
+          className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-primary/40 bg-primary/10 px-3 text-xs font-medium text-primary hover:bg-primary/20 disabled:opacity-60"
+        >
+          <FilePlus2 className="size-3.5" />
+          Save & Add Another
+        </button>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => void handleSubmit(true, false)}
+          className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-primary px-4 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-60"
+        >
+          <CheckCircle2 className="size-3.5" />
+          {saving ? "Saving…" : "Submit for Verification"}
+        </button>
+      </div>
+    </div>
+  );
+}

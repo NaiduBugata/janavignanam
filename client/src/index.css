@@ -170,3 +170,26 @@
   --radius-card: 16px;
   --radius-control: 10px;
 }
+
+.office-data-portal {
+  --background: oklch(0.985 0.003 245);
+  --foreground: oklch(0.2 0.03 255);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.2 0.03 255);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.2 0.03 255);
+  --primary: oklch(0.3 0.085 258);
+  --primary-foreground: oklch(0.98 0.01 90);
+  --secondary: oklch(0.95 0.01 250);
+  --secondary-foreground: oklch(0.3 0.085 258);
+  --muted: oklch(0.96 0.006 250);
+  --muted-foreground: oklch(0.47 0.02 255);
+  --accent: oklch(0.78 0.15 70);
+  --accent-foreground: oklch(0.22 0.06 60);
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: oklch(0.9 0.012 250);
+  --input: oklch(0.9 0.012 250);
+  --ring: oklch(0.3 0.085 258);
+  color: var(--foreground);
+  background: var(--background);
+}

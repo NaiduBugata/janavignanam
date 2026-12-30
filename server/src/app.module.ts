@@ -15,6 +15,7 @@ import { VisitsModule } from './visits/visits.module';
 import { BirthdaysModule } from './birthdays/birthdays.module';
 import { RagModule } from './rag/rag.module';
 import { IamModule } from './iam/iam.module';
+import { OfficeDataModule } from './office-data/office-data.module';
 
 @Module({
   imports: [
@@ -39,6 +40,7 @@ import { IamModule } from './iam/iam.module';
     VisitsModule,
     BirthdaysModule,
     RagModule,
+    OfficeDataModule,
   ],
 })
 export class AppModule {}

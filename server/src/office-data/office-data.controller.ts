@@ -1,0 +1,589 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+  Res,
+  UploadedFile,
+  UseGuards,
+  UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
+import {
+  RequireAnyPermission,
+  RequirePermissions,
+} from '../iam/iam.decorators';
+import { IamAuthGuard, type IamAuthenticatedRequest } from '../iam/iam.guard';
+import { type OfficeSectionId } from './office-data.catalog';
+import { MAX_OFFICE_UPLOAD_BYTES } from './office-data.parsers';
+import { OfficeDataService, type UploadedFilePayload } from './office-data.service';
+
+function parseJsonBody<T>(raw: unknown, fallback: T): T {
+  if (!raw) return fallback;
+  if (typeof raw === 'object') return raw as T;
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+}
+
+@Controller('api/office-data')
+@UseGuards(IamAuthGuard)
+export class OfficeDataController {
+  constructor(private readonly officeData: OfficeDataService) {}
+
+  @Get('catalog')
+  @RequirePermissions('office_data.view')
+  catalog(@Req() req: IamAuthenticatedRequest) {
+    return this.officeData.getCatalog(req.iamPrincipal!);
+  }
+
+  @Get('summary')
+  @RequirePermissions('office_data.view')
+  summary(@Req() req: IamAuthenticatedRequest) {
+    return this.officeData.getSectionSummary(req.iamPrincipal!);
+  }
+
+  @Get('records')
+  @RequirePermissions('office_data.view')
+  listRecords(
+    @Req() req: IamAuthenticatedRequest,
+    @Query('section') section: OfficeSectionId,
+    @Query('category') category?: string,
+    @Query('q') q?: string,
+    @Query('state') state?: string,
+    @Query('district') district?: string,
+    @Query('parliamentaryConstituency') parliamentaryConstituency?: string,
+    @Query('assemblyConstituency') assemblyConstituency?: string,
+    @Query('mandalOrMunicipality') mandalOrMunicipality?: string,
+    @Query('villageOrGp') villageOrGp?: string,
+    @Query('wardOrSecretariat') wardOrSecretariat?: string,
+    @Query('department') department?: string,
+    @Query('scheme') scheme?: string,
+    @Query('fundingAuthority') fundingAuthority?: string,
+    @Query('financialYear') financialYear?: string,
+    @Query('projectStatus') projectStatus?: string,
+    @Query('verificationStatus') verificationStatus?: string,
+    @Query('uploadBatchId') uploadBatchId?: string,
+    @Query('uploadedBy') uploadedBy?: string,
+    @Query('dateFrom') dateFrom?: string,
+    @Query('dateTo') dateTo?: string,
+    @Query('includeArchived') includeArchived?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+    @Query('sortBy') sortBy?: string,
+    @Query('sortDir') sortDir?: 'asc' | 'desc',
+  ) {
+    if (!section) {
+      throw new BadRequestException('section query parameter is required');
+    }
+    return this.officeData.listRecords(req.iamPrincipal!, {
+      section,
+      category,
+      q,
+      state,
+      district,
+      parliamentaryConstituency,
+      assemblyConstituency,
+      mandalOrMunicipality,
+      villageOrGp,
+      wardOrSecretariat,
+      department,
+      scheme,
+      fundingAuthority,
+      financialYear,
+      projectStatus,
+      verificationStatus,
+      uploadBatchId,
+      uploadedBy,
+      dateFrom,
+      dateTo,
+      includeArchived: includeArchived === 'true',
+      page: page ? Number(page) : 1,
+      limit: limit ? Number(limit) : 25,
+      sortBy,
+      sortDir,
+    });
+  }
+
+  @Get('records/:section/:id')
+  @RequirePermissions('office_data.view')
+  getRecord(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('section') section: OfficeSectionId,
+    @Param('id') id: string,
+    @Query('category') category?: string,
+  ) {
+    return this.officeData.getRecordDetails(
+      req.iamPrincipal!,
+      section,
+      id,
+      category,
+    );
+  }
+
+  @Post('records')
+  @RequirePermissions('office_data.create')
+  createRecord(
+    @Req() req: IamAuthenticatedRequest,
+    @Body()
+    body: {
+      section: OfficeSectionId;
+      category: string;
+      data: Record<string, unknown>;
+      submitForVerification?: boolean;
+      sourceDocumentId?: string;
+      pdfPageNumber?: number;
+    },
+  ) {
+    return this.officeData.createManualRecord(req.iamPrincipal!, body);
+  }
+
+  @Patch('records/:section/:id')
+  @RequirePermissions('office_data.update')
+  updateRecord(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('section') section: OfficeSectionId,
+    @Param('id') id: string,
+    @Body()
+    body: {
+      category?: string;
+      data: Record<string, unknown>;
+      changeSummary?: string;
+      submitForVerification?: boolean;
+    },
+  ) {
+    return this.officeData.updateRecord(req.iamPrincipal!, section, id, body);
+  }
+
+  @Post('records/:section/:id/verify')
+  @RequireAnyPermission(
+    'office_data.verify',
+    'office_data.create',
+    'office_data.update',
+  )
+  verifyRecord(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('section') section: OfficeSectionId,
+    @Param('id') id: string,
+    @Body()
+    body: {
+      action: 'verify' | 'reject' | 'submit';
+      category?: string;
+      notes?: string;
+    },
+  ) {
+    return this.officeData.verifyOrRejectRecord(
+      req.iamPrincipal!,
+      section,
+      id,
+      body,
+    );
+  }
+
+  @Post('records/bulk-verify')
+  @RequirePermissions('office_data.verify')
+  bulkVerify(
+    @Req() req: IamAuthenticatedRequest,
+    @Body()
+    body: {
+      section: OfficeSectionId;
+      ids: string[];
+      notes?: string;
+    },
+  ) {
+    return this.officeData.bulkVerifyRecords(req.iamPrincipal!, body);
+  }
+
+  @Post('records/:section/:id/archive')
+  @RequirePermissions('office_data.archive')
+  archiveRecord(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('section') section: OfficeSectionId,
+    @Param('id') id: string,
+    @Body() body: { archive?: boolean; category?: string; reason?: string },
+  ) {
+    return this.officeData.archiveRecord(req.iamPrincipal!, section, id, body);
+  }
+
+  @Get('conflicts')
+  @RequirePermissions('office_data.view')
+  listConflicts(
+    @Req() req: IamAuthenticatedRequest,
+    @Query('status') status = 'open',
+  ) {
+    return this.officeData.listConflicts(req.iamPrincipal!, status);
+  }
+
+  @Post('conflicts/:id/resolve')
+  @RequirePermissions('office_data.verify')
+  resolveConflict(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('id') id: string,
+    @Body()
+    body: {
+      choice: 'keep_existing' | 'accept_incoming' | 'manual';
+      mergedValues?: Record<string, unknown>;
+      reason: string;
+    },
+  ) {
+    return this.officeData.resolveConflict(req.iamPrincipal!, id, body);
+  }
+
+  @Get('templates/:section/:category')
+  @RequirePermissions('office_data.view')
+  async downloadTemplate(
+    @Param('section') section: OfficeSectionId,
+    @Param('category') category: string,
+    @Res() res: Response,
+  ) {
+    const out = await this.officeData.downloadTemplate(section, category);
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${out.filename}"`,
+    );
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(out.buffer);
+  }
+
+  @Post('uploads/spreadsheet/stage')
+  @RequirePermissions('office_data.upload')
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: MAX_OFFICE_UPLOAD_BYTES } }),
+  )
+  stageSpreadsheet(
+    @Req() req: IamAuthenticatedRequest,
+    @UploadedFile() file: UploadedFilePayload | undefined,
+    @Body()
+    body: {
+      section: OfficeSectionId;
+      category: string;
+      worksheetName?: string;
+      headerRowIndex?: string | number;
+      defaultLocation?: string | Record<string, unknown>;
+    },
+  ) {
+    return this.officeData.stageSpreadsheetUpload(req.iamPrincipal!, file, {
+      section: body.section,
+      category: body.category,
+      worksheetName: body.worksheetName,
+      headerRowIndex:
+        body.headerRowIndex !== undefined && body.headerRowIndex !== ''
+          ? Number(body.headerRowIndex)
+          : undefined,
+      defaultLocation: parseJsonBody<Record<string, unknown>>(
+        body.defaultLocation,
+        {},
+      ),
+    });
+  }
+
+  @Post('uploads/spreadsheet/:batchId/preview')
+  @RequirePermissions('office_data.upload')
+  previewBatch(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('batchId') batchId: string,
+    @Body()
+    body: {
+      worksheetName?: string;
+      headerRowIndex?: number;
+      columnMapping?: Record<string, string>;
+      defaultLocation?: Record<string, unknown>;
+      rowOverrides?: Record<number, Record<string, unknown>>;
+      excludedRowIndices?: number[];
+    },
+  ) {
+    return this.officeData.recalculateBatchPreview(
+      req.iamPrincipal!,
+      batchId,
+      body,
+    );
+  }
+
+  @Post('uploads/spreadsheet/:batchId/commit')
+  @RequirePermissions('office_data.upload')
+  commitBatch(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('batchId') batchId: string,
+    @Body()
+    body: {
+      saveMode?: 'valid_only' | 'include_conflicts';
+      excludedRowIndices?: number[];
+    },
+  ) {
+    return this.officeData.commitUploadBatch(req.iamPrincipal!, batchId, body);
+  }
+
+  @Post('uploads/spreadsheet/:batchId/cancel')
+  @RequirePermissions('office_data.upload')
+  cancelBatch(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('batchId') batchId: string,
+  ) {
+    return this.officeData.cancelUploadBatch(req.iamPrincipal!, batchId);
+  }
+
+  @Post('uploads/spreadsheet/:batchId/retry')
+  @RequirePermissions('office_data.upload')
+  retryBatch(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('batchId') batchId: string,
+  ) {
+    return this.officeData.retryUploadBatch(req.iamPrincipal!, batchId);
+  }
+
+  @Get('uploads/history')
+  @RequirePermissions('office_data.view')
+  uploadHistory(
+    @Req() req: IamAuthenticatedRequest,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+    @Query('section') section?: string,
+  ) {
+    return this.officeData.listUploadHistory(req.iamPrincipal!, {
+      page: page ? Number(page) : 1,
+      limit: limit ? Number(limit) : 25,
+      section,
+    });
+  }
+
+  @Get('uploads/history/:batchId')
+  @RequirePermissions('office_data.view')
+  batchDetails(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('batchId') batchId: string,
+  ) {
+    return this.officeData.getBatchDetails(req.iamPrincipal!, batchId);
+  }
+
+  @Get('uploads/history/:batchId/failed-rows')
+  @RequirePermissions('office_data.export')
+  async exportFailedRows(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('batchId') batchId: string,
+    @Query('format') format: 'xlsx' | 'csv' = 'xlsx',
+    @Res() res: Response,
+  ) {
+    const out = await this.officeData.exportBatchFailedRows(
+      req.iamPrincipal!,
+      batchId,
+      format === 'csv' ? 'csv' : 'xlsx',
+    );
+    res.setHeader('Content-Type', out.mimeType);
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${out.filename}"`,
+    );
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(out.buffer);
+  }
+
+  @Post('documents/upload')
+  @RequirePermissions('office_data.upload')
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: MAX_OFFICE_UPLOAD_BYTES } }),
+  )
+  uploadDocument(
+    @Req() req: IamAuthenticatedRequest,
+    @UploadedFile() file: UploadedFilePayload | undefined,
+    @Body()
+    body: {
+      documentCategory: string;
+      title?: string;
+      referenceNumber?: string;
+      issuingAuthority?: string;
+      issuingDepartment?: string;
+      documentDate?: string;
+      sender?: string;
+      officialRecipient?: string;
+      subject?: string;
+      state?: string;
+      district?: string;
+      parliamentaryConstituency?: string;
+      assemblyConstituency?: string;
+      mandalOrMunicipality?: string;
+      villageOrGp?: string;
+      wardOrSecretariat?: string;
+      geographicalScope?: string;
+      relatedReference?: string;
+      documentSummary?: string;
+      sourceUrl?: string;
+      confidentiality?: string;
+      targetSection?: OfficeSectionId;
+      targetCategory?: string;
+    },
+  ) {
+    return this.officeData.uploadSourceDocument(req.iamPrincipal!, file, body);
+  }
+
+  @Post('documents/:documentId/extract-commit')
+  @RequirePermissions('office_data.create')
+  commitDocumentCandidates(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('documentId') documentId: string,
+    @Body()
+    body: {
+      candidates: Array<{
+        section: OfficeSectionId;
+        category: string;
+        pageNumber?: number;
+        confidence?: number;
+        fields: Record<string, unknown>;
+      }>;
+    },
+  ) {
+    return this.officeData.commitDocumentCandidates(
+      req.iamPrincipal!,
+      documentId,
+      body,
+    );
+  }
+
+  @Post('documents/:documentId/link')
+  @RequirePermissions('office_data.update')
+  linkDocument(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('documentId') documentId: string,
+    @Body()
+    body: {
+      section: OfficeSectionId;
+      recordId: string;
+      pdfPageNumber?: number;
+      sourceAuthority?: string;
+    },
+  ) {
+    return this.officeData.linkDocumentToRecord(
+      req.iamPrincipal!,
+      documentId,
+      body,
+    );
+  }
+
+  @Get('documents/:documentId/download')
+  @RequirePermissions('office_data.view')
+  async downloadDocument(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('documentId') documentId: string,
+    @Res() res: Response,
+  ) {
+    const out = await this.officeData.downloadSourceDocument(
+      req.iamPrincipal!,
+      documentId,
+    );
+    res.setHeader('Content-Type', out.mimeType);
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${out.filename}"`,
+    );
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(out.data);
+  }
+
+  @Get('export')
+  @RequirePermissions('office_data.export')
+  async exportRecords(
+    @Req() req: IamAuthenticatedRequest,
+    @Query('section') section: OfficeSectionId,
+    @Query('format') format: 'xlsx' | 'csv' | 'pdf' = 'xlsx',
+    @Query('category') category?: string,
+    @Query('q') q?: string,
+    @Query('assemblyConstituency') assemblyConstituency?: string,
+    @Query('mandalOrMunicipality') mandalOrMunicipality?: string,
+    @Query('villageOrGp') villageOrGp?: string,
+    @Query('department') department?: string,
+    @Query('scheme') scheme?: string,
+    @Query('financialYear') financialYear?: string,
+    @Query('projectStatus') projectStatus?: string,
+    @Query('verificationStatus') verificationStatus?: string,
+    @Query('dateFrom') dateFrom?: string,
+    @Query('dateTo') dateTo?: string,
+    @Query('includeArchived') includeArchived?: string,
+    @Query('columns') columns?: string,
+    @Query('selectedIds') selectedIds?: string,
+    @Res() res?: Response,
+  ) {
+    const out = await this.officeData.exportRecords(req.iamPrincipal!, {
+      section,
+      category,
+      q,
+      assemblyConstituency,
+      mandalOrMunicipality,
+      villageOrGp,
+      department,
+      scheme,
+      financialYear,
+      projectStatus,
+      verificationStatus,
+      dateFrom,
+      dateTo,
+      includeArchived: includeArchived === 'true',
+      format:
+        format === 'csv' ? 'csv' : format === 'pdf' ? 'pdf' : 'xlsx',
+      columns: columns ? columns.split(',').filter(Boolean) : undefined,
+      selectedIds: selectedIds
+        ? selectedIds.split(',').filter(Boolean)
+        : undefined,
+    });
+    res!.setHeader('Content-Type', out.mimeType);
+    res!.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${out.filename}"`,
+    );
+    res!.setHeader('X-Content-Type-Options', 'nosniff');
+    res!.send(out.buffer);
+  }
+
+  /**
+   * Future integration endpoint: retrieves ONLY verified, non-archived records
+   * with source traceability, scoped by workspace and geographical permissions.
+   */
+  @Get('verified-knowledge')
+  @RequirePermissions('office_data.view')
+  verifiedKnowledge(
+    @Req() req: IamAuthenticatedRequest,
+    @Query('section') section: OfficeSectionId,
+    @Query('category') category?: string,
+    @Query('parliamentaryConstituency') parliamentaryConstituency?: string,
+    @Query('assemblyConstituency') assemblyConstituency?: string,
+    @Query('mandalOrMunicipality') mandalOrMunicipality?: string,
+    @Query('villageOrGp') villageOrGp?: string,
+    @Query('department') department?: string,
+    @Query('scheme') scheme?: string,
+    @Query('dateFrom') dateFrom?: string,
+    @Query('dateTo') dateTo?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    if (!section) {
+      throw new BadRequestException('section query parameter is required');
+    }
+    return this.officeData.queryVerifiedKnowledge(req.iamPrincipal!, {
+      section,
+      category,
+      parliamentaryConstituency,
+      assemblyConstituency,
+      mandalOrMunicipality,
+      villageOrGp,
+      department,
+      scheme,
+      dateFrom,
+      dateTo,
+      page: page ? Number(page) : 1,
+      limit: limit ? Number(limit) : 50,
+    });
+  }
+}
