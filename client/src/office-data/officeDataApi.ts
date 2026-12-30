@@ -1,8 +1,11 @@
 import { api, apiUpload } from "@/lib/api";
 import { apiUrl } from "@/lib/apiBase";
 import type {
+  DocumentPreviewResponse,
   DocumentUploadResponse,
+  FlexibleUploadedDocumentItem,
   OfficeDataCatalog,
+  OfficeDocumentItem,
   OfficeRecordItem,
   OfficeSectionId,
   StagedBatchResponse,
@@ -45,6 +48,25 @@ export async function downloadAuthedFile(
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
+}
+
+export async function fetchAuthedBlobUrl(
+  path: string,
+  token: string,
+): Promise<{ url: string; mimeType: string }> {
+  const res = await fetch(apiUrl(path), {
+    method: "GET",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { message?: string };
+    throw new Error(data.message || `Preview failed (${res.status})`);
+  }
+  const blob = await res.blob();
+  return {
+    url: URL.createObjectURL(blob),
+    mimeType: res.headers.get("content-type") || blob.type || "application/octet-stream",
+  };
 }
 
 export const officeDataApi = {
@@ -300,4 +322,89 @@ export const officeDataApi = {
       limit: number;
       rows: UploadBatchHistoryItem[];
     }>(`/api/office-data/uploads/history${qs(params)}`, { token }),
+
+  flexibleUploadDocuments: (token: string, formData: FormData) =>
+    apiUpload<{
+      uploadedCount: number;
+      documents: FlexibleUploadedDocumentItem[];
+    }>("/api/office-data/documents/flexible-upload", formData, token),
+
+  listDocuments: (
+    token: string,
+    params: Record<string, string | number | boolean | undefined>,
+  ) =>
+    api<{
+      total: number;
+      page: number;
+      limit: number;
+      totalPages: number;
+      rows: OfficeDocumentItem[];
+      uploaders: string[];
+      workspaces: string[];
+    }>(`/api/office-data/documents${qs(params)}`, { token }),
+
+  getDocumentPreview: (token: string, documentId: string) =>
+    api<DocumentPreviewResponse>(
+      `/api/office-data/documents/${encodeURIComponent(documentId)}/preview`,
+      { token },
+    ),
+
+  updateDocument: (
+    token: string,
+    documentId: string,
+    body: {
+      title?: string;
+      targetSection?: OfficeSectionId;
+      targetCategory?: string;
+      issuingDepartment?: string | null;
+      issuingAuthority?: string | null;
+      state?: string | null;
+      district?: string | null;
+      parliamentaryConstituency?: string | null;
+      assemblyConstituency?: string | null;
+      mandalOrMunicipality?: string | null;
+      villageOrGp?: string | null;
+      wardOrSecretariat?: string | null;
+      geographicalScope?: string | null;
+      reportingPeriodStart?: string | null;
+      reportingPeriodEnd?: string | null;
+      documentSummary?: string | null;
+      confidentiality?: string;
+      extractedText?: string | null;
+      processingStatus?: string;
+      changeSummary?: string;
+    },
+  ) =>
+    api<DocumentPreviewResponse>(
+      `/api/office-data/documents/${encodeURIComponent(documentId)}`,
+      { method: "PATCH", token, body },
+    ),
+
+  replaceDocumentFile: (
+    token: string,
+    documentId: string,
+    file: File,
+    notes?: string,
+  ) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    if (notes?.trim()) fd.append("notes", notes.trim());
+    return apiUpload<DocumentPreviewResponse>(
+      `/api/office-data/documents/${encodeURIComponent(documentId)}/replace`,
+      fd,
+      token,
+    );
+  },
+
+  deleteDocument: (token: string, documentId: string, reason?: string) =>
+    api<{ deleted: boolean; documentId: string }>(
+      `/api/office-data/documents/${encodeURIComponent(documentId)}/delete`,
+      { method: "POST", token, body: { reason } },
+    ),
+
+  restoreDocument: (token: string, documentId: string, reason?: string) =>
+    api<DocumentPreviewResponse>(
+      `/api/office-data/documents/${encodeURIComponent(documentId)}/restore`,
+      { method: "POST", token, body: { reason } },
+    ),
 };

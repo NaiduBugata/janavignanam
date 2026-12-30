@@ -487,6 +487,59 @@ export const OFFICE_DATA_MIGRATIONS: readonly OfficeDataMigration[] = [
       `CREATE INDEX IF NOT EXISTS idx_od_audit_ws ON mediasphere.office_data_audit_logs (workspace_id, created_at DESC)`,
     ],
   },
+  {
+    version: '20261230_002',
+    name: 'add_flexible_document_management_and_versions',
+    statements: [
+      `ALTER TABLE mediasphere.office_data_source_documents
+        ADD COLUMN IF NOT EXISTS target_section text,
+        ADD COLUMN IF NOT EXISTS target_category text,
+        ADD COLUMN IF NOT EXISTS reporting_period_start date,
+        ADD COLUMN IF NOT EXISTS reporting_period_end date,
+        ADD COLUMN IF NOT EXISTS processing_status text NOT NULL DEFAULT 'uploaded',
+        ADD COLUMN IF NOT EXISTS is_deleted boolean NOT NULL DEFAULT false,
+        ADD COLUMN IF NOT EXISTS deleted_at timestamptz,
+        ADD COLUMN IF NOT EXISTS deleted_by text,
+        ADD COLUMN IF NOT EXISTS deleted_by_user_id text,
+        ADD COLUMN IF NOT EXISTS delete_reason text,
+        ADD COLUMN IF NOT EXISTS restored_at timestamptz,
+        ADD COLUMN IF NOT EXISTS restored_by text`,
+      `UPDATE mediasphere.office_data_source_documents
+       SET target_section = COALESCE(target_section, section),
+           target_category = COALESCE(target_category, document_category),
+           processing_status = CASE
+             WHEN extraction_status = 'completed' THEN 'extraction_completed'
+             WHEN extraction_status = 'partial' THEN 'review_required'
+             WHEN extraction_status = 'failed' THEN 'extraction_failed'
+             ELSE 'uploaded'
+           END
+       WHERE target_section IS NULL OR processing_status = 'uploaded'`,
+      `CREATE INDEX IF NOT EXISTS idx_od_docs_ws_active
+       ON mediasphere.office_data_source_documents (workspace_id, is_deleted, is_archived, target_section, uploaded_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_od_docs_proc_status
+       ON mediasphere.office_data_source_documents (workspace_id, processing_status, file_type)`,
+      `CREATE TABLE IF NOT EXISTS mediasphere.office_data_document_file_versions (
+        id text PRIMARY KEY,
+        workspace_id text NOT NULL,
+        document_id text NOT NULL REFERENCES mediasphere.office_data_source_documents(id) ON DELETE CASCADE,
+        version_number integer NOT NULL,
+        original_filename text NOT NULL,
+        file_type text NOT NULL,
+        mime_type text NOT NULL,
+        file_size bigint NOT NULL,
+        file_checksum text NOT NULL,
+        extracted_text text,
+        extraction_status text,
+        processing_status text,
+        metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
+        file_data bytea NOT NULL,
+        uploaded_by text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_od_doc_fvers_doc
+       ON mediasphere.office_data_document_file_versions (workspace_id, document_id, version_number DESC)`,
+    ],
+  },
 ];
 
 export async function runOfficeDataMigrations(

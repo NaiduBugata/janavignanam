@@ -37,13 +37,16 @@ import { runOfficeDataMigrations } from './office-data.migrations';
 import {
   computeRecordFingerprint,
   detectConflicts,
+  extractFlexibleSpreadsheet,
   normalizeAndValidateRecord,
   parseSpreadsheetBuffer,
   safeFileName,
   sha256Buffer,
   suggestColumnMapping,
   validateDocumentUpload,
+  validateFlexibleUpload,
   validateSpreadsheetUpload,
+  type FlexibleWorksheetPreview,
   type ParsedSpreadsheet,
   type StagedRowResult,
 } from './office-data.parsers';
@@ -353,6 +356,17 @@ function toCamelRecord(
         confidentiality: row.confidentiality ?? 'internal',
         uploadedBy: row.uploaded_by ?? null,
         uploadedAt: tsStr(row.uploaded_at),
+        targetSection: row.target_section ?? row.section ?? 'official_documents',
+        targetCategory: row.target_category ?? row.document_category ?? null,
+        reportingPeriodStart: dateStr(row.reporting_period_start),
+        reportingPeriodEnd: dateStr(row.reporting_period_end),
+        processingStatus: String(row.processing_status || 'uploaded'),
+        isDeleted: Boolean(row.is_deleted),
+        deletedAt: tsStr(row.deleted_at),
+        deletedBy: row.deleted_by ?? null,
+        deleteReason: row.delete_reason ?? null,
+        restoredAt: tsStr(row.restored_at),
+        restoredBy: row.restored_by ?? null,
       };
   }
 }
@@ -537,13 +551,17 @@ export class OfficeDataService implements OnModuleInit {
 
     for (const item of tables) {
       const scope = this.buildScopeSql(principal, canConf, 2);
+      const deletedClause =
+        item.table === 'office_data_source_documents'
+          ? ' AND COALESCE(is_deleted, false) = false'
+          : '';
       const rows = await this.db.query<{
         verification_status: string;
         cnt: string;
       }>(
         `SELECT verification_status, COUNT(*)::text AS cnt
          FROM mediasphere.${item.table}
-         WHERE workspace_id = $1 AND is_archived = false ${scope.sql}
+         WHERE workspace_id = $1 AND is_archived = false${deletedClause} ${scope.sql}
          GROUP BY verification_status`,
         [principal.workspaceId, ...scope.params],
       );
@@ -820,6 +838,9 @@ export class OfficeDataService implements OnModuleInit {
 
     if (!query.includeArchived) {
       parts.push('is_archived = false');
+    }
+    if (table === 'office_data_source_documents') {
+      parts.push('COALESCE(is_deleted, false) = false');
     }
 
     const catCol =
@@ -2423,25 +2444,36 @@ export class OfficeDataService implements OnModuleInit {
     });
 
     const docId = randomUUID();
+    const processingStatus =
+      extraction.status === 'completed'
+        ? 'extraction_completed'
+        : extraction.status === 'partial'
+          ? 'review_required'
+          : 'extraction_failed';
+    const targetSec = body.targetSection || 'official_documents';
+    const targetCat = body.targetCategory || category.id;
     await this.db.query(
       `INSERT INTO mediasphere.office_data_source_documents (
-        id, workspace_id, section, document_category, title, reference_number, issuing_authority,
+        id, workspace_id, section, document_category, target_section, target_category,
+        title, reference_number, issuing_authority,
         issuing_department, document_date, sender, official_recipient, subject,
         state, district, parliamentary_constituency, assembly_constituency,
         mandal_or_municipality, village_or_gp, ward_or_secretariat, geographical_scope,
-        related_reference, document_summary, extracted_text, extraction_status,
+        related_reference, document_summary, extracted_text, extraction_status, processing_status,
         extraction_confidence, extraction_error, original_filename, file_type, mime_type,
         file_size, file_checksum, source_url, document_version, confidentiality,
-        is_confidential, verification_status, fingerprint, uploaded_by, uploaded_by_user_id, metadata
+        is_confidential, verification_status, is_deleted, fingerprint, uploaded_by, uploaded_by_user_id, metadata
       ) VALUES (
-        $1,$2,'official_documents',$3,$4,$5,$6,$7,$8::date,$9,$10,$11,
-        $12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,
-        $29,$30,$31,1,$32,$33,'pending_verification',$34,$35,$36,$37::jsonb
+        $1,$2,'official_documents',$3,$4,$5,$6,$7,$8,$9,$10::date,$11,$12,$13,
+        $14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,
+        $32,$33,$34,1,$35,$36,'pending_verification',false,$37,$38,$39,$40::jsonb
       )`,
       [
         docId,
         principal.workspaceId,
         category.id,
+        targetSec,
+        targetCat,
         (body.title || meta.title || safeName).slice(0, 240),
         body.referenceNumber || meta.referenceNumber || null,
         body.issuingAuthority || meta.issuingAuthority || null,
@@ -2462,6 +2494,7 @@ export class OfficeDataService implements OnModuleInit {
         body.documentSummary || meta.documentSummary || null,
         extraction.extractedText || null,
         extraction.status,
+        processingStatus,
         extraction.confidence,
         extraction.errorMessage || null,
         safeName,
@@ -2479,6 +2512,7 @@ export class OfficeDataService implements OnModuleInit {
           scannedDetected: extraction.scannedDetected,
           ocrUsed: extraction.ocrUsed,
           pageCount: extraction.pages.length,
+          pages: extraction.pages.slice(0, 25),
           candidates: extraction.candidates,
         }),
       ],
@@ -2635,15 +2669,7 @@ export class OfficeDataService implements OnModuleInit {
     documentId: string,
   ): Promise<{ filename: string; mimeType: string; data: Buffer }> {
     await this.ensureReady();
-    const docRows = await this.db.query(
-      `SELECT * FROM mediasphere.office_data_source_documents
-       WHERE workspace_id = $1 AND id = $2 LIMIT 1`,
-      [principal.workspaceId, documentId],
-    );
-    if (!docRows.length) {
-      throw new NotFoundException('Source document not found.');
-    }
-    this.assertPrincipalCanAccessRecord(principal, docRows[0]);
+    const docRow = await this.findAuthorizedDocumentRow(principal, documentId);
 
     const blobRows = await this.db.query<{ data: Buffer }>(
       `SELECT data FROM mediasphere.office_data_document_blobs WHERE document_id = $1 LIMIT 1`,
@@ -2658,13 +2684,1352 @@ export class OfficeDataService implements OnModuleInit {
       'document.download',
       'office_data_source_documents',
       documentId,
-      { filename: docRows[0].original_filename },
+      { filename: docRow.original_filename },
     );
 
     return {
-      filename: safeFileName(String(docRows[0].original_filename || 'document')),
-      mimeType: String(docRows[0].mime_type || 'application/octet-stream'),
+      filename: safeFileName(String(docRow.original_filename || 'document')),
+      mimeType: String(docRow.mime_type || 'application/octet-stream'),
       data: blobRows[0].data,
+    };
+  }
+
+  // -------------------- FLEXIBLE DOCUMENT UPLOAD & UNIFIED MANAGEMENT --------------------
+
+  private canRestoreDocuments(principal: AuthenticatedPrincipal): boolean {
+    return (
+      principal.isSuperAdmin ||
+      hasPermission(principal, 'office_data.documents.restore') ||
+      hasPermission(principal, 'office_data.archive')
+    );
+  }
+
+  private assertPrincipalCanAccessDocument(
+    principal: AuthenticatedPrincipal,
+    row: Record<string, unknown>,
+    options: { allowUnlocatedByUploader?: boolean } = {},
+  ): void {
+    const ws = String(row.workspace_id || '');
+    if (!principal.isSuperAdmin && ws !== principal.workspaceId) {
+      throw new ForbiddenException('Workspace access denied.');
+    }
+    if (Boolean(row.is_deleted) && !this.canRestoreDocuments(principal)) {
+      throw new NotFoundException('Document not found or has been deleted.');
+    }
+    const isConf =
+      row.is_confidential === true ||
+      row.confidentiality === 'confidential' ||
+      row.confidentiality === 'restricted';
+    if (isConf && !hasPermission(principal, 'office_data.confidential')) {
+      throw new ForbiddenException(
+        'Missing permission (office_data.confidential) for confidential document.',
+      );
+    }
+    const scope = principal.locationScope;
+    if (scope.mode === 'workspace') return;
+    if (scope.mode === 'records') {
+      if (!scope.recordIds.includes(String(row.id))) {
+        throw new ForbiddenException('Document outside authorized scope.');
+      }
+      return;
+    }
+
+    const ac = String(row.assembly_constituency || '').trim();
+    const mandal = String(row.mandal_or_municipality || '').trim();
+    const village = String(row.village_or_gp || '').trim();
+    const isUnlocated = !ac && !mandal && !village;
+    if (isUnlocated) {
+      if (
+        options.allowUnlocatedByUploader &&
+        (row.uploaded_by_user_id === principal.id ||
+          String(row.id) === 'new-doc')
+      ) {
+        return;
+      }
+      if (String(row.uploaded_by_user_id || '') === principal.id) {
+        return;
+      }
+      throw new ForbiddenException(
+        'Document has no location assigned and is restricted from cross-scope access.',
+      );
+    }
+
+    if (scope.mode === 'constituencies') {
+      if (!scope.constituencies.some((c) => samePlaceName(c, ac))) {
+        throw new ForbiddenException('Constituency outside authorized scope.');
+      }
+    } else if (scope.mode === 'mandals') {
+      if (!scope.mandals.some((m) => samePlaceName(m, mandal))) {
+        throw new ForbiddenException('Mandal outside authorized scope.');
+      }
+    } else if (scope.mode === 'villages') {
+      if (!scope.villages.some((v) => samePlaceName(v, village))) {
+        throw new ForbiddenException('Village outside authorized scope.');
+      }
+    }
+  }
+
+  private async findAuthorizedDocumentRow(
+    principal: AuthenticatedPrincipal,
+    documentId: string,
+  ): Promise<Record<string, unknown>> {
+    const docRows = principal.isSuperAdmin
+      ? await this.db.query(
+          `SELECT * FROM mediasphere.office_data_source_documents WHERE id = $1 LIMIT 1`,
+          [documentId],
+        )
+      : await this.db.query(
+          `SELECT * FROM mediasphere.office_data_source_documents WHERE workspace_id = $1 AND id = $2 LIMIT 1`,
+          [principal.workspaceId, documentId],
+        );
+    if (!docRows.length) {
+      throw new NotFoundException('Document not found.');
+    }
+    this.assertPrincipalCanAccessDocument(principal, docRows[0]);
+    return docRows[0];
+  }
+
+  private async runFlexibleExtractionForFile(params: {
+    fileType:
+      | 'xlsx'
+      | 'xls'
+      | 'csv'
+      | 'pdf'
+      | 'docx'
+      | 'doc'
+      | 'image';
+    mimeType: string;
+    filename: string;
+    buffer: Buffer;
+    targetSection?: OfficeSectionId;
+    targetCategory?: string;
+  }): Promise<{
+    extractedText: string;
+    extractionStatus: 'completed' | 'partial' | 'failed';
+    processingStatus:
+      | 'extraction_completed'
+      | 'review_required'
+      | 'extraction_failed';
+    extractionConfidence: number;
+    extractionError?: string;
+    documentMetadata: Record<string, string | undefined>;
+    metadata: Record<string, unknown>;
+  }> {
+    if (
+      params.fileType === 'xlsx' ||
+      params.fileType === 'xls' ||
+      params.fileType === 'csv'
+    ) {
+      const parsed = await extractFlexibleSpreadsheet(
+        params.fileType,
+        params.buffer,
+      );
+      const processingStatus =
+        parsed.status === 'failed'
+          ? 'extraction_failed'
+          : parsed.status === 'completed'
+            ? 'extraction_completed'
+            : 'review_required';
+      return {
+        extractedText: parsed.extractedText,
+        extractionStatus: parsed.status,
+        processingStatus,
+        extractionConfidence: parsed.status === 'completed' ? 95 : 0,
+        extractionError: parsed.errorMessage,
+        documentMetadata: {},
+        metadata: {
+          worksheets: parsed.worksheets,
+          worksheetCount: parsed.worksheets.length,
+          totalRowsExtracted: parsed.worksheets.reduce(
+            (sum, w) => sum + w.totalRows,
+            0,
+          ),
+        },
+      };
+    }
+
+    const docExt = await this.extractor.extractFromDocument({
+      buffer: params.buffer,
+      fileType: params.fileType,
+      mimeType: params.mimeType,
+      filename: params.filename,
+      targetSection: params.targetSection,
+      targetCategory: params.targetCategory,
+    });
+    const processingStatus =
+      docExt.status === 'failed'
+        ? 'extraction_failed'
+        : docExt.status === 'completed' && !docExt.scannedDetected
+          ? 'extraction_completed'
+          : 'review_required';
+    return {
+      extractedText: docExt.extractedText,
+      extractionStatus: docExt.status,
+      processingStatus,
+      extractionConfidence: docExt.confidence,
+      extractionError: docExt.errorMessage,
+      documentMetadata: docExt.documentMetadata || {},
+      metadata: {
+        scannedDetected: docExt.scannedDetected,
+        ocrUsed: docExt.ocrUsed,
+        pageCount: docExt.pages.length,
+        pages: docExt.pages.slice(0, 25),
+        candidates: docExt.candidates,
+      },
+    };
+  }
+
+  async flexibleUploadDocuments(
+    principal: AuthenticatedPrincipal,
+    files: UploadedFilePayload[],
+    body: {
+      section?: OfficeSectionId;
+      category?: string;
+      title?: string;
+      titles?: string[] | string;
+      department?: string;
+      sourceAuthority?: string;
+      state?: string;
+      district?: string;
+      parliamentaryConstituency?: string;
+      assemblyConstituency?: string;
+      mandalOrMunicipality?: string;
+      villageOrGp?: string;
+      wardOrSecretariat?: string;
+      geographicalScope?: string;
+      reportingPeriodStart?: string;
+      reportingPeriodEnd?: string;
+      description?: string;
+      confidentiality?: string;
+    },
+  ) {
+    await this.ensureReady();
+    const list = (files || []).filter((f) => f && f.buffer?.length > 0);
+    if (!list.length) {
+      throw new BadRequestException(
+        'Select one or more files to upload (XLSX, XLS, CSV, PDF, DOCX, DOC, JPG, JPEG, PNG).',
+      );
+    }
+
+    const sectionId: OfficeSectionId = body.section || 'official_documents';
+    getSectionOrThrow(sectionId);
+    const categoryDef = body.category
+      ? getCategoryOrThrow(sectionId, body.category)
+      : getSectionOrThrow(sectionId).categories[0];
+
+    const confLevel = (CONFIDENTIALITY_LEVELS as readonly string[]).includes(
+      String(body.confidentiality || ''),
+    )
+      ? String(body.confidentiality)
+      : 'internal';
+    const isConf = confLevel === 'confidential' || confLevel === 'restricted';
+
+    // Validate geo & confidentiality permissions BEFORE storing any files
+    this.assertPrincipalCanAccessDocument(
+      principal,
+      {
+        id: 'new-doc',
+        workspace_id: principal.workspaceId,
+        is_confidential: isConf,
+        is_deleted: false,
+        assembly_constituency: body.assemblyConstituency || '',
+        mandal_or_municipality: body.mandalOrMunicipality || '',
+        village_or_gp: body.villageOrGp || '',
+        uploaded_by_user_id: principal.id,
+      },
+      { allowUnlocatedByUploader: true },
+    );
+
+    if (
+      body.reportingPeriodStart &&
+      body.reportingPeriodEnd &&
+      body.reportingPeriodStart > body.reportingPeriodEnd
+    ) {
+      throw new BadRequestException(
+        'Reporting Period Start cannot be after Reporting Period End.',
+      );
+    }
+
+    let perFileTitles: string[] = [];
+    if (Array.isArray(body.titles)) {
+      perFileTitles = body.titles.map((t) => String(t || '').trim());
+    } else if (typeof body.titles === 'string' && body.titles.trim()) {
+      try {
+        const parsedTitles = JSON.parse(body.titles);
+        if (Array.isArray(parsedTitles)) {
+          perFileTitles = parsedTitles.map((t) => String(t || '').trim());
+        }
+      } catch {
+        // ignore invalid JSON titles
+      }
+    }
+
+    const uploaded: Array<{
+      documentId: string;
+      filename: string;
+      title: string;
+      fileType: string;
+      fileSize: number;
+      processingStatus: string;
+      extractionStatus: string;
+      extractionError?: string;
+      duplicateChecksumWarning: {
+        id: string;
+        title: string;
+        uploaded_at: string;
+      } | null;
+      worksheetCount?: number;
+      totalRowsExtracted?: number;
+      candidateCount?: number;
+    }> = [];
+
+    for (let i = 0; i < list.length; i++) {
+      const file = list[i];
+      const safeName = safeFileName(file.originalname);
+      const validated = validateFlexibleUpload(
+        file.originalname || safeName,
+        file.buffer,
+        file.size || file.buffer.length,
+      );
+      const checksum = sha256Buffer(file.buffer);
+      const existingDuplicate = await this.db.query<{
+        id: string;
+        title: string;
+        uploaded_at: string;
+      }>(
+        `SELECT id, title, uploaded_at FROM mediasphere.office_data_source_documents
+         WHERE workspace_id = $1 AND file_checksum = $2
+           AND COALESCE(is_deleted, false) = false AND is_archived = false
+         LIMIT 1`,
+        [principal.workspaceId, checksum],
+      );
+
+      const defaultTitleFromFilename = safeName.replace(/\.[^.]+$/, '') || safeName;
+      const requestedTitle =
+        perFileTitles[i] ||
+        (list.length === 1 && body.title ? body.title.trim() : '') ||
+        defaultTitleFromFilename;
+
+      const extracted = await this.runFlexibleExtractionForFile({
+        fileType: validated.fileType,
+        mimeType: validated.mimeType,
+        filename: safeName,
+        buffer: file.buffer,
+        targetSection: sectionId,
+        targetCategory: categoryDef.id,
+      });
+
+      const docCategoryForTable =
+        sectionId === 'official_documents' ? categoryDef.id : 'supporting_document';
+      const meta = extracted.documentMetadata || {};
+      const docTitle = (requestedTitle || meta.title || safeName).slice(0, 240);
+      const docId = randomUUID();
+
+      await this.db.query(
+        `INSERT INTO mediasphere.office_data_source_documents (
+          id, workspace_id, section, document_category, target_section, target_category,
+          title, reference_number, issuing_authority, issuing_department, document_date,
+          state, district, parliamentary_constituency, assembly_constituency,
+          mandal_or_municipality, village_or_gp, ward_or_secretariat, geographical_scope,
+          reporting_period_start, reporting_period_end,
+          document_summary, extracted_text, extraction_status, processing_status,
+          extraction_confidence, extraction_error, original_filename, file_type, mime_type,
+          file_size, file_checksum, document_version, confidentiality,
+          is_confidential, verification_status, is_deleted, fingerprint,
+          uploaded_by, uploaded_by_user_id, metadata
+        ) VALUES (
+          $1,$2,'official_documents',$3,$4,$5,$6,$7,$8,$9,$10::date,
+          $11,$12,$13,$14,$15,$16,$17,$18,$19::date,$20::date,
+          $21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,1,$32,$33,
+          'pending_verification',false,$34,$35,$36,$37::jsonb
+        )`,
+        [
+          docId,
+          principal.workspaceId,
+          docCategoryForTable,
+          sectionId,
+          categoryDef.id,
+          docTitle,
+          meta.referenceNumber || null,
+          body.sourceAuthority || meta.issuingAuthority || null,
+          body.department || meta.issuingDepartment || null,
+          meta.documentDate || null,
+          body.state || null,
+          body.district || null,
+          body.parliamentaryConstituency || null,
+          body.assemblyConstituency || null,
+          body.mandalOrMunicipality || null,
+          body.villageOrGp || null,
+          body.wardOrSecretariat || null,
+          body.geographicalScope || null,
+          body.reportingPeriodStart || null,
+          body.reportingPeriodEnd || null,
+          body.description || meta.documentSummary || null,
+          extracted.extractedText || null,
+          extracted.extractionStatus,
+          extracted.processingStatus,
+          extracted.extractionConfidence,
+          extracted.extractionError || null,
+          safeName,
+          validated.fileType,
+          validated.mimeType,
+          file.buffer.length,
+          checksum,
+          confLevel,
+          isConf,
+          checksum.slice(0, 32),
+          principal.email,
+          principal.id,
+          JSON.stringify(extracted.metadata),
+        ],
+      );
+
+      await this.db.query(
+        `INSERT INTO mediasphere.office_data_document_blobs (document_id, data) VALUES ($1, $2)`,
+        [docId, file.buffer],
+      );
+
+      // Record Upload History entry so operators can track all flexible uploads too
+      const batchId = randomUUID();
+      await this.db.query(
+        `INSERT INTO mediasphere.office_data_upload_batches (
+          id, workspace_id, section, category, filename, file_type, file_size, file_checksum,
+          source_document_id, processing_status, total_records, imported_records,
+          failed_records, error_message, uploaded_by, uploaded_by_user_id
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,0,$13,$14,$15)`,
+        [
+          batchId,
+          principal.workspaceId,
+          sectionId,
+          categoryDef.id,
+          safeName,
+          validated.ext,
+          file.buffer.length,
+          checksum,
+          docId,
+          extracted.processingStatus,
+          Number(extracted.metadata.totalRowsExtracted || 1),
+          1,
+          extracted.extractionError || null,
+          principal.email,
+          principal.id,
+        ],
+      );
+
+      await this.recordVersionSnapshot({
+        workspaceId: principal.workspaceId,
+        entityTable: 'office_data_source_documents',
+        recordId: docId,
+        versionNumber: 1,
+        snapshot: {
+          title: docTitle,
+          targetSection: sectionId,
+          targetCategory: categoryDef.id,
+          originalFilename: safeName,
+          fileType: validated.fileType,
+          fileChecksum: checksum,
+          processingStatus: extracted.processingStatus,
+        },
+        changeSummary: 'Uploaded original office document',
+        principal,
+      });
+
+      await this.recordAudit(
+        principal,
+        'document.flexible_upload',
+        'office_data_source_documents',
+        docId,
+        {
+          filename: safeName,
+          fileType: validated.fileType,
+          targetSection: sectionId,
+          targetCategory: categoryDef.id,
+          processingStatus: extracted.processingStatus,
+        },
+      );
+
+      uploaded.push({
+        documentId: docId,
+        filename: safeName,
+        title: docTitle,
+        fileType: validated.fileType,
+        fileSize: file.buffer.length,
+        processingStatus: extracted.processingStatus,
+        extractionStatus: extracted.extractionStatus,
+        extractionError: extracted.extractionError,
+        duplicateChecksumWarning: existingDuplicate[0] || null,
+        worksheetCount:
+          typeof extracted.metadata.worksheetCount === 'number'
+            ? extracted.metadata.worksheetCount
+            : undefined,
+        totalRowsExtracted:
+          typeof extracted.metadata.totalRowsExtracted === 'number'
+            ? extracted.metadata.totalRowsExtracted
+            : undefined,
+        candidateCount: Array.isArray(extracted.metadata.candidates)
+          ? extracted.metadata.candidates.length
+          : 0,
+      });
+    }
+
+    return { uploadedCount: uploaded.length, documents: uploaded };
+  }
+
+  async listFlexibleDocuments(
+    principal: AuthenticatedPrincipal,
+    query: {
+      section?: string;
+      category?: string;
+      fileType?: string;
+      processingStatus?: string;
+      q?: string;
+      state?: string;
+      district?: string;
+      parliamentaryConstituency?: string;
+      assemblyConstituency?: string;
+      mandalOrMunicipality?: string;
+      villageOrGp?: string;
+      wardOrSecretariat?: string;
+      department?: string;
+      uploadedBy?: string;
+      workspaceId?: string;
+      dateFrom?: string;
+      dateTo?: string;
+      includeDeleted?: boolean;
+      onlyDeleted?: boolean;
+      page?: number;
+      limit?: number;
+    },
+  ) {
+    await this.ensureReady();
+    const canRestore = this.canRestoreDocuments(principal);
+    const canConf = hasPermission(principal, 'office_data.confidential');
+    const allowAllWs =
+      principal.isSuperAdmin && query.workspaceId === 'all';
+    const targetWs =
+      principal.isSuperAdmin &&
+      query.workspaceId &&
+      query.workspaceId !== 'all'
+        ? query.workspaceId.trim()
+        : principal.workspaceId;
+
+    const params: unknown[] = [];
+    const parts: string[] = [];
+    let idx = 1;
+
+    if (!allowAllWs) {
+      parts.push(`workspace_id = $${idx++}`);
+      params.push(targetWs);
+    }
+
+    if (!canConf) {
+      parts.push('is_confidential = false');
+    }
+
+    // Geographical scope enforcement (missing location stays visible ONLY to workspace-scoped users or the uploader)
+    const scope = principal.locationScope;
+    if (scope.mode === 'constituencies') {
+      if (!scope.constituencies.length) {
+        parts.push(`uploaded_by_user_id = $${idx++}`);
+        params.push(principal.id);
+      } else {
+        parts.push(
+          `(LOWER(COALESCE(assembly_constituency, '')) = ANY($${idx}::text[]) OR (COALESCE(assembly_constituency, '') = '' AND COALESCE(mandal_or_municipality, '') = '' AND COALESCE(village_or_gp, '') = '' AND uploaded_by_user_id = $${idx + 1}))`,
+        );
+        params.push(
+          scope.constituencies.map((c) => normalizePlaceKey(c)),
+          principal.id,
+        );
+        idx += 2;
+      }
+    } else if (scope.mode === 'mandals') {
+      if (!scope.mandals.length) {
+        parts.push(`uploaded_by_user_id = $${idx++}`);
+        params.push(principal.id);
+      } else {
+        parts.push(
+          `(LOWER(COALESCE(mandal_or_municipality, '')) = ANY($${idx}::text[]) OR (COALESCE(assembly_constituency, '') = '' AND COALESCE(mandal_or_municipality, '') = '' AND COALESCE(village_or_gp, '') = '' AND uploaded_by_user_id = $${idx + 1}))`,
+        );
+        params.push(
+          scope.mandals.map((m) => normalizePlaceKey(m)),
+          principal.id,
+        );
+        idx += 2;
+      }
+    } else if (scope.mode === 'villages') {
+      if (!scope.villages.length) {
+        parts.push(`uploaded_by_user_id = $${idx++}`);
+        params.push(principal.id);
+      } else {
+        parts.push(
+          `(LOWER(COALESCE(village_or_gp, '')) = ANY($${idx}::text[]) OR (COALESCE(assembly_constituency, '') = '' AND COALESCE(mandal_or_municipality, '') = '' AND COALESCE(village_or_gp, '') = '' AND uploaded_by_user_id = $${idx + 1}))`,
+        );
+        params.push(
+          scope.villages.map((v) => normalizePlaceKey(v)),
+          principal.id,
+        );
+        idx += 2;
+      }
+    } else if (scope.mode === 'records') {
+      if (!scope.recordIds.length) {
+        parts.push('1 = 0');
+      } else {
+        parts.push(`id = ANY($${idx++}::text[])`);
+        params.push(scope.recordIds);
+      }
+    }
+
+    if (canRestore && query.onlyDeleted) {
+      parts.push('COALESCE(is_deleted, false) = true');
+    } else if (canRestore && query.includeDeleted) {
+      // show both active and deleted
+    } else {
+      parts.push('COALESCE(is_deleted, false) = false');
+      parts.push('is_archived = false');
+    }
+
+    if (query.section && query.section !== 'all') {
+      parts.push(`COALESCE(target_section, section) = $${idx++}`);
+      params.push(query.section);
+    }
+    if (query.category) {
+      parts.push(`COALESCE(target_category, document_category) = $${idx++}`);
+      params.push(query.category);
+    }
+    if (query.fileType) {
+      parts.push(`LOWER(file_type) = LOWER($${idx++})`);
+      params.push(query.fileType);
+    }
+    if (query.processingStatus) {
+      parts.push(`processing_status = $${idx++}`);
+      params.push(query.processingStatus);
+    }
+    if (query.state) {
+      parts.push(`LOWER(COALESCE(state, '')) = LOWER($${idx++})`);
+      params.push(query.state.trim());
+    }
+    if (query.district) {
+      parts.push(`LOWER(COALESCE(district, '')) = LOWER($${idx++})`);
+      params.push(query.district.trim());
+    }
+    if (query.parliamentaryConstituency) {
+      parts.push(
+        `LOWER(COALESCE(parliamentary_constituency, '')) = LOWER($${idx++})`,
+      );
+      params.push(query.parliamentaryConstituency.trim());
+    }
+    if (query.assemblyConstituency) {
+      parts.push(
+        `LOWER(COALESCE(assembly_constituency, '')) = LOWER($${idx++})`,
+      );
+      params.push(query.assemblyConstituency.trim());
+    }
+    if (query.mandalOrMunicipality) {
+      parts.push(
+        `LOWER(COALESCE(mandal_or_municipality, '')) = LOWER($${idx++})`,
+      );
+      params.push(query.mandalOrMunicipality.trim());
+    }
+    if (query.villageOrGp) {
+      parts.push(`LOWER(COALESCE(village_or_gp, '')) = LOWER($${idx++})`);
+      params.push(query.villageOrGp.trim());
+    }
+    if (query.wardOrSecretariat) {
+      parts.push(`LOWER(COALESCE(ward_or_secretariat, '')) = LOWER($${idx++})`);
+      params.push(query.wardOrSecretariat.trim());
+    }
+    if (query.department) {
+      parts.push(
+        `LOWER(COALESCE(issuing_department, '')) LIKE LOWER($${idx++})`,
+      );
+      params.push(`%${query.department.trim()}%`);
+    }
+    if (query.uploadedBy) {
+      parts.push(`LOWER(COALESCE(uploaded_by, '')) LIKE LOWER($${idx++})`);
+      params.push(`%${query.uploadedBy.trim()}%`);
+    }
+    if (query.dateFrom) {
+      parts.push(`uploaded_at::date >= $${idx++}::date`);
+      params.push(query.dateFrom);
+    }
+    if (query.dateTo) {
+      parts.push(`uploaded_at::date <= $${idx++}::date`);
+      params.push(query.dateTo);
+    }
+    if (query.q && query.q.trim()) {
+      const needle = `%${query.q.trim()}%`;
+      parts.push(
+        `(COALESCE(title,'') ILIKE $${idx} OR COALESCE(original_filename,'') ILIKE $${idx} OR COALESCE(issuing_department,'') ILIKE $${idx} OR COALESCE(issuing_authority,'') ILIKE $${idx} OR COALESCE(document_summary,'') ILIKE $${idx} OR COALESCE(extracted_text,'') ILIKE $${idx} OR COALESCE(assembly_constituency,'') ILIKE $${idx})`,
+      );
+      params.push(needle);
+      idx++;
+    }
+
+    const whereSql = parts.length ? parts.join(' AND ') : '1 = 1';
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(query.limit) || 25));
+    const offset = (page - 1) * limit;
+
+    const countRes = await this.db.query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM mediasphere.office_data_source_documents WHERE ${whereSql}`,
+      params,
+    );
+    const total = Number(countRes[0]?.cnt || 0);
+
+    const rows = await this.db.query(
+      `SELECT id, workspace_id, section, document_category, target_section, target_category,
+              title, reference_number, issuing_authority, issuing_department, document_date,
+              state, district, parliamentary_constituency, assembly_constituency,
+              mandal_or_municipality, village_or_gp, ward_or_secretariat, geographical_scope,
+              reporting_period_start, reporting_period_end, document_summary,
+              extraction_status, processing_status, extraction_confidence, extraction_error,
+              original_filename, file_type, mime_type, file_size, file_checksum,
+              document_version, confidentiality, is_confidential, verification_status,
+              is_archived, archived_at, is_deleted, deleted_at, deleted_by, delete_reason,
+              restored_at, restored_by, uploaded_by, uploaded_at, created_at, updated_at,
+              LEFT(COALESCE(extracted_text, ''), 600) AS extracted_preview
+       FROM mediasphere.office_data_source_documents
+       WHERE ${whereSql}
+       ORDER BY uploaded_at DESC, updated_at DESC
+       LIMIT $${idx} OFFSET $${idx + 1}`,
+      [...params, limit, offset],
+    );
+
+    const uploadersRes = await this.db.query<{ uploaded_by: string }>(
+      allowAllWs
+        ? `SELECT DISTINCT uploaded_by FROM mediasphere.office_data_source_documents WHERE uploaded_by IS NOT NULL ORDER BY uploaded_by ASC LIMIT 100`
+        : `SELECT DISTINCT uploaded_by FROM mediasphere.office_data_source_documents WHERE workspace_id = $1 AND uploaded_by IS NOT NULL ORDER BY uploaded_by ASC LIMIT 100`,
+      allowAllWs ? [] : [targetWs],
+    );
+
+    const workspacesRes = principal.isSuperAdmin
+      ? await this.db.query<{ workspace_id: string }>(
+          `SELECT DISTINCT workspace_id FROM mediasphere.office_data_source_documents ORDER BY workspace_id ASC LIMIT 100`,
+        )
+      : [{ workspace_id: principal.workspaceId }];
+
+    return {
+      total,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+      rows: rows.map((r) => ({
+        ...toCamelRecord(r, 'office_data_source_documents'),
+        extractedPreview: r.extracted_preview ?? '',
+      })),
+      uploaders: uploadersRes.map((u) => u.uploaded_by),
+      workspaces: workspacesRes.map((w) => w.workspace_id),
+    };
+  }
+
+  async getFlexibleDocumentPreview(
+    principal: AuthenticatedPrincipal,
+    documentId: string,
+  ) {
+    await this.ensureReady();
+    const row = await this.findAuthorizedDocumentRow(principal, documentId);
+    const record = toCamelRecord(row, 'office_data_source_documents');
+    const docWs = String(row.workspace_id);
+    const fileType = String(row.file_type || '').toLowerCase();
+    const meta = ((row.metadata || {}) as Record<string, unknown>);
+    let worksheets: FlexibleWorksheetPreview[] = Array.isArray(
+      meta.worksheets,
+    )
+      ? (meta.worksheets as FlexibleWorksheetPreview[])
+      : [];
+
+    // Backfill preview on demand if spreadsheet was uploaded before flexible metadata existed
+    if (
+      (fileType === 'xlsx' || fileType === 'xls' || fileType === 'csv') &&
+      worksheets.length === 0
+    ) {
+      const blobRows = await this.db.query<{ data: Buffer }>(
+        `SELECT data FROM mediasphere.office_data_document_blobs WHERE document_id = $1 LIMIT 1`,
+        [documentId],
+      );
+      if (blobRows.length) {
+        const parsed = await extractFlexibleSpreadsheet(
+          fileType as 'xlsx' | 'xls' | 'csv',
+          blobRows[0].data,
+        );
+        worksheets = parsed.worksheets;
+      }
+    }
+
+    const fileVersions = await this.db.query(
+      `SELECT id, version_number, original_filename, file_type, mime_type, file_size,
+              file_checksum, extraction_status, processing_status, uploaded_by, created_at
+       FROM mediasphere.office_data_document_file_versions
+       WHERE workspace_id = $1 AND document_id = $2
+       ORDER BY version_number DESC`,
+      [docWs, documentId],
+    );
+
+    const metadataVersions = await this.db.query(
+      `SELECT id, version_number, snapshot, change_summary, changed_by, created_at
+       FROM mediasphere.office_data_record_versions
+       WHERE workspace_id = $1 AND entity_table = 'office_data_source_documents' AND record_id = $2
+       ORDER BY version_number DESC LIMIT 25`,
+      [docWs, documentId],
+    );
+
+    const auditLogs = await this.db.query(
+      `SELECT id, action, actor_email, actor_name, details, created_at
+       FROM mediasphere.office_data_audit_logs
+       WHERE workspace_id = $1 AND entity_table = 'office_data_source_documents' AND record_id = $2
+       ORDER BY created_at DESC LIMIT 30`,
+      [docWs, documentId],
+    );
+
+    return {
+      document: record,
+      worksheets,
+      pages: Array.isArray(meta.pages) ? meta.pages : [],
+      candidates: Array.isArray(meta.candidates) ? meta.candidates : [],
+      fileVersions,
+      metadataVersions,
+      auditLogs,
+    };
+  }
+
+  async updateFlexibleDocument(
+    principal: AuthenticatedPrincipal,
+    documentId: string,
+    body: {
+      title?: string;
+      targetSection?: OfficeSectionId;
+      targetCategory?: string;
+      issuingDepartment?: string | null;
+      issuingAuthority?: string | null;
+      state?: string | null;
+      district?: string | null;
+      parliamentaryConstituency?: string | null;
+      assemblyConstituency?: string | null;
+      mandalOrMunicipality?: string | null;
+      villageOrGp?: string | null;
+      wardOrSecretariat?: string | null;
+      geographicalScope?: string | null;
+      reportingPeriodStart?: string | null;
+      reportingPeriodEnd?: string | null;
+      documentSummary?: string | null;
+      confidentiality?: string;
+      extractedText?: string | null;
+      processingStatus?: string;
+      changeSummary?: string;
+    },
+  ) {
+    await this.ensureReady();
+    const existing = await this.findAuthorizedDocumentRow(principal, documentId);
+    if (Boolean(existing.is_deleted)) {
+      throw new BadRequestException(
+        'Cannot edit a deleted document. Restore it first.',
+      );
+    }
+
+    const docWs = String(existing.workspace_id);
+    const nextSection = (body.targetSection ||
+      existing.target_section ||
+      'official_documents') as OfficeSectionId;
+    getSectionOrThrow(nextSection);
+    const nextCategory = body.targetCategory
+      ? getCategoryOrThrow(nextSection, body.targetCategory).id
+      : String(existing.target_category || existing.document_category);
+    const nextDocCat =
+      nextSection === 'official_documents'
+        ? nextCategory
+        : String(existing.document_category || 'supporting_document');
+
+    const nextAc =
+      body.assemblyConstituency !== undefined
+        ? body.assemblyConstituency || null
+        : (existing.assembly_constituency as string | null);
+    const nextMandal =
+      body.mandalOrMunicipality !== undefined
+        ? body.mandalOrMunicipality || null
+        : (existing.mandal_or_municipality as string | null);
+    const nextVillage =
+      body.villageOrGp !== undefined
+        ? body.villageOrGp || null
+        : (existing.village_or_gp as string | null);
+    const nextConf =
+      body.confidentiality &&
+      (CONFIDENTIALITY_LEVELS as readonly string[]).includes(
+        body.confidentiality,
+      )
+        ? body.confidentiality
+        : String(existing.confidentiality || 'internal');
+    const nextIsConf = nextConf === 'confidential' || nextConf === 'restricted';
+
+    this.assertPrincipalCanAccessDocument(
+      principal,
+      {
+        id: documentId,
+        workspace_id: docWs,
+        is_confidential: nextIsConf,
+        is_deleted: false,
+        assembly_constituency: nextAc || '',
+        mandal_or_municipality: nextMandal || '',
+        village_or_gp: nextVillage || '',
+        uploaded_by_user_id: existing.uploaded_by_user_id,
+      },
+      { allowUnlocatedByUploader: true },
+    );
+
+    const nextStart =
+      body.reportingPeriodStart !== undefined
+        ? body.reportingPeriodStart || null
+        : existing.reporting_period_start;
+    const nextEnd =
+      body.reportingPeriodEnd !== undefined
+        ? body.reportingPeriodEnd || null
+        : existing.reporting_period_end;
+    if (nextStart && nextEnd && String(nextStart) > String(nextEnd)) {
+      throw new BadRequestException(
+        'Reporting Period Start cannot be after Reporting Period End.',
+      );
+    }
+
+    const allowedProc = new Set([
+      'uploaded',
+      'processing',
+      'extraction_completed',
+      'review_required',
+      'extraction_failed',
+    ]);
+    const nextProcStatus =
+      body.processingStatus && allowedProc.has(body.processingStatus)
+        ? body.processingStatus
+        : String(existing.processing_status || 'uploaded');
+
+    const nextTitle =
+      body.title !== undefined && body.title.trim()
+        ? body.title.trim().slice(0, 240)
+        : String(existing.title);
+    const nextDept =
+      body.issuingDepartment !== undefined
+        ? body.issuingDepartment || null
+        : existing.issuing_department;
+    const nextAuth =
+      body.issuingAuthority !== undefined
+        ? body.issuingAuthority || null
+        : existing.issuing_authority;
+    const nextSummary =
+      body.documentSummary !== undefined
+        ? body.documentSummary || null
+        : existing.document_summary;
+    const nextExtracted =
+      body.extractedText !== undefined
+        ? body.extractedText || null
+        : existing.extracted_text;
+    const nextVersion = Number(existing.document_version || 1) + 1;
+
+    await this.db.query(
+      `UPDATE mediasphere.office_data_source_documents
+       SET title = $3,
+           target_section = $4,
+           target_category = $5,
+           document_category = $6,
+           issuing_department = $7,
+           issuing_authority = $8,
+           state = $9,
+           district = $10,
+           parliamentary_constituency = $11,
+           assembly_constituency = $12,
+           mandal_or_municipality = $13,
+           village_or_gp = $14,
+           ward_or_secretariat = $15,
+           geographical_scope = $16,
+           reporting_period_start = $17::date,
+           reporting_period_end = $18::date,
+           document_summary = $19,
+           confidentiality = $20,
+           is_confidential = $21,
+           extracted_text = $22,
+           processing_status = $23,
+           document_version = $24,
+           updated_at = now()
+       WHERE workspace_id = $1 AND id = $2`,
+      [
+        docWs,
+        documentId,
+        nextTitle,
+        nextSection,
+        nextCategory,
+        nextDocCat,
+        nextDept,
+        nextAuth,
+        body.state !== undefined ? body.state || null : existing.state,
+        body.district !== undefined ? body.district || null : existing.district,
+        body.parliamentaryConstituency !== undefined
+          ? body.parliamentaryConstituency || null
+          : existing.parliamentary_constituency,
+        nextAc,
+        nextMandal,
+        nextVillage,
+        body.wardOrSecretariat !== undefined
+          ? body.wardOrSecretariat || null
+          : existing.ward_or_secretariat,
+        body.geographicalScope !== undefined
+          ? body.geographicalScope || null
+          : existing.geographical_scope,
+        nextStart || null,
+        nextEnd || null,
+        nextSummary,
+        nextConf,
+        nextIsConf,
+        nextExtracted,
+        nextProcStatus,
+        nextVersion,
+      ],
+    );
+
+    await this.recordVersionSnapshot({
+      workspaceId: docWs,
+      entityTable: 'office_data_source_documents',
+      recordId: documentId,
+      versionNumber: nextVersion,
+      snapshot: {
+        title: nextTitle,
+        targetSection: nextSection,
+        targetCategory: nextCategory,
+        issuingDepartment: nextDept,
+        issuingAuthority: nextAuth,
+        assemblyConstituency: nextAc,
+        documentSummary: nextSummary,
+        processingStatus: nextProcStatus,
+      },
+      changeSummary: body.changeSummary || 'Updated document details',
+      principal,
+    });
+
+    await this.recordAudit(
+      principal,
+      'document.update',
+      'office_data_source_documents',
+      documentId,
+      {
+        version: nextVersion,
+        changeSummary: body.changeSummary || 'Updated document details',
+      },
+    );
+
+    return this.getFlexibleDocumentPreview(principal, documentId);
+  }
+
+  async replaceFlexibleDocumentFile(
+    principal: AuthenticatedPrincipal,
+    documentId: string,
+    file: UploadedFilePayload | undefined,
+    notes?: string,
+  ) {
+    await this.ensureReady();
+    if (!file || !file.buffer?.length) {
+      throw new BadRequestException('Select a replacement file to upload.');
+    }
+    const existing = await this.findAuthorizedDocumentRow(principal, documentId);
+    if (Boolean(existing.is_deleted)) {
+      throw new BadRequestException(
+        'Cannot replace file on a deleted document. Restore it first.',
+      );
+    }
+
+    const docWs = String(existing.workspace_id);
+    const safeName = safeFileName(file.originalname);
+    const validated = validateFlexibleUpload(
+      file.originalname || safeName,
+      file.buffer,
+      file.size || file.buffer.length,
+    );
+    const checksum = sha256Buffer(file.buffer);
+    const prevVersion = Number(existing.document_version || 1);
+    const nextVersion = prevVersion + 1;
+
+    // Archive existing binary version before overwriting active blob
+    const existingBlob = await this.db.query<{ data: Buffer }>(
+      `SELECT data FROM mediasphere.office_data_document_blobs WHERE document_id = $1 LIMIT 1`,
+      [documentId],
+    );
+    if (existingBlob.length) {
+      await this.db.query(
+        `INSERT INTO mediasphere.office_data_document_file_versions (
+          id, workspace_id, document_id, version_number, original_filename,
+          file_type, mime_type, file_size, file_checksum, extracted_text,
+          extraction_status, processing_status, metadata, file_data, uploaded_by
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15)`,
+        [
+          randomUUID(),
+          docWs,
+          documentId,
+          prevVersion,
+          existing.original_filename,
+          existing.file_type,
+          existing.mime_type,
+          existing.file_size,
+          existing.file_checksum,
+          existing.extracted_text || null,
+          existing.extraction_status || null,
+          existing.processing_status || null,
+          JSON.stringify(existing.metadata || {}),
+          existingBlob[0].data,
+          String(existing.uploaded_by || principal.email),
+        ],
+      );
+    }
+
+    const targetSection = (existing.target_section ||
+      existing.section ||
+      'official_documents') as OfficeSectionId;
+    const targetCategory = String(
+      existing.target_category || existing.document_category || 'supporting_document',
+    );
+    const extracted = await this.runFlexibleExtractionForFile({
+      fileType: validated.fileType,
+      mimeType: validated.mimeType,
+      filename: safeName,
+      buffer: file.buffer,
+      targetSection,
+      targetCategory,
+    });
+
+    await this.db.query(
+      `INSERT INTO mediasphere.office_data_document_blobs (document_id, data)
+       VALUES ($1, $2)
+       ON CONFLICT (document_id) DO UPDATE SET data = EXCLUDED.data, created_at = now()`,
+      [documentId, file.buffer],
+    );
+
+    await this.db.query(
+      `UPDATE mediasphere.office_data_source_documents
+       SET original_filename = $3,
+           file_type = $4,
+           mime_type = $5,
+           file_size = $6,
+           file_checksum = $7,
+           extracted_text = $8,
+           extraction_status = $9,
+           processing_status = $10,
+           extraction_confidence = $11,
+           extraction_error = $12,
+           metadata = $13::jsonb,
+           document_version = $14,
+           fingerprint = $15,
+           updated_at = now()
+       WHERE workspace_id = $1 AND id = $2`,
+      [
+        docWs,
+        documentId,
+        safeName,
+        validated.fileType,
+        validated.mimeType,
+        file.buffer.length,
+        checksum,
+        extracted.extractedText || null,
+        extracted.extractionStatus,
+        extracted.processingStatus,
+        extracted.extractionConfidence,
+        extracted.extractionError || null,
+        JSON.stringify(extracted.metadata),
+        nextVersion,
+        checksum.slice(0, 32),
+      ],
+    );
+
+    await this.recordVersionSnapshot({
+      workspaceId: docWs,
+      entityTable: 'office_data_source_documents',
+      recordId: documentId,
+      versionNumber: nextVersion,
+      snapshot: {
+        originalFilename: safeName,
+        fileType: validated.fileType,
+        fileSize: file.buffer.length,
+        fileChecksum: checksum,
+        processingStatus: extracted.processingStatus,
+      },
+      changeSummary:
+        notes?.trim() || `Replaced original file with ${safeName} (v${nextVersion})`,
+      principal,
+    });
+
+    await this.recordAudit(
+      principal,
+      'document.replace_file',
+      'office_data_source_documents',
+      documentId,
+      {
+        previousFilename: existing.original_filename,
+        newFilename: safeName,
+        version: nextVersion,
+        notes: notes || null,
+      },
+    );
+
+    return this.getFlexibleDocumentPreview(principal, documentId);
+  }
+
+  async softDeleteFlexibleDocument(
+    principal: AuthenticatedPrincipal,
+    documentId: string,
+    reason?: string,
+  ) {
+    await this.ensureReady();
+    const existing = await this.findAuthorizedDocumentRow(principal, documentId);
+    if (Boolean(existing.is_deleted)) {
+      return { deleted: true, alreadyDeleted: true, documentId };
+    }
+    const docWs = String(existing.workspace_id);
+
+    await this.db.query(
+      `UPDATE mediasphere.office_data_source_documents
+       SET is_deleted = true,
+           deleted_at = now(),
+           deleted_by = $3,
+           deleted_by_user_id = $4,
+           delete_reason = $5,
+           updated_at = now()
+       WHERE workspace_id = $1 AND id = $2`,
+      [docWs, documentId, principal.email, principal.id, reason || null],
+    );
+
+    // Exclude records derived exclusively from this document from future active views / reports
+    const linked = await this.db.query<{
+      entity_table: string;
+      record_id: string;
+    }>(
+      `SELECT DISTINCT entity_table, record_id
+       FROM mediasphere.office_data_record_sources
+       WHERE workspace_id = $1 AND source_document_id = $2`,
+      [docWs, documentId],
+    );
+
+    for (const ref of linked) {
+      if (
+        !ALLOWED_TABLES.has(ref.entity_table as EntityTable) ||
+        ref.entity_table === 'office_data_source_documents'
+      ) {
+        continue;
+      }
+      const otherActive = await this.db.query<{ cnt: string }>(
+        `SELECT COUNT(*)::text AS cnt
+         FROM mediasphere.office_data_record_sources s
+         LEFT JOIN mediasphere.office_data_source_documents d ON d.id = s.source_document_id
+         WHERE s.workspace_id = $1 AND s.entity_table = $2 AND s.record_id = $3
+           AND COALESCE(s.source_document_id, '') <> $4
+           AND COALESCE(d.is_deleted, false) = false`,
+        [docWs, ref.entity_table, ref.record_id, documentId],
+      );
+      if (Number(otherActive[0]?.cnt || 0) === 0) {
+        const tbl = assertSafeTable(ref.entity_table);
+        await this.db.query(
+          `UPDATE mediasphere.${tbl}
+           SET is_archived = true,
+               archived_at = COALESCE(archived_at, now()),
+               attributes = COALESCE(attributes, '{}'::jsonb) || jsonb_build_object('deletedByDocumentId', $3::text),
+               updated_at = now()
+           WHERE workspace_id = $1 AND id = $2 AND is_archived = false`,
+          [docWs, ref.record_id, documentId],
+        );
+      }
+    }
+
+    await this.recordAudit(
+      principal,
+      'document.soft_delete',
+      'office_data_source_documents',
+      documentId,
+      {
+        filename: existing.original_filename,
+        title: existing.title,
+        reason: reason || null,
+      },
+    );
+
+    return { deleted: true, documentId };
+  }
+
+  async restoreFlexibleDocument(
+    principal: AuthenticatedPrincipal,
+    documentId: string,
+    reason?: string,
+  ) {
+    await this.ensureReady();
+    if (!this.canRestoreDocuments(principal)) {
+      throw new ForbiddenException(
+        'Administrator permission required to restore deleted documents.',
+      );
+    }
+    const existing = await this.findAuthorizedDocumentRow(principal, documentId);
+    const docWs = String(existing.workspace_id);
+
+    await this.db.query(
+      `UPDATE mediasphere.office_data_source_documents
+       SET is_deleted = false,
+           restored_at = now(),
+           restored_by = $3,
+           updated_at = now()
+       WHERE workspace_id = $1 AND id = $2`,
+      [docWs, documentId, principal.email],
+    );
+
+    // Restore any structured records that were archived exclusively due to deleting this document
+    for (const tbl of ALLOWED_TABLES) {
+      if (tbl === 'office_data_source_documents') continue;
+      await this.db.query(
+        `UPDATE mediasphere.${tbl}
+         SET is_archived = false,
+             archived_at = NULL,
+             attributes = attributes - 'deletedByDocumentId',
+             updated_at = now()
+         WHERE workspace_id = $1 AND is_archived = true
+           AND attributes->>'deletedByDocumentId' = $2`,
+        [docWs, documentId],
+      );
+    }
+
+    await this.recordAudit(
+      principal,
+      'document.restore',
+      'office_data_source_documents',
+      documentId,
+      {
+        filename: existing.original_filename,
+        title: existing.title,
+        reason: reason || null,
+      },
+    );
+
+    return this.getFlexibleDocumentPreview(principal, documentId);
+  }
+
+  async downloadDocumentFileVersion(
+    principal: AuthenticatedPrincipal,
+    documentId: string,
+    versionNumber: number,
+  ): Promise<{ filename: string; mimeType: string; data: Buffer }> {
+    await this.ensureReady();
+    const docRow = await this.findAuthorizedDocumentRow(principal, documentId);
+    const docWs = String(docRow.workspace_id);
+    if (Number(docRow.document_version || 1) === versionNumber) {
+      return this.downloadSourceDocument(principal, documentId);
+    }
+    const rows = await this.db.query<{
+      original_filename: string;
+      mime_type: string;
+      file_data: Buffer;
+    }>(
+      `SELECT original_filename, mime_type, file_data
+       FROM mediasphere.office_data_document_file_versions
+       WHERE workspace_id = $1 AND document_id = $2 AND version_number = $3
+       LIMIT 1`,
+      [docWs, documentId, versionNumber],
+    );
+    if (!rows.length) {
+      throw new NotFoundException(`Document file version ${versionNumber} not found.`);
+    }
+    return {
+      filename: safeFileName(rows[0].original_filename),
+      mimeType: rows[0].mime_type || 'application/octet-stream',
+      data: rows[0].file_data,
     };
   }
 
@@ -2879,21 +4244,31 @@ export class OfficeDataService implements OnModuleInit {
     const enriched = await Promise.all(
       result.rows.map(async (row) => {
         const sources = await this.db.query(
-          `SELECT source_type, source_authority, source_document_id, original_filename, worksheet_name, excel_row_number, pdf_page_number, created_at
-           FROM mediasphere.office_data_record_sources
-           WHERE workspace_id = $1 AND entity_table = $2 AND record_id = $3
-           ORDER BY created_at DESC`,
+          `SELECT s.source_type, s.source_authority, s.source_document_id, s.original_filename,
+                  s.worksheet_name, s.excel_row_number, s.pdf_page_number, s.created_at,
+                  COALESCE(d.is_deleted, false) AS doc_deleted
+           FROM mediasphere.office_data_record_sources s
+           LEFT JOIN mediasphere.office_data_source_documents d
+             ON d.workspace_id = s.workspace_id AND d.id = s.source_document_id
+           WHERE s.workspace_id = $1 AND s.entity_table = $2 AND s.record_id = $3
+           ORDER BY s.created_at DESC`,
           [principal.workspaceId, row.entityTable, row.id],
         );
-        return { ...row, sources };
+        const docLinks = sources.filter((s) => Boolean(s.source_document_id));
+        const hasOnlyDeletedSources =
+          docLinks.length > 0 && docLinks.every((s) => s.doc_deleted === true);
+        if (hasOnlyDeletedSources) return null;
+        return { ...row, sources: sources.filter((s) => s.doc_deleted !== true) };
       }),
     );
 
+    const activeEnriched = enriched.filter(Boolean);
+
     return {
-      total: result.total,
+      total: activeEnriched.length,
       page: result.page,
       limit: result.limit,
-      rows: enriched,
+      rows: activeEnriched,
     };
   }
 

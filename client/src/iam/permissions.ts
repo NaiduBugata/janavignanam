@@ -27,7 +27,8 @@ export function isSensitivePerm(permId: string): boolean {
     permId.startsWith("iam.") ||
     permId === "schedule.share_whatsapp" ||
     permId === "office_data.verify" ||
-    permId === "office_data.archive"
+    permId === "office_data.archive" ||
+    permId === "office_data.documents.restore"
   ) {
     return true;
   }

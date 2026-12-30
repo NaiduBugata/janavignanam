@@ -5,28 +5,29 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
+  FileText,
   LogOut,
+  Plus,
   RefreshCw,
   ShieldAlert,
   Table2,
-  Plus,
   Upload,
 } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { ForcePasswordChangeModal } from "@/iam/ForcePasswordChangeModal";
 import { hasPerm } from "@/iam/permissions";
 import { PermissionsProvider } from "@/iam/PermissionsContext";
-import { DocumentUploadPanel } from "./DocumentUploadPanel";
 import { DynamicManualForm } from "./DynamicManualForm";
+import { FlexibleUploadPanel } from "./FlexibleUploadPanel";
 import { officeDataApi } from "./officeDataApi";
 import {
   OfficeDataUploadLayout,
   type PortalNavView,
 } from "./OfficeDataUploadLayout";
 import type { OfficeDataCatalog } from "./officeDataTypes";
-import { SpreadsheetUploadPanel } from "./SpreadsheetUploadPanel";
 import { StoredRecordsPanel } from "./StoredRecordsPanel";
 import { UploadHistoryPanel } from "./UploadHistoryPanel";
+import { UploadedDocumentsPanel } from "./UploadedDocumentsPanel";
 
 type PortalSession = {
   id?: string;
@@ -52,8 +53,7 @@ type AuthState =
   | "request_failed"
   | "authenticated";
 
-type SectionTab = "upload" | "manual" | "records";
-type UploadKind = "spreadsheet" | "document";
+type SectionTab = "upload" | "documents" | "manual" | "records";
 
 const PORTAL_SESSION_KEY = "janavignanam.office_portal.session";
 
@@ -634,9 +634,8 @@ function PortalWorkspace({
     "constituency_location",
   );
   const [activeTab, setActiveTab] = useState<SectionTab>(
-    canUpload ? "upload" : "records",
+    canUpload ? "upload" : "documents",
   );
-  const [uploadKind, setUploadKind] = useState<UploadKind>("spreadsheet");
   const [selectedCategory, setSelectedCategory] = useState("");
   const [refreshSignal, setRefreshSignal] = useState(0);
 
@@ -731,8 +730,7 @@ function PortalWorkspace({
     setActiveView(view);
     setSelectedCategory("");
     if (view !== "upload_history") {
-      setActiveTab(canUpload ? "upload" : "records");
-      setUploadKind(view === "official_documents" ? "document" : "spreadsheet");
+      setActiveTab(canUpload ? "upload" : "documents");
     }
   };
 
@@ -777,6 +775,18 @@ function PortalWorkspace({
                   Upload Files
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => setActiveTab("documents")}
+                className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium ${
+                  activeTab === "documents"
+                    ? "border-[#1e3a5f] bg-[#1e3a5f] text-white"
+                    : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                <FileText className="size-3.5" />
+                Uploaded Documents
+              </button>
               {canCreate && currentSection.id !== "official_documents" && (
                 <button
                   type="button"
@@ -807,55 +817,25 @@ function PortalWorkspace({
           </div>
 
           {activeTab === "upload" && canUpload && (
-            <div className="space-y-4">
-              {currentSection.id !== "official_documents" && (
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setUploadKind("spreadsheet")}
-                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
-                      uploadKind === "spreadsheet"
-                        ? "border-[#1e3a5f] bg-[#1e3a5f]/10 text-[#1e3a5f]"
-                        : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                    }`}
-                  >
-                    Excel / CSV Upload
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setUploadKind("document")}
-                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
-                      uploadKind === "document"
-                        ? "border-[#1e3a5f] bg-[#1e3a5f]/10 text-[#1e3a5f]"
-                        : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                    }`}
-                  >
-                    PDF / Supporting Document Upload
-                  </button>
-                </div>
-              )}
+            <FlexibleUploadPanel
+              token={session.token}
+              catalog={catalog}
+              section={currentSection}
+              categoryId={effectiveCategory}
+              onCategoryChange={setSelectedCategory}
+              onUploaded={triggerRefresh}
+              onOpenDocuments={() => setActiveTab("documents")}
+            />
+          )}
 
-              {uploadKind === "spreadsheet" &&
-              currentSection.id !== "official_documents" ? (
-                <SpreadsheetUploadPanel
-                  token={session.token}
-                  section={currentSection}
-                  categoryId={effectiveCategory}
-                  geography={catalog.geography}
-                  departments={catalog.departments}
-                  onCategoryChange={setSelectedCategory}
-                  onCommitted={triggerRefresh}
-                />
-              ) : (
-                <DocumentUploadPanel
-                  token={session.token}
-                  catalog={catalog}
-                  section={currentSection}
-                  categoryId={effectiveCategory}
-                  onCommitted={triggerRefresh}
-                />
-              )}
-            </div>
+          {activeTab === "documents" && (
+            <UploadedDocumentsPanel
+              token={session.token}
+              catalog={catalog}
+              sectionId={currentSection.id}
+              refreshSignal={refreshSignal}
+              onMutated={triggerRefresh}
+            />
           )}
 
           {activeTab === "manual" && canCreate && (

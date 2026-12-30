@@ -257,6 +257,24 @@ export const EXTRA_PERMISSIONS: readonly PermissionDefinition[] = [
     description: 'Inspect active login sessions within the workspace.',
     sensitive: true,
   },
+  {
+    id: 'office_data.documents.delete',
+    module: 'office_data',
+    action: 'delete',
+    label: 'Office Data: Soft-Delete Documents',
+    description:
+      'Soft-delete authorized uploaded documents in Office Data Upload Portal without permanently erasing audit history.',
+    sensitive: false,
+  },
+  {
+    id: 'office_data.documents.restore',
+    module: 'office_data',
+    action: 'approve',
+    label: 'Office Data: Restore Deleted Documents',
+    description:
+      'Restore soft-deleted Office Data documents and inspect deleted document history.',
+    sensitive: true,
+  },
 ];
 
 const SENSITIVE_ACTIONS = new Set<PermissionAction>([
@@ -287,7 +305,8 @@ export function isSensitivePermission(permissionId: string): boolean {
   if (permissionId === 'schedule.share_whatsapp') return true;
   if (
     permissionId === 'office_data.verify' ||
-    permissionId === 'office_data.archive'
+    permissionId === 'office_data.archive' ||
+    permissionId === 'office_data.documents.restore'
   ) {
     return true;
   }
@@ -496,6 +515,7 @@ export const SYSTEM_ROLE_PRESETS: readonly SystemRolePreset[] = [
       'office_data.upload',
       'office_data.create',
       'office_data.update',
+      'office_data.documents.delete',
       'office_data.export',
     ],
     isSystem: true,

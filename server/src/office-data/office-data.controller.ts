@@ -10,10 +10,11 @@ import {
   Req,
   Res,
   UploadedFile,
+  UploadedFiles,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
+import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import {
   RequireAnyPermission,
@@ -483,6 +484,237 @@ export class OfficeDataController {
     const out = await this.officeData.downloadSourceDocument(
       req.iamPrincipal!,
       documentId,
+    );
+    res.setHeader('Content-Type', out.mimeType);
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${out.filename}"`,
+    );
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(out.data);
+  }
+
+  @Post('documents/flexible-upload')
+  @RequirePermissions('office_data.upload')
+  @UseInterceptors(
+    FilesInterceptor('files', 15, {
+      limits: { fileSize: MAX_OFFICE_UPLOAD_BYTES },
+    }),
+  )
+  flexibleUploadDocuments(
+    @Req() req: IamAuthenticatedRequest,
+    @UploadedFiles() files: UploadedFilePayload[] | undefined,
+    @Body()
+    body: {
+      section?: OfficeSectionId;
+      category?: string;
+      title?: string;
+      titles?: string[] | string;
+      department?: string;
+      sourceAuthority?: string;
+      state?: string;
+      district?: string;
+      parliamentaryConstituency?: string;
+      assemblyConstituency?: string;
+      mandalOrMunicipality?: string;
+      villageOrGp?: string;
+      wardOrSecretariat?: string;
+      geographicalScope?: string;
+      reportingPeriodStart?: string;
+      reportingPeriodEnd?: string;
+      description?: string;
+      confidentiality?: string;
+    },
+  ) {
+    return this.officeData.flexibleUploadDocuments(
+      req.iamPrincipal!,
+      files || [],
+      body,
+    );
+  }
+
+  @Get('documents')
+  @RequirePermissions('office_data.view')
+  listFlexibleDocuments(
+    @Req() req: IamAuthenticatedRequest,
+    @Query('section') section?: string,
+    @Query('category') category?: string,
+    @Query('fileType') fileType?: string,
+    @Query('processingStatus') processingStatus?: string,
+    @Query('q') q?: string,
+    @Query('state') state?: string,
+    @Query('district') district?: string,
+    @Query('parliamentaryConstituency') parliamentaryConstituency?: string,
+    @Query('assemblyConstituency') assemblyConstituency?: string,
+    @Query('mandalOrMunicipality') mandalOrMunicipality?: string,
+    @Query('villageOrGp') villageOrGp?: string,
+    @Query('wardOrSecretariat') wardOrSecretariat?: string,
+    @Query('department') department?: string,
+    @Query('uploadedBy') uploadedBy?: string,
+    @Query('workspaceId') workspaceId?: string,
+    @Query('dateFrom') dateFrom?: string,
+    @Query('dateTo') dateTo?: string,
+    @Query('includeDeleted') includeDeleted?: string,
+    @Query('onlyDeleted') onlyDeleted?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.officeData.listFlexibleDocuments(req.iamPrincipal!, {
+      section,
+      category,
+      fileType,
+      processingStatus,
+      q,
+      state,
+      district,
+      parliamentaryConstituency,
+      assemblyConstituency,
+      mandalOrMunicipality,
+      villageOrGp,
+      wardOrSecretariat,
+      department,
+      uploadedBy,
+      workspaceId,
+      dateFrom,
+      dateTo,
+      includeDeleted: includeDeleted === 'true',
+      onlyDeleted: onlyDeleted === 'true',
+      page: page ? Number(page) : 1,
+      limit: limit ? Number(limit) : 25,
+    });
+  }
+
+  @Get('documents/:documentId/preview')
+  @RequirePermissions('office_data.view')
+  getDocumentPreview(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('documentId') documentId: string,
+  ) {
+    return this.officeData.getFlexibleDocumentPreview(
+      req.iamPrincipal!,
+      documentId,
+    );
+  }
+
+  @Get('documents/:documentId/inline')
+  @RequirePermissions('office_data.view')
+  async inlinePreviewDocument(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('documentId') documentId: string,
+    @Res() res: Response,
+  ) {
+    const out = await this.officeData.downloadSourceDocument(
+      req.iamPrincipal!,
+      documentId,
+    );
+    res.setHeader('Content-Type', out.mimeType);
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="${out.filename}"`,
+    );
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(out.data);
+  }
+
+  @Patch('documents/:documentId')
+  @RequirePermissions('office_data.update')
+  updateDocument(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('documentId') documentId: string,
+    @Body()
+    body: {
+      title?: string;
+      targetSection?: OfficeSectionId;
+      targetCategory?: string;
+      issuingDepartment?: string | null;
+      issuingAuthority?: string | null;
+      state?: string | null;
+      district?: string | null;
+      parliamentaryConstituency?: string | null;
+      assemblyConstituency?: string | null;
+      mandalOrMunicipality?: string | null;
+      villageOrGp?: string | null;
+      wardOrSecretariat?: string | null;
+      geographicalScope?: string | null;
+      reportingPeriodStart?: string | null;
+      reportingPeriodEnd?: string | null;
+      documentSummary?: string | null;
+      confidentiality?: string;
+      extractedText?: string | null;
+      processingStatus?: string;
+      changeSummary?: string;
+    },
+  ) {
+    return this.officeData.updateFlexibleDocument(
+      req.iamPrincipal!,
+      documentId,
+      body,
+    );
+  }
+
+  @Post('documents/:documentId/replace')
+  @RequirePermissions('office_data.upload', 'office_data.update')
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: MAX_OFFICE_UPLOAD_BYTES } }),
+  )
+  replaceDocumentFile(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('documentId') documentId: string,
+    @UploadedFile() file: UploadedFilePayload | undefined,
+    @Body() body: { notes?: string },
+  ) {
+    return this.officeData.replaceFlexibleDocumentFile(
+      req.iamPrincipal!,
+      documentId,
+      file,
+      body?.notes,
+    );
+  }
+
+  @Post('documents/:documentId/delete')
+  @RequireAnyPermission('office_data.documents.delete', 'office_data.archive')
+  softDeleteDocument(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('documentId') documentId: string,
+    @Body() body: { reason?: string },
+  ) {
+    return this.officeData.softDeleteFlexibleDocument(
+      req.iamPrincipal!,
+      documentId,
+      body?.reason,
+    );
+  }
+
+  @Post('documents/:documentId/restore')
+  @RequireAnyPermission('office_data.documents.restore', 'office_data.archive')
+  restoreDocument(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('documentId') documentId: string,
+    @Body() body: { reason?: string },
+  ) {
+    return this.officeData.restoreFlexibleDocument(
+      req.iamPrincipal!,
+      documentId,
+      body?.reason,
+    );
+  }
+
+  @Get('documents/:documentId/versions/:versionNumber/download')
+  @RequirePermissions('office_data.view')
+  async downloadDocumentVersion(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('documentId') documentId: string,
+    @Param('versionNumber') versionNumber: string,
+    @Res() res: Response,
+  ) {
+    const ver = Number(versionNumber);
+    if (!Number.isFinite(ver) || ver < 1) {
+      throw new BadRequestException('Invalid version number.');
+    }
+    const out = await this.officeData.downloadDocumentFileVersion(
+      req.iamPrincipal!,
+      documentId,
+      ver,
     );
     res.setHeader('Content-Type', out.mimeType);
     res.setHeader(

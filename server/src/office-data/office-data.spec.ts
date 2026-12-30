@@ -19,12 +19,14 @@ import { OfficeDataController } from './office-data.controller';
 import { OfficeDataExtractorService } from './office-data.extractor';
 import { OfficeDataService } from './office-data.service';
 import {
+  extractFlexibleSpreadsheet,
   normalizeMonetaryValue,
   normalizeOfficeDate,
   parseSpreadsheetBuffer,
   sanitizeExportCell,
   suggestColumnMapping,
   validateDocumentUpload,
+  validateFlexibleUpload,
   validateSpreadsheetUpload,
 } from './office-data.parsers';
 import {
@@ -163,43 +165,47 @@ function createOfficeSqlMock() {
           workspace_id: params[1],
           section: 'official_documents',
           document_category: params[2],
-          title: params[3],
-          reference_number: params[4],
-          issuing_authority: params[5],
-          issuing_department: params[6],
-          document_date: params[7],
-          sender: params[8],
-          official_recipient: params[9],
-          subject: params[10],
-          state: params[11],
-          district: params[12],
-          parliamentary_constituency: params[13],
-          assembly_constituency: params[14],
-          mandal_or_municipality: params[15],
-          village_or_gp: params[16],
-          ward_or_secretariat: params[17],
-          geographical_scope: params[18],
-          related_reference: params[19],
-          document_summary: params[20],
-          extracted_text: params[21],
-          extraction_status: params[22],
-          extraction_confidence: params[23],
-          extraction_error: params[24],
-          original_filename: params[25],
-          file_type: params[26],
-          mime_type: params[27],
-          file_size: params[28],
-          file_checksum: params[29],
-          source_url: params[30],
+          target_section: params[3],
+          target_category: params[4],
+          title: params[5],
+          reference_number: params[6],
+          issuing_authority: params[7],
+          issuing_department: params[8],
+          document_date: params[9],
+          sender: params[10],
+          official_recipient: params[11],
+          subject: params[12],
+          state: params[13],
+          district: params[14],
+          parliamentary_constituency: params[15],
+          assembly_constituency: params[16],
+          mandal_or_municipality: params[17],
+          village_or_gp: params[18],
+          ward_or_secretariat: params[19],
+          geographical_scope: params[20],
+          related_reference: params[21],
+          document_summary: params[22],
+          extracted_text: params[23],
+          extraction_status: params[24],
+          processing_status: params[25],
+          extraction_confidence: params[26],
+          extraction_error: params[27],
+          original_filename: params[28],
+          file_type: params[29],
+          mime_type: params[30],
+          file_size: params[31],
+          file_checksum: params[32],
+          source_url: params[33],
           document_version: 1,
-          confidentiality: params[31],
-          is_confidential: params[32],
+          confidentiality: params[34],
+          is_confidential: params[35],
           verification_status: 'pending_verification',
           is_archived: false,
-          fingerprint: params[33],
-          uploaded_by: params[34],
-          uploaded_by_user_id: params[35],
-          metadata: JSON.parse(String(params[36] || '{}')),
+          is_deleted: false,
+          fingerprint: params[36],
+          uploaded_by: params[37],
+          uploaded_by_user_id: params[38],
+          metadata: JSON.parse(String(params[39] || '{}')),
           created_at: new Date(),
           updated_at: new Date(),
           uploaded_at: new Date(),
@@ -1029,11 +1035,15 @@ describe('OfficeData Integration, IAM Scoping, Conflicts & Extraction', () => {
       'office_data.upload',
       'office_data.create',
       'office_data.update',
+      'office_data.documents.delete',
       'office_data.export',
     ]);
     expect(operatorPreset!.permissions).not.toContain('dashboard.view');
     expect(operatorPreset!.permissions).not.toContain('office_data.verify');
     expect(operatorPreset!.permissions).not.toContain('office_data.archive');
+    expect(operatorPreset!.permissions).not.toContain(
+      'office_data.documents.restore',
+    );
     expect(operatorPreset!.permissions).not.toContain('office_data.confidential');
 
     principalsByToken['tok-operator'] = makePrincipal({
@@ -1076,5 +1086,52 @@ describe('OfficeData Integration, IAM Scoping, Conflicts & Extraction', () => {
       .set('Authorization', 'Bearer tok-operator')
       .send({ archive: true })
       .expect(403);
+  });
+
+  it('extracts arbitrary non-template multi-sheet & multi-table Excel files and retains failed .xls/.doc extractions safely', async () => {
+    // 1. Custom non-template Excel with 2 sheets, extra columns, shifted header, and 2 tables separated by a blank row
+    const wb = new ExcelJS.Workbook();
+    const sheet1 = wb.addWorksheet('CustomSummary');
+    sheet1.addRow(['MP Office Custom Register — Non-Template']);
+    sheet1.addRow(['Sl No', 'Custom Village Label', 'Custom Fund Ref', 'Extra Notes Column']);
+    sheet1.addRow([1, 'Rompicherla', 'REF-01', 'Note A']);
+    sheet1.addRow([]);
+    sheet1.addRow(['Second Table Header']);
+    sheet1.addRow(['Item Code', 'Item Title', 'Remark']);
+    sheet1.addRow(['T2-1', 'Handpump Repair', 'Completed']);
+    const sheet2 = wb.addWorksheet('ExtraSheet');
+    sheet2.addRow(['Officer', 'Phone']);
+    sheet2.addRow(['Mandal Officer', '08647-222222']);
+    const xlsxBuf = Buffer.from(await wb.xlsx.writeBuffer());
+
+    const validatedXlsx = validateFlexibleUpload('custom_register.xlsx', xlsxBuf, xlsxBuf.length);
+    expect(validatedXlsx.fileType).toBe('xlsx');
+
+    const extracted = await extractFlexibleSpreadsheet('xlsx', xlsxBuf);
+    expect(extracted.status).toBe('completed');
+    expect(extracted.worksheets).toHaveLength(2);
+    expect(extracted.worksheets[0].name).toBe('CustomSummary');
+    expect(extracted.worksheets[0].headers).toContain('Extra Notes Column');
+    expect(extracted.worksheets[0].tables.length).toBeGreaterThanOrEqual(2);
+    expect(extracted.worksheets[1].name).toBe('ExtraSheet');
+
+    // 2. Validates .doc (RTF), .jpg, .png and rejects disguised .exe
+    const rtfDoc = Buffer.from('{\\rtf1\\ansi Government Order GO 99 Sanctioned }', 'utf8');
+    expect(validateFlexibleUpload('order.doc', rtfDoc, rtfDoc.length).fileType).toBe('doc');
+
+    const jpegStub = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    expect(validateFlexibleUpload('photo.jpeg', jpegStub, jpegStub.length).fileType).toBe('image');
+
+    const exeHeader = Buffer.from('MZ\x90\x00test', 'latin1');
+    expect(() => validateFlexibleUpload('bad.doc', exeHeader, exeHeader.length)).toThrow();
+
+    // 3. Binary legacy OLE .xls: validates cleanly and reports extraction_failed without throwing
+    const biffStub = Buffer.from([
+      0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0x00, 0x00, 0x00, 0x00,
+    ]);
+    expect(validateFlexibleUpload('legacy_office.xls', biffStub, biffStub.length).fileType).toBe('xls');
+    const failedBiff = await extractFlexibleSpreadsheet('xls', biffStub);
+    expect(failedBiff.status).toBe('failed');
+    expect(failedBiff.errorMessage).toContain('stored securely');
   });
 });

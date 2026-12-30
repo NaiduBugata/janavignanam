@@ -240,6 +240,93 @@ export function validateDocumentUpload(
   );
 }
 
+export type FlexibleUploadFileType =
+  | 'xlsx'
+  | 'xls'
+  | 'csv'
+  | 'pdf'
+  | 'docx'
+  | 'doc'
+  | 'image';
+
+export interface FlexibleWorksheetTable {
+  tableIndex: number;
+  title?: string;
+  headerRowNumber: number;
+  headers: string[];
+  rows: Array<{ rowNumber: number; values: Record<string, string> }>;
+}
+
+export interface FlexibleWorksheetPreview {
+  name: string;
+  headerRowIndex: number;
+  headers: string[];
+  totalRows: number;
+  rows: Array<{ rowNumber: number; values: Record<string, string> }>;
+  tables: FlexibleWorksheetTable[];
+}
+
+export interface FlexibleSpreadsheetExtraction {
+  fileType: 'xlsx' | 'xls' | 'csv';
+  status: 'completed' | 'partial' | 'failed';
+  errorMessage?: string;
+  worksheets: FlexibleWorksheetPreview[];
+  extractedText: string;
+}
+
+export function validateFlexibleUpload(
+  filename: string,
+  buffer: Buffer,
+  size: number,
+): {
+  ext: string;
+  fileType: FlexibleUploadFileType;
+  mimeType: string;
+} {
+  if (!buffer || !buffer.length) {
+    throw new BadRequestException('Uploaded file is empty.');
+  }
+  if (size > MAX_OFFICE_UPLOAD_BYTES) {
+    throw new BadRequestException('File exceeds maximum 15 MB limit.');
+  }
+  const ext = fileExt(filename);
+  if (EXECUTABLE_EXTENSIONS.has(ext) || hasExecutableMagic(buffer)) {
+    throw new BadRequestException('Executable files are not permitted.');
+  }
+  if (ext === 'xlsx' || ext === 'xls' || ext === 'csv') {
+    const res = validateSpreadsheetUpload(filename, buffer, size);
+    return { ext: res.ext, fileType: res.ext, mimeType: res.mimeType };
+  }
+  if (ext === 'doc') {
+    const head = buffer.subarray(0, 16);
+    const isOle = head
+      .subarray(0, 8)
+      .equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]));
+    const headStr = buffer.subarray(0, 256).toString('utf8').trimStart().toLowerCase();
+    const isRtfOrMarkup =
+      headStr.startsWith('{\\rtf') ||
+      headStr.includes('<html') ||
+      headStr.includes('<?xml') ||
+      !buffer.subarray(0, 512).includes(0x00);
+    if (!isOle && !isRtfOrMarkup) {
+      throw new BadRequestException('The file is not a valid .doc document.');
+    }
+    return { ext: 'doc', fileType: 'doc', mimeType: 'application/msword' };
+  }
+  if (
+    ext === 'pdf' ||
+    ext === 'docx' ||
+    ext === 'jpg' ||
+    ext === 'jpeg' ||
+    ext === 'png'
+  ) {
+    return validateDocumentUpload(filename, buffer, size);
+  }
+  throw new BadRequestException(
+    'Unsupported file format. Allowed formats: XLSX, XLS, CSV, PDF, DOCX, DOC, JPG, JPEG, PNG.',
+  );
+}
+
 function cleanCell(raw: unknown): string {
   if (raw == null) return '';
   return String(raw)
@@ -1093,6 +1180,251 @@ export function formatIndianRupees(amount: number | null | undefined): string {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
+}
+
+function deduplicateHeaders(rawHeaders: string[]): string[] {
+  const seen = new Map<string, number>();
+  return rawHeaders.map((h, idx) => {
+    const base = cleanCell(h) || `Column_${idx + 1}`;
+    const count = (seen.get(base) || 0) + 1;
+    seen.set(base, count);
+    return count > 1 ? `${base} (${count})` : base;
+  });
+}
+
+function splitMatrixIntoTables(
+  matrix: Array<{ rowNumber: number; cells: string[] }>,
+): FlexibleWorksheetTable[] {
+  const segments: Array<Array<{ rowNumber: number; cells: string[] }>> = [];
+  let current: Array<{ rowNumber: number; cells: string[] }> = [];
+  for (const row of matrix) {
+    const trimmed = row.cells.map((c) => cleanCell(c));
+    if (!trimmed.some(Boolean)) {
+      if (current.length) {
+        segments.push(current);
+        current = [];
+      }
+      continue;
+    }
+    current.push({ rowNumber: row.rowNumber, cells: trimmed });
+  }
+  if (current.length) segments.push(current);
+
+  const tables: FlexibleWorksheetTable[] = [];
+  segments.forEach((seg, idx) => {
+    if (!seg.length) return;
+    let title: string | undefined;
+    let headerIdx = detectHeaderRowIndex(seg.map((r) => r.cells));
+    const firstNonEmpty = seg[0].cells.filter(Boolean);
+    if (seg.length > 1 && firstNonEmpty.length === 1 && headerIdx === 0) {
+      title = firstNonEmpty[0];
+      headerIdx = 1;
+    }
+    const headerRow = seg[headerIdx] || seg[0];
+    const headers = deduplicateHeaders(headerRow.cells);
+    const dataRows = seg.slice(headerIdx + 1).map((r) => {
+      const values: Record<string, string> = {};
+      headers.forEach((h, cIdx) => {
+        values[h] = cleanCell(r.cells[cIdx] ?? '');
+      });
+      return { rowNumber: r.rowNumber, values };
+    });
+    tables.push({
+      tableIndex: idx + 1,
+      title,
+      headerRowNumber: headerRow.rowNumber,
+      headers,
+      rows: dataRows,
+    });
+  });
+
+  return tables;
+}
+
+/**
+ * Extracts all worksheets, custom columns, non-template headers, and multiple tables
+ * from any XLSX/XLS/CSV document without rejecting or forcing a predefined template.
+ */
+export async function extractFlexibleSpreadsheet(
+  ext: 'xlsx' | 'xls' | 'csv',
+  buffer: Buffer,
+): Promise<FlexibleSpreadsheetExtraction> {
+  const MAX_STORED_ROWS_PER_SHEET = 1500;
+  try {
+    const sheetMatrices: Array<{
+      name: string;
+      rawMatrix: Array<{ rowNumber: number; cells: string[] }>;
+    }> = [];
+
+    if (ext === 'csv') {
+      const rows = parseCsvMatrix(buffer.toString('utf8'));
+      sheetMatrices.push({
+        name: 'CSV',
+        rawMatrix: rows.map((cells, idx) => ({ rowNumber: idx + 1, cells })),
+      });
+    } else if (ext === 'xls') {
+      const rawText = buffer.toString('utf8');
+      const lower = rawText.toLowerCase();
+      if (lower.includes('<table') || lower.includes('<tr')) {
+        const $ = load(rawText);
+        $('table').each((tableIdx, table) => {
+          const rows: Array<{ rowNumber: number; cells: string[] }> = [];
+          $(table)
+            .find('tr')
+            .each((rIdx, tr) => {
+              const cells = $(tr)
+                .find('th, td')
+                .map((_, cell) => cleanCell($(cell).text()))
+                .get();
+              rows.push({ rowNumber: rIdx + 1, cells });
+            });
+          if (rows.some((r) => r.cells.some(Boolean))) {
+            sheetMatrices.push({
+              name: `Table_${tableIdx + 1}`,
+              rawMatrix: rows,
+            });
+          }
+        });
+      } else if (lower.includes('<workbook') && lower.includes('<worksheet')) {
+        const $ = load(rawText, { xml: true });
+        $('Worksheet, ss\\:Worksheet').each((idx, ws) => {
+          const wsName =
+            $(ws).attr('ss:Name') || $(ws).attr('Name') || `Sheet_${idx + 1}`;
+          const rows: Array<{ rowNumber: number; cells: string[] }> = [];
+          $(ws)
+            .find('Row, ss\\:Row')
+            .each((rIdx, rowEl) => {
+              const cells = $(rowEl)
+                .find('Cell, ss\\:Cell')
+                .map((_, cell) => cleanCell($(cell).text()))
+                .get();
+              rows.push({ rowNumber: rIdx + 1, cells });
+            });
+          sheetMatrices.push({ name: wsName, rawMatrix: rows });
+        });
+      } else if (!buffer.subarray(0, 512).includes(0x00)) {
+        const rows = parseCsvMatrix(rawText);
+        sheetMatrices.push({
+          name: 'Sheet1',
+          rawMatrix: rows.map((cells, idx) => ({ rowNumber: idx + 1, cells })),
+        });
+      } else {
+        // Legacy binary BIFF8 .xls: retain original file cleanly, report partial/failed extraction safely
+        return {
+          fileType: 'xls',
+          status: 'failed',
+          errorMessage:
+            'Legacy binary .xls file stored securely. Automatic table extraction requires .xlsx or .csv; original .xls remains downloadable.',
+          worksheets: [],
+          extractedText: '',
+        };
+      }
+    } else {
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
+      for (const sheet of workbook.worksheets) {
+        if (sheet.state === 'hidden' || sheet.state === 'veryHidden') continue;
+        const rows: Array<{ rowNumber: number; cells: string[] }> = [];
+        const maxCols = Math.max(sheet.columnCount || 1, 1);
+        const totalSheetRows = sheet.rowCount || 0;
+        for (let r = 1; r <= totalSheetRows; r++) {
+          const row = sheet.getRow(r);
+          const rowCols = Math.max(row.cellCount || 1, maxCols);
+          const cells: string[] = [];
+          for (let col = 1; col <= rowCols; col++) {
+            cells.push(cleanCell(excelCellText(row.getCell(col).value)));
+          }
+          rows.push({ rowNumber: r, cells });
+        }
+        sheetMatrices.push({ name: sheet.name, rawMatrix: rows });
+      }
+    }
+
+    const worksheets: FlexibleWorksheetPreview[] = [];
+    const textChunks: string[] = [];
+
+    for (const item of sheetMatrices) {
+      const nonEmpty = item.rawMatrix.filter((r) =>
+        r.cells.some((c) => cleanCell(c) !== ''),
+      );
+      if (!nonEmpty.length) {
+        worksheets.push({
+          name: item.name,
+          headerRowIndex: 0,
+          headers: [],
+          totalRows: 0,
+          rows: [],
+          tables: [],
+        });
+        continue;
+      }
+
+      const detectedIdx = detectHeaderRowIndex(nonEmpty.map((r) => r.cells));
+      const maxColWidth = Math.max(
+        ...nonEmpty.map((r) => r.cells.length),
+        nonEmpty[detectedIdx]?.cells.length || 0,
+      );
+      const paddedHeaders: string[] = [];
+      for (let i = 0; i < maxColWidth; i++) {
+        paddedHeaders.push(nonEmpty[detectedIdx]?.cells[i] || '');
+      }
+      const headers = deduplicateHeaders(paddedHeaders);
+      const dataRows = nonEmpty.slice(detectedIdx + 1).map((r) => {
+        const values: Record<string, string> = {};
+        headers.forEach((h, colIdx) => {
+          values[h] = cleanCell(r.cells[colIdx] ?? '');
+        });
+        return { rowNumber: r.rowNumber, values };
+      });
+      const tables = splitMatrixIntoTables(item.rawMatrix);
+
+      worksheets.push({
+        name: item.name,
+        headerRowIndex: detectedIdx,
+        headers,
+        totalRows: dataRows.length,
+        rows: dataRows.slice(0, MAX_STORED_ROWS_PER_SHEET),
+        tables: tables.map((t) => ({
+          ...t,
+          rows: t.rows.slice(0, MAX_STORED_ROWS_PER_SHEET),
+        })),
+      });
+
+      const sampleLines = dataRows
+        .slice(0, 60)
+        .map(
+          (r) =>
+            `Row ${r.rowNumber}: ${Object.entries(r.values)
+              .filter(([, v]) => v !== '')
+              .map(([k, v]) => `${k}=${v}`)
+              .join(' | ')}`,
+        )
+        .join('\n');
+      textChunks.push(
+        `[Worksheet: ${item.name}] (${dataRows.length} rows)\nColumns: ${headers.join(', ')}\n${sampleLines}`,
+      );
+    }
+
+    const totalRowsExtracted = worksheets.reduce(
+      (sum, w) => sum + w.totalRows,
+      0,
+    );
+    return {
+      fileType: ext,
+      status: totalRowsExtracted > 0 ? 'completed' : 'partial',
+      worksheets,
+      extractedText: textChunks.join('\n\n').slice(0, 60000),
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      fileType: ext,
+      status: 'failed',
+      errorMessage: `Spreadsheet stored safely, but automatic parsing encountered an issue: ${msg}`,
+      worksheets: [],
+      extractedText: '',
+    };
+  }
 }
 
 export function getCategoryDef(categoryId: string): OfficeCategoryDefinition | undefined {

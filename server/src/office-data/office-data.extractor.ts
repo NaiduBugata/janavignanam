@@ -159,7 +159,7 @@ export class OfficeDataExtractorService {
 
   async extractFromDocument(input: {
     buffer: Buffer;
-    fileType: 'pdf' | 'docx' | 'image';
+    fileType: 'pdf' | 'docx' | 'doc' | 'image';
     mimeType: string;
     filename: string;
     targetSection?: OfficeSectionId;
@@ -172,6 +172,8 @@ export class OfficeDataExtractorService {
 
       if (input.fileType === 'docx') {
         pages = await this.extractDocx(input.buffer);
+      } else if (input.fileType === 'doc') {
+        pages = await this.extractDoc(input.buffer);
       } else if (input.fileType === 'image') {
         scannedDetected = true;
         const ocrText = await this.ocrImageBuffer(input.buffer, input.mimeType);
@@ -319,6 +321,87 @@ export class OfficeDataExtractorService {
     ];
   }
 
+  /**
+   * Safely extracts readable text from .doc files (RTF, Word HTML/XML, plain text, or OLE2 UTF-16LE/ASCII runs)
+   * without executing macros or embedded scripts.
+   */
+  private async extractDoc(buffer: Buffer): Promise<ExtractedPageContent[]> {
+    const headStr = buffer.subarray(0, 256).toString('utf8').trimStart();
+    if (headStr.toLowerCase().startsWith('{\\rtf')) {
+      const stripped = buffer
+        .toString('latin1')
+        .replace(/\\par[d]?/g, '\n')
+        .replace(/\\tab/g, ' ')
+        .replace(/\\'([0-9a-fA-F]{2})/g, (_, hex) =>
+          String.fromCharCode(parseInt(hex, 16)),
+        )
+        .replace(/\\[a-zA-Z]+-?\d* ?/g, '')
+        .replace(/[{}]/g, '')
+        .replace(/\r?\n\s+/g, '\n')
+        .trim();
+      return [{ pageNumber: 1, text: stripped, isScanned: false, tables: [] }];
+    }
+    const lowerHead = headStr.toLowerCase();
+    if (lowerHead.includes('<html') || lowerHead.includes('<body') || lowerHead.includes('<?xml')) {
+      const $ = load(buffer.toString('utf8'));
+      $('script, style').remove();
+      const tables: string[][][] = [];
+      $('table').each((_, tbl) => {
+        const rows: string[][] = [];
+        $(tbl)
+          .find('tr')
+          .each((__, tr) => {
+            const cells = $(tr)
+              .find('th, td')
+              .map((___, c) => $(c).text().replace(/\s+/g, ' ').trim())
+              .get();
+            if (cells.some(Boolean)) rows.push(cells);
+          });
+        if (rows.length) tables.push(rows);
+      });
+      const text = $('body').text().replace(/\s+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+      return [{ pageNumber: 1, text, isScanned: false, tables }];
+    }
+    // OLE2 binary .doc or plain text: extract printable UTF-16LE / ASCII runs cleanly
+    const isOle =
+      buffer.length >= 8 &&
+      buffer
+        .subarray(0, 8)
+        .equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]));
+    if (!isOle && !buffer.subarray(0, 512).includes(0x00)) {
+      return [
+        {
+          pageNumber: 1,
+          text: buffer.toString('utf8').trim(),
+          isScanned: false,
+          tables: [],
+        },
+      ];
+    }
+    // Bounded safe printable run extraction from binary .doc (up to first 2 MB)
+    const slice = buffer.subarray(0, Math.min(buffer.length, 2 * 1024 * 1024));
+    const runs: string[] = [];
+    const asciiMatches = slice.toString('latin1').match(/[\x20-\x7e\r\n\t]{12,}/g) || [];
+    for (const m of asciiMatches) {
+      const clean = m.replace(/\s+/g, ' ').trim();
+      if (
+        clean.length >= 12 &&
+        !/^(Microsoft|Root Entry|WordDocument|1Table|0Table|SummaryInformation|CompObj|Times New Roman|Calibri)/i.test(clean) &&
+        /[a-zA-Z]{3}/.test(clean)
+      ) {
+        runs.push(clean);
+      }
+    }
+    return [
+      {
+        pageNumber: 1,
+        text: runs.join('\n').slice(0, 50000),
+        isScanned: false,
+        tables: [],
+      },
+    ];
+  }
+
   private async extractPdf(buffer: Buffer): Promise<{
     pages: ExtractedPageContent[];
     scannedDetected: boolean;
@@ -439,12 +522,18 @@ export class OfficeDataExtractorService {
     if (groqText) return groqText;
     try {
       const tesseract = await import('tesseract.js');
-      const worker = await tesseract.createWorker('eng');
+      const worker = await tesseract.createWorker('eng', undefined, {
+        errorHandler: (err) => {
+          this.logger.warn(
+            `Tesseract worker error suppressed cleanly: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        },
+      });
       try {
         const res = await worker.recognize(buffer);
         return (res.data.text || '').trim();
       } finally {
-        await worker.terminate();
+        await worker.terminate().catch(() => undefined);
       }
     } catch (err) {
       this.logger.warn(

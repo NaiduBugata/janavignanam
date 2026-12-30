@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import {
+  FileText,
   KeyRound,
   LayoutGrid,
   MapPin,
@@ -8,6 +9,7 @@ import {
   ShieldPlus,
   Users,
 } from "lucide-react";
+import { UploadedDocumentsPanel } from "@/office-data/UploadedDocumentsPanel";
 import { IamAuditTab } from "./IamAuditTab";
 import { IamErrorBoundary } from "./IamErrorBoundary";
 import { IamLocationsTab } from "./IamLocationsTab";
@@ -24,6 +26,7 @@ type IamSectionId =
   | "roles"
   | "permissions"
   | "locations"
+  | "office_documents"
   | "audit"
   | "sessions";
 
@@ -66,6 +69,12 @@ export function IamPage({ token }: { token: string }) {
         label: "Location Access",
         icon: MapPin,
         allowed: hasPermission("iam.locations.manage"),
+      },
+      {
+        id: "office_documents",
+        label: "Office Data Documents",
+        icon: FileText,
+        allowed: hasPermission("office_data.view"),
       },
       {
         id: "audit",
@@ -176,6 +185,11 @@ export function IamPage({ token }: { token: string }) {
             onSelectUserId={setSelectedUserId}
             canManage={hasPermission("iam.locations.manage")}
           />
+        ) : null}
+        {currentTab === "office_documents" ? (
+          <div className="office-data-portal">
+            <UploadedDocumentsPanel token={token} adminMode={true} />
+          </div>
         ) : null}
         {currentTab === "audit" ? <IamAuditTab token={token} /> : null}
         {currentTab === "sessions" ? (

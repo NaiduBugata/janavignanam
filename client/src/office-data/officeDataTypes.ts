@@ -224,6 +224,169 @@ export interface UploadBatchHistoryItem {
   linked_records_count: number;
 }
 
+export type DocumentProcessingStatus =
+  | "uploaded"
+  | "processing"
+  | "extraction_completed"
+  | "review_required"
+  | "extraction_failed";
+
+export interface FlexibleWorksheetTable {
+  tableIndex: number;
+  title?: string;
+  headerRowNumber: number;
+  headers: string[];
+  rows: Array<{ rowNumber: number; values: Record<string, string> }>;
+}
+
+export interface FlexibleWorksheetPreview {
+  name: string;
+  headerRowIndex: number;
+  headers: string[];
+  totalRows: number;
+  rows: Array<{ rowNumber: number; values: Record<string, string> }>;
+  tables: FlexibleWorksheetTable[];
+}
+
+export interface FlexibleUploadedDocumentItem {
+  documentId: string;
+  filename: string;
+  title: string;
+  fileType: string;
+  fileSize: number;
+  processingStatus: DocumentProcessingStatus;
+  extractionStatus: string;
+  extractionError?: string;
+  duplicateChecksumWarning: { id: string; title: string; uploaded_at: string } | null;
+  worksheetCount?: number;
+  totalRowsExtracted?: number;
+  candidateCount?: number;
+}
+
+export interface OfficeDocumentItem {
+  id: string;
+  workspaceId: string;
+  section: OfficeSectionId;
+  targetSection?: OfficeSectionId;
+  targetCategory?: string;
+  documentCategory?: string;
+  title: string;
+  originalFilename: string;
+  fileType: string;
+  mimeType: string;
+  fileSize: number;
+  fileChecksum: string;
+  documentVersion: number;
+  issuingDepartment?: string | null;
+  issuingAuthority?: string | null;
+  state?: string | null;
+  district?: string | null;
+  parliamentaryConstituency?: string | null;
+  assemblyConstituency?: string | null;
+  mandalOrMunicipality?: string | null;
+  villageOrGp?: string | null;
+  wardOrSecretariat?: string | null;
+  geographicalScope?: string | null;
+  reportingPeriodStart?: string | null;
+  reportingPeriodEnd?: string | null;
+  documentSummary?: string | null;
+  extractedText?: string | null;
+  extractedPreview?: string;
+  extractionStatus?: string;
+  processingStatus: DocumentProcessingStatus | string;
+  extractionError?: string | null;
+  confidentiality: string;
+  verificationStatus: string;
+  uploadedBy: string;
+  uploadedAt: string;
+  updatedAt: string;
+  isDeleted?: boolean;
+  deletedAt?: string | null;
+  deletedBy?: string | null;
+  deleteReason?: string | null;
+  restoredAt?: string | null;
+  restoredBy?: string | null;
+}
+
+export interface DocumentPreviewResponse {
+  document: OfficeDocumentItem;
+  worksheets: FlexibleWorksheetPreview[];
+  pages: Array<{
+    pageNumber: number;
+    text: string;
+    isScanned: boolean;
+    tables: string[][][];
+  }>;
+  candidates: ExtractedCandidate[];
+  fileVersions: Array<{
+    id: string;
+    version_number: number;
+    original_filename: string;
+    file_type: string;
+    mime_type: string;
+    file_size: number;
+    file_checksum: string;
+    processing_status: string;
+    uploaded_by: string;
+    created_at: string;
+  }>;
+  metadataVersions: Array<{
+    id: string;
+    version_number: number;
+    snapshot: Record<string, unknown>;
+    change_summary: string;
+    changed_by: string;
+    created_at: string;
+  }>;
+  auditLogs: Array<{
+    id: string;
+    action: string;
+    actor_email: string;
+    actor_name: string;
+    details: Record<string, unknown>;
+    created_at: string;
+  }>;
+}
+
+export function formatFileSize(bytes?: number | null): string {
+  if (!bytes || !Number.isFinite(bytes)) return "—";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function formatProcessingLabel(status?: string): string {
+  switch (status) {
+    case "uploaded":
+      return "Uploaded";
+    case "processing":
+      return "Processing";
+    case "extraction_completed":
+      return "Extraction completed";
+    case "review_required":
+      return "Review required";
+    case "extraction_failed":
+      return "Extraction failed";
+    default:
+      return status || "Uploaded";
+  }
+}
+
+export function processingBadgeClass(status?: string): string {
+  switch (status) {
+    case "extraction_completed":
+      return "bg-emerald-500/15 text-emerald-700 border-emerald-500/30";
+    case "review_required":
+      return "bg-amber-500/15 text-amber-800 border-amber-500/30";
+    case "extraction_failed":
+      return "bg-rose-500/15 text-rose-700 border-rose-500/30";
+    case "processing":
+      return "bg-sky-500/15 text-sky-700 border-sky-500/30";
+    default:
+      return "bg-slate-100 text-slate-700 border-slate-300";
+  }
+}
+
 export function formatInrDisplay(value: unknown): string {
   if (value === null || value === undefined || value === "") return "—";
   const num = Number(value);
