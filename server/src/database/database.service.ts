@@ -158,10 +158,12 @@ export function describeDbError(err: unknown): string {
 @Injectable()
 export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(DatabaseService.name);
-  private pool: (SqlPool & {
-    end: () => Promise<void>;
-    connect?: () => Promise<RawPoolClient>;
-  }) | null = null;
+  private pool:
+    | (SqlPool & {
+        end: () => Promise<void>;
+        connect?: () => Promise<RawPoolClient>;
+      })
+    | null = null;
   private connected = false;
   private connectPromise: Promise<void> | null = null;
   private reconnectPromise: Promise<boolean> | null = null;

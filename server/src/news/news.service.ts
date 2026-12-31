@@ -461,7 +461,9 @@ export class NewsService implements OnModuleInit {
   }> {
     const docs = await this.constituencyDocs();
     const articles = docs.map((doc) => this.normalizeArticle(doc));
-    const problems = articles.filter((article) => isGrievanceOrProblem(article));
+    const problems = articles.filter((article) =>
+      isGrievanceOrProblem(article),
+    );
     const counts = new Map<string, number>();
     for (const article of problems) {
       const name = article.category || 'Other';

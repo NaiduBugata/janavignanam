@@ -2,9 +2,6 @@ import { useCallback, useEffect, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import {
   AlertTriangle,
-  ChevronRight,
-  Eye,
-  EyeOff,
   FileText,
   LogOut,
   Plus,
@@ -14,6 +11,14 @@ import {
   Upload,
 } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
+import {
+  clearAuthSession,
+  isOfficePortalOnlyUser,
+  readAuthSession,
+  resolveLandingRouteForUser,
+  saveAuthSession,
+  type AuthSession,
+} from "@/lib/authSession";
 import { ForcePasswordChangeModal } from "@/iam/ForcePasswordChangeModal";
 import { hasPerm } from "@/iam/permissions";
 import { PermissionsProvider } from "@/iam/PermissionsContext";
@@ -29,19 +34,7 @@ import { StoredRecordsPanel } from "./StoredRecordsPanel";
 import { UploadHistoryPanel } from "./UploadHistoryPanel";
 import { UploadedDocumentsPanel } from "./UploadedDocumentsPanel";
 
-type PortalSession = {
-  id?: string;
-  token: string;
-  email: string;
-  name: string;
-  role?: string;
-  roleName?: string;
-  workspaceId?: string;
-  effectivePermissions?: string[];
-  mustChangePassword?: boolean;
-  isProtectedOwner?: boolean;
-  isSuperAdmin?: boolean;
-};
+type PortalSession = AuthSession;
 
 type AuthState =
   | "initializing"
@@ -54,31 +47,6 @@ type AuthState =
   | "authenticated";
 
 type SectionTab = "upload" | "documents" | "manual" | "records";
-
-const PORTAL_SESSION_KEY = "janavignanam.office_portal.session";
-
-function readPortalSession(): PortalSession | null {
-  try {
-    const raw = JSON.parse(
-      localStorage.getItem(PORTAL_SESSION_KEY) ?? "null",
-    ) as PortalSession | null;
-    return raw?.token ? raw : null;
-  } catch {
-    return null;
-  }
-}
-
-function savePortalSession(next: PortalSession | null): void {
-  try {
-    if (!next) {
-      localStorage.removeItem(PORTAL_SESSION_KEY);
-    } else {
-      localStorage.setItem(PORTAL_SESSION_KEY, JSON.stringify(next));
-    }
-  } catch {
-    // ignore storage errors
-  }
-}
 
 function classifyFetchError(err: unknown): {
   state: "session_expired" | "backend_unavailable" | "request_failed";
@@ -119,277 +87,37 @@ function classifyFetchError(err: unknown): {
 }
 
 export function OfficeDataUploadLoginPage() {
-  const navigate = useNavigate();
   const location = useLocation();
   const routeState = (location.state || {}) as { notice?: string };
+  const existing = readAuthSession();
 
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState(routeState.notice || "");
-  const [loading, setLoading] = useState(false);
-  const [checkingExisting, setCheckingExisting] = useState(() =>
-    Boolean(readPortalSession()?.token),
-  );
-  const [firstLoginSession, setFirstLoginSession] =
-    useState<PortalSession | null>(null);
-
-  useEffect(() => {
-    const stored = readPortalSession();
-    if (!stored?.token) {
-      setCheckingExisting(false);
-      return;
+  if (existing?.token) {
+    if (
+      Array.isArray(existing.effectivePermissions) &&
+      !hasPerm(existing.effectivePermissions, "office_data.view")
+    ) {
+      return <Navigate to={resolveLandingRouteForUser(existing)} replace />;
     }
-    let cancelled = false;
-    api<PortalSession>("/api/workspace/me", {
-      token: stored.token,
-      timeoutMs: 10000,
-    })
-      .then((me) => {
-        if (cancelled) return;
-        const refreshed: PortalSession = {
-          ...stored,
-          id: me.id ?? stored.id,
-          email: me.email ?? stored.email,
-          name: me.name ?? stored.name,
-          role: me.role ?? stored.role,
-          roleName: me.roleName ?? stored.roleName,
-          workspaceId: me.workspaceId ?? stored.workspaceId,
-          effectivePermissions: Array.isArray(me.effectivePermissions)
-            ? me.effectivePermissions
-            : stored.effectivePermissions,
-          mustChangePassword: Boolean(me.mustChangePassword),
-          isProtectedOwner: Boolean(me.isProtectedOwner),
-          isSuperAdmin: Boolean(me.isSuperAdmin),
-        };
-        savePortalSession(refreshed);
-        if (refreshed.mustChangePassword) {
-          setFirstLoginSession(refreshed);
-          return;
-        }
-        navigate("/office-data-upload", { replace: true });
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        savePortalSession(null);
-        if (
-          err instanceof ApiError &&
-          err.status === 403 &&
-          err.code === "PASSWORD_CHANGE_REQUIRED"
-        ) {
-          setFirstLoginSession({ ...stored, mustChangePassword: true });
-          return;
-        }
-        if (err instanceof ApiError && err.status === 401) {
-          setNotice("Your previous session expired. Please sign in again.");
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setCheckingExisting(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [navigate]);
-
-  if (firstLoginSession) {
-    return (
-      <div className="office-data-portal min-h-screen bg-slate-50">
-        <ForcePasswordChangeModal
-          token={firstLoginSession.token}
-          email={firstLoginSession.email}
-          name={firstLoginSession.name}
-          onSignOut={() => {
-            savePortalSession(null);
-            setFirstLoginSession(null);
-          }}
-          onSuccess={({ token: freshToken, user: freshUser }) => {
-            const updated: PortalSession = {
-              id: freshUser.id,
-              token: freshToken,
-              email: freshUser.email,
-              name: freshUser.name,
-              role: freshUser.role,
-              roleName: freshUser.roleName,
-              workspaceId: freshUser.workspaceId,
-              effectivePermissions: freshUser.effectivePermissions,
-              mustChangePassword: false,
-              isProtectedOwner: freshUser.isProtectedOwner,
-              isSuperAdmin: freshUser.isSuperAdmin,
-            };
-            savePortalSession(updated);
-            navigate("/office-data-upload", { replace: true });
-          }}
-        />
-      </div>
-    );
+    return <Navigate to="/office-data-upload" replace />;
   }
 
-  const handleSubmit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setError("");
-    setNotice("");
-    setLoading(true);
-    try {
-      const res = await api<{ token: string; user: PortalSession }>(
-        "/api/workspace/login",
-        {
-          method: "POST",
-          body: { email: email.trim(), password },
-          timeoutMs: 15000,
-        },
-      );
-      const saved: PortalSession = {
-        id: res.user.id,
-        token: res.token,
-        email: res.user.email,
-        name: res.user.name,
-        role: res.user.role,
-        roleName: res.user.roleName,
-        workspaceId: res.user.workspaceId,
-        effectivePermissions: res.user.effectivePermissions,
-        mustChangePassword: res.user.mustChangePassword,
-        isProtectedOwner: res.user.isProtectedOwner,
-        isSuperAdmin: res.user.isSuperAdmin,
-      };
-      savePortalSession(saved);
-      if (saved.mustChangePassword) {
-        setFirstLoginSession(saved);
-        return;
-      }
-      navigate("/office-data-upload", { replace: true });
-    } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message);
-      } else {
-        setError(
-          "Unable to reach the authentication service. Please check your connection and retry.",
-        );
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
-
   return (
-    <div className="office-data-portal flex min-h-screen items-center justify-center bg-slate-50 p-6 text-slate-900">
-      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
-        <div className="mb-7 flex items-center gap-3">
-          <div className="flex size-12 items-center justify-center rounded-xl bg-[#1e3a5f] font-display text-lg font-bold text-white">
-            JV
-          </div>
-          <div>
-            <h1 className="font-display text-xl font-semibold text-slate-900">
-              JanaVignanam
-            </h1>
-            <p className="text-xs font-medium text-[#b45309]">
-              Office Data Upload Portal
-            </p>
-          </div>
-        </div>
-
-        <h2 className="font-display text-2xl font-semibold text-slate-900">
-          Authorized Sign In
-        </h2>
-        <p className="mt-1 text-sm text-slate-500">
-          Sign in to upload and manage official MP office records.
-        </p>
-
-        {notice && (
-          <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-            {notice}
-          </div>
-        )}
-
-        {checkingExisting ? (
-          <div className="mt-6 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
-            Checking existing session…
-          </div>
-        ) : (
-          <form
-            data-portal-login="office-data-upload"
-            onSubmit={(event) => void handleSubmit(event)}
-            className="mt-6 space-y-4"
-          >
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-slate-700">
-                Email or Username
-              </label>
-              <input
-                type="email"
-                value={email}
-                onChange={(event) => setEmail(event.target.value)}
-                required
-                autoComplete="username"
-                className="h-11 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 outline-none focus:border-[#1e3a5f] focus:ring-2 focus:ring-[#1e3a5f]/20"
-                placeholder="operator@domain.gov.in"
-              />
-            </div>
-
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-slate-700">
-                Password
-              </label>
-              <div className="relative">
-                <input
-                  type={showPassword ? "text" : "password"}
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  minLength={8}
-                  required
-                  autoComplete="current-password"
-                  className="h-11 w-full rounded-lg border border-slate-200 bg-white px-3 pr-10 text-sm text-slate-900 outline-none focus:border-[#1e3a5f] focus:ring-2 focus:ring-[#1e3a5f]/20"
-                  placeholder="Enter password (8+ characters)"
-                />
-                <button
-                  type="button"
-                  aria-label={showPassword ? "Hide password" : "Show password"}
-                  onClick={() => setShowPassword((c) => !c)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                >
-                  {showPassword ? (
-                    <EyeOff className="size-4" />
-                  ) : (
-                    <Eye className="size-4" />
-                  )}
-                </button>
-              </div>
-            </div>
-
-            {error && (
-              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-                {error}
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-[#1e3a5f] font-medium text-white hover:bg-[#172e4c] disabled:opacity-60"
-            >
-              {loading ? "Signing in…" : "Sign In"}
-              {loading ? null : <ChevronRight className="size-4" />}
-            </button>
-
-            <p className="pt-2 text-center text-xs text-slate-500">
-              Forgot password? Contact your workspace administrator to issue a
-              secure password reset through IAM.
-            </p>
-          </form>
-        )}
-      </div>
-    </div>
+    <Navigate
+      to="/"
+      replace
+      state={{
+        returnTo: "/office-data-upload",
+        ...(routeState.notice ? { notice: routeState.notice } : {}),
+      }}
+    />
   );
 }
 
 export function OfficeDataUploadPortal() {
   const navigate = useNavigate();
-  const [session, setSession] = useState<PortalSession | null>(
-    readPortalSession,
-  );
+  const [session, setSession] = useState<PortalSession | null>(readAuthSession);
   const [authState, setAuthState] = useState<AuthState>(() =>
-    readPortalSession()?.token ? "initializing" : "unauthenticated",
+    readAuthSession()?.token ? "initializing" : "unauthenticated",
   );
   const [authError, setAuthError] = useState("");
   const [authAttempt, setAuthAttempt] = useState(0);
@@ -397,14 +125,14 @@ export function OfficeDataUploadPortal() {
   const signOut = useCallback(
     (notice?: string) => {
       const tok = session?.token;
-      savePortalSession(null);
+      clearAuthSession();
       setSession(null);
       if (tok) {
         void api("/api/workspace/logout", { method: "POST", token: tok }).catch(
           () => {},
         );
       }
-      navigate("/office-data-upload/login", {
+      navigate("/", {
         replace: true,
         state: notice ? { notice } : undefined,
       });
@@ -413,7 +141,7 @@ export function OfficeDataUploadPortal() {
   );
 
   useEffect(() => {
-    const current = readPortalSession();
+    const current = readAuthSession();
     if (!current?.token) {
       setSession(null);
       setAuthState("unauthenticated");
@@ -445,7 +173,7 @@ export function OfficeDataUploadPortal() {
           isProtectedOwner: Boolean(me.isProtectedOwner),
           isSuperAdmin: Boolean(me.isSuperAdmin),
         };
-        savePortalSession(next);
+        saveAuthSession(next);
         setSession(next);
 
         if (next.mustChangePassword) {
@@ -464,14 +192,14 @@ export function OfficeDataUploadPortal() {
           err.code === "PASSWORD_CHANGE_REQUIRED"
         ) {
           const next = { ...current, mustChangePassword: true, effectivePermissions: [] };
-          savePortalSession(next);
+          saveAuthSession(next);
           setSession(next);
           setAuthState("password_change_required");
           return;
         }
         const classified = classifyFetchError(err);
         if (classified.state === "session_expired") {
-          savePortalSession(null);
+          clearAuthSession();
           setSession(null);
           setAuthError(classified.message);
           setAuthState("session_expired");
@@ -489,9 +217,12 @@ export function OfficeDataUploadPortal() {
   if (authState === "unauthenticated" || authState === "session_expired") {
     return (
       <Navigate
-        to="/office-data-upload/login"
+        to="/"
         replace
-        state={authError ? { notice: authError } : undefined}
+        state={{
+          returnTo: "/office-data-upload",
+          ...(authError ? { notice: authError } : {}),
+        }}
       />
     );
   }
@@ -563,7 +294,7 @@ export function OfficeDataUploadPortal() {
               isProtectedOwner: freshUser.isProtectedOwner,
               isSuperAdmin: freshUser.isSuperAdmin,
             };
-            savePortalSession(updated);
+            saveAuthSession(updated);
             setSession(updated);
             if (!hasPerm(updated.effectivePermissions, "office_data.view")) {
               setAuthState("access_denied");
@@ -577,6 +308,8 @@ export function OfficeDataUploadPortal() {
   }
 
   if (authState === "access_denied" || !session) {
+    const ownDest = session ? resolveLandingRouteForUser(session) : "/";
+    const canGoDashboard = Boolean(session) && !isOfficePortalOnlyUser(session);
     return (
       <div className="office-data-portal flex min-h-screen items-center justify-center bg-slate-50 p-6">
         <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-7 text-center shadow-sm">
@@ -591,14 +324,25 @@ export function OfficeDataUploadPortal() {
             <code>office_data.view</code> permission for the Office Data Upload
             Portal.
           </p>
-          <button
-            type="button"
-            onClick={() => signOut()}
-            className="mt-5 inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-slate-200 px-4 text-sm font-medium text-slate-700 hover:bg-slate-100"
-          >
-            <LogOut className="size-4" />
-            Sign Out
-          </button>
+          <div className="mt-5 flex flex-wrap justify-center gap-2">
+            {canGoDashboard && (
+              <button
+                type="button"
+                onClick={() => navigate(ownDest, { replace: true })}
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-[#1e3a5f] px-4 text-sm font-medium text-white hover:bg-[#172e4c]"
+              >
+                Go to My Dashboard
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => signOut()}
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-slate-200 px-4 text-sm font-medium text-slate-700 hover:bg-slate-100"
+            >
+              <LogOut className="size-4" />
+              Sign Out
+            </button>
+          </div>
         </div>
       </div>
     );

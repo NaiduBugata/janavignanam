@@ -567,14 +567,7 @@ export class DepartmentOperationsService {
       const splitAt = payload.lastIndexOf(':');
       const id = payload.slice(0, splitAt);
       const choice = payload.slice(splitAt + 1);
-      await this.applyWorkStatus(
-        sender,
-        id,
-        choice,
-        fetchImpl,
-        env,
-        auth,
-      );
+      await this.applyWorkStatus(sender, id, choice, fetchImpl, env, auth);
       return;
     }
 
@@ -1479,7 +1472,12 @@ export class DepartmentOperationsService {
     }
     const allowed = ['pending', 'started', 'progress', 'needtime'];
     if (!allowed.includes(choice)) {
-      await sendTextMessage(sender, 'Choose a status from the menu.', fetchImpl, env);
+      await sendTextMessage(
+        sender,
+        'Choose a status from the menu.',
+        fetchImpl,
+        env,
+      );
       return;
     }
     try {
@@ -1512,13 +1510,13 @@ export class DepartmentOperationsService {
       const before = JSON.stringify(stages);
       const work = stages[0] || {
         name: STAGE_NAMES[0],
-        status: 'Pending' as StageStatus,
+        status: 'Pending',
         note: '',
       };
       stages[0] = work;
       const active = stages[2] || {
         name: STAGE_NAMES[2],
-        status: 'Pending' as StageStatus,
+        status: 'Pending',
         note: '',
       };
       stages[2] = active;
@@ -2728,9 +2726,7 @@ export class DepartmentOperationsService {
     if (section === 'grievances') {
       all = all.filter(
         (g) =>
-          g.status !== 'Closed' &&
-          g.status !== 'Rejected' &&
-          !isMenuFiling(g),
+          g.status !== 'Closed' && g.status !== 'Rejected' && !isMenuFiling(g),
       );
     }
 
@@ -2770,7 +2766,9 @@ export class DepartmentOperationsService {
         .toArray();
       const fresh = (Array.isArray(rows) ? rows : []).filter((row) => {
         const at = Date.parse(String(row.at || ''));
-        return Number.isFinite(at) && Date.now() - at < 30 * 24 * 60 * 60 * 1000;
+        return (
+          Number.isFinite(at) && Date.now() - at < 30 * 24 * 60 * 60 * 1000
+        );
       });
       const phone = digits(sender);
       if (contextId) {

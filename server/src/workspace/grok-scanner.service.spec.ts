@@ -31,10 +31,9 @@ describe('GrokScannerService', () => {
   });
 
   it('maps Groq categories and day-first dates onto the grievance form', () => {
-    expect(matchIssueCategories(['Roads and Infrastructure, Agriculture'])).toEqual([
-      'Agriculture',
-      'Roads & Infrastructure',
-    ]);
+    expect(
+      matchIssueCategories(['Roads and Infrastructure, Agriculture']),
+    ).toEqual(['Agriculture', 'Roads & Infrastructure']);
   });
 
   it('maps the visitor slip onto the form fields without the sample person', () => {
@@ -72,7 +71,11 @@ describe('GrokScannerService', () => {
         applicantName: 'Ramesh Naidu',
         date: '2026-10-03',
         referenceNumber: '426/2026',
-        categories: ['Roads & Infrastructure', 'Electricity', 'Public Grievance'],
+        categories: [
+          'Roads & Infrastructure',
+          'Electricity',
+          'Public Grievance',
+        ],
         issueSummary:
           'Request for installation of street lights on the Peddanandipadu Main Road (from Bus Stand to School). The area remains dark at night.',
         resolutionStatus: 'Pending',
@@ -109,7 +112,10 @@ describe('GrokScannerService', () => {
       '() Public Grievance',
       'Others: Power Supply & Land Records',
     ].join('\n');
-    expect(tickedCategories(slip)).toEqual(['Electricity', 'Revenue & Land Issues']);
+    expect(tickedCategories(slip)).toEqual([
+      'Electricity',
+      'Revenue & Land Issues',
+    ]);
   });
 
   it('reads a Groq answer from the reasoning field when content is empty', async () => {
@@ -148,7 +154,9 @@ describe('GrokScannerService', () => {
       expect(result.structuredData.date).toBe('2026-10-31');
       expect(result.structuredData.deadline).toBe('2026-11-15');
       expect(result.structuredData.resolutionStatus).toBe('In progress');
-      expect(result.structuredData.categories).toContain('Roads & Infrastructure');
+      expect(result.structuredData.categories).toContain(
+        'Roads & Infrastructure',
+      );
     } finally {
       delete process.env.GROQ_API_KEY;
     }
@@ -183,7 +191,9 @@ describe('GrokScannerService', () => {
     expect(result.structuredData).toBeDefined();
     expect(result.structuredData.applicantName).toContain('Lakshmi');
     expect(result.modelUsed).toContain('XAI_API_KEY needed');
-    expect(result.extractedText).toContain('petition_Lakshmi_Chilakaluripet.jpg');
+    expect(result.extractedText).toContain(
+      'petition_Lakshmi_Chilakaluripet.jpg',
+    );
   });
 
   it('processes image document via Grok Vision API and parses structured grievance JSON', async () => {
@@ -291,7 +301,9 @@ describe('GrokScannerService', () => {
       0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
       0xff, 0xd9,
     ]);
-    const pdfPrefix = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Length 14 >>\nstream\n');
+    const pdfPrefix = Buffer.from(
+      '%PDF-1.4\n1 0 obj\n<< /Length 14 >>\nstream\n',
+    );
     const pdfSuffix = Buffer.from('\nendstream\nendobj\ntrailer<<>>%%EOF');
     const scannedPdfBuffer = Buffer.concat([pdfPrefix, fakeJpeg, pdfSuffix]);
 

@@ -62,9 +62,13 @@ export function buildBriefing(input: {
     target[bucket] += 1;
     if (!approved) target.notApproved += 1;
   }
-  grievances.byCategory.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  grievances.byCategory.sort(
+    (a, b) => b.count - a.count || a.name.localeCompare(b.name),
+  );
 
-  const benefits = new Map<string, number>(BENEFIT_KINDS.map((kind) => [kind, 0]));
+  const benefits = new Map<string, number>(
+    BENEFIT_KINDS.map((kind) => [kind, 0]),
+  );
   for (const row of input.events) {
     const kind = benefitOf(row);
     benefits.set(kind, (benefits.get(kind) || 0) + 1);
@@ -75,7 +79,9 @@ export function buildBriefing(input: {
     news: {
       articles: input.news.articles,
       problemsCollected: input.news.problemsCollected,
-      byCategory: input.news.byCategory.filter((row) => row.count > 0).slice(0, 8),
+      byCategory: input.news.byCategory
+        .filter((row) => row.count > 0)
+        .slice(0, 8),
     },
     grievances,
     benefits: {
@@ -97,7 +103,14 @@ function emptyGrievances(): Briefing['grievances'] {
 }
 
 function emptyCategory(name: string): CategoryRow {
-  return { name, count: 0, pending: 0, inProgress: 0, completed: 0, notApproved: 0 };
+  return {
+    name,
+    count: 0,
+    pending: 0,
+    inProgress: 0,
+    completed: 0,
+    notApproved: 0,
+  };
 }
 
 function categoryOf(categories?: string[]): string {
@@ -108,17 +121,26 @@ function categoryOf(categories?: string[]): string {
 function benefitOf(row: BenefitSource): string {
   const status = (row.status || '').trim();
   if ((BENEFIT_KINDS as readonly string[]).includes(status)) return status;
-  const category = (row.categories || []).map((item) => item.trim()).find((item) => (BENEFIT_KINDS as readonly string[]).includes(item));
+  const category = (row.categories || [])
+    .map((item) => item.trim())
+    .find((item) => (BENEFIT_KINDS as readonly string[]).includes(item));
   return category || 'Other benefit';
 }
 
 function workBucket(status: string): 'pending' | 'inProgress' | 'completed' {
   if (status === 'Completed' || status === 'Resolved') return 'completed';
-  if (status === 'In progress' || status === 'Started' || status === 'Need time') return 'inProgress';
+  if (
+    status === 'In progress' ||
+    status === 'Started' ||
+    status === 'Need time'
+  )
+    return 'inProgress';
   return 'pending';
 }
 
 function isApproved(row: GrievanceSource): boolean {
   if ((row.status || '') === 'Approved') return true;
-  return (row.progressHistory || []).some((entry) => entry.status === 'Approved');
+  return (row.progressHistory || []).some(
+    (entry) => entry.status === 'Approved',
+  );
 }

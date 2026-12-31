@@ -354,7 +354,11 @@ export class ChatbotService {
       ];
       for (const key of keys) {
         const val = this.config.get<string>(key);
-        if (typeof val === 'string' && val.trim() && !(merged[key] || '').trim()) {
+        if (
+          typeof val === 'string' &&
+          val.trim() &&
+          !(merged[key] || '').trim()
+        ) {
           merged[key] = val;
         }
       }
@@ -703,18 +707,28 @@ export class ChatbotService {
         : [];
     const envWs = mpConfig.workspaceId;
 
-    const findContactRow = async (): Promise<Record<string, unknown> | null> => {
+    const findContactRow = async (): Promise<Record<
+      string,
+      unknown
+    > | null> => {
       if (!this.db) return null;
       try {
         const direct = await this.db
           .collection('birthday_contacts')
           .findOne({ phone: senderDigits });
         if (direct) return direct;
-        const all = await this.db.collection('birthday_contacts').find({}).toArray();
+        const all = await this.db
+          .collection('birthday_contacts')
+          .find({})
+          .toArray();
         return (
           all.find((row) => {
-            const rowDigits = digits(typeof row.phone === 'string' ? row.phone : '');
-            return rowDigits === senderDigits || `91${rowDigits}` === senderDigits;
+            const rowDigits = digits(
+              typeof row.phone === 'string' ? row.phone : '',
+            );
+            return (
+              rowDigits === senderDigits || `91${rowDigits}` === senderDigits
+            );
           }) || null
         );
       } catch {
@@ -725,9 +739,9 @@ export class ChatbotService {
     const isOptedOut = (contact?: Record<string, unknown> | null): boolean =>
       Boolean(
         contact &&
-          (contact.optedOut === true ||
-            contact.consent === false ||
-            contact.allowReplies === false),
+        (contact.optedOut === true ||
+          contact.consent === false ||
+          contact.allowReplies === false),
       );
 
     // Invalid explicit MP env config must fail safely for MP schedule access
@@ -749,7 +763,9 @@ export class ChatbotService {
         return { allowed: false, workspaceId: '', reason: 'opted_out' };
       }
       const contactWs =
-        contact && typeof contact.workspaceId === 'string' && contact.workspaceId.trim()
+        contact &&
+        typeof contact.workspaceId === 'string' &&
+        contact.workspaceId.trim()
           ? contact.workspaceId.trim()
           : '';
       if (contactWs && contactWs !== envWs) {
@@ -797,7 +813,9 @@ export class ChatbotService {
   }
 
   /** Persisted idempotency lock so duplicate/retried WhatsApp webhooks never double-send. */
-  private async claimScheduleWebhookMessage(messageId: string): Promise<boolean> {
+  private async claimScheduleWebhookMessage(
+    messageId: string,
+  ): Promise<boolean> {
     if (!messageId || !this.db) return true;
     try {
       const ok = await this.db.ensureConnected();
@@ -812,7 +830,9 @@ export class ChatbotService {
       return true;
     } catch (err) {
       const code = (err as { code?: unknown })?.code;
-      const msg = String((err as { message?: unknown })?.message || '').toLowerCase();
+      const msg = String(
+        (err as { message?: unknown })?.message || '',
+      ).toLowerCase();
       if (code === 11000 || code === '23505' || msg.includes('duplicate')) {
         return false;
       }
@@ -922,7 +942,11 @@ export class ChatbotService {
         `Schedule image generation/send failed for ${date}: ${err instanceof Error ? err.message : 'render error'}`,
       );
       const fallbackLines = publicEvents.map((ev, idx) => {
-        const time = formatTimeRange(ev.startTime, ev.endTime, ev.legacyTimeLabel);
+        const time = formatTimeRange(
+          ev.startTime,
+          ev.endTime,
+          ev.legacyTimeLabel,
+        );
         const loc = locationLineOf(ev);
         return [
           `${idx + 1}. *${ev.title}*`,

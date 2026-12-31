@@ -16,8 +16,16 @@ describe('one page briefing', () => {
       },
       grievances: [
         { status: 'Pending', categories: ['Roads & Infrastructure'] },
-        { status: 'In progress', categories: ['Roads & Infrastructure'], progressHistory: [{ status: 'Approved' }] },
-        { status: 'Completed', categories: ['Water'], progressHistory: [{ status: 'Approved' }] },
+        {
+          status: 'In progress',
+          categories: ['Roads & Infrastructure'],
+          progressHistory: [{ status: 'Approved' }],
+        },
+        {
+          status: 'Completed',
+          categories: ['Water'],
+          progressHistory: [{ status: 'Approved' }],
+        },
         { status: 'Approved', categories: ['Housing'] },
       ],
       events: [
@@ -41,7 +49,11 @@ describe('one page briefing', () => {
       notApproved: 1,
     });
     expect(briefing.benefits.people).toBe(3);
-    expect(briefing.benefits.byKind.find((row) => row.name === 'CMRF / Medical Assistance')?.count).toBe(2);
+    expect(
+      briefing.benefits.byKind.find(
+        (row) => row.name === 'CMRF / Medical Assistance',
+      )?.count,
+    ).toBe(2);
 
     const pdf = briefingPdf(briefing);
     expect(pdf.subarray(0, 5).toString()).toBe('%PDF-');

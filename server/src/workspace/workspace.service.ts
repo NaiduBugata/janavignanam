@@ -347,7 +347,10 @@ export class WorkspaceService {
     const doc = await this.db.collection(USERS).findOne({ _id: asId(id) });
     if (!doc) throw new UnauthorizedException('Session expired');
     const principal = buildAuthenticatedPrincipal(doc, null);
-    if (principal.status !== 'active' || isAccountExpired(principal.accessExpiresAt)) {
+    if (
+      principal.status !== 'active' ||
+      isAccountExpired(principal.accessExpiresAt)
+    ) {
       throw new UnauthorizedException('Session expired');
     }
     if (principal.mustChangePassword && !options.allowOnboarding) {
@@ -436,12 +439,13 @@ export class WorkspaceService {
     }
     const hierarchy = getDefaultLocationHierarchy();
     return cases
-      .filter((row) =>
-        authorizeRecordAccess(principal, row, {
-          permission: perms.view,
-          confidentialPermission: perms.confidential,
-          hierarchy,
-        }).allowed,
+      .filter(
+        (row) =>
+          authorizeRecordAccess(principal, row, {
+            permission: perms.view,
+            confidentialPermission: perms.confidential,
+            hierarchy,
+          }).allowed,
       )
       .slice(0, 200)
       .map(toRecord);
@@ -481,12 +485,13 @@ export class WorkspaceService {
     }
     const hierarchy = getDefaultLocationHierarchy();
     return shown
-      .filter((row) =>
-        authorizeRecordAccess(principal, row, {
-          permission: perms.view,
-          confidentialPermission: perms.confidential,
-          hierarchy,
-        }).allowed,
+      .filter(
+        (row) =>
+          authorizeRecordAccess(principal, row, {
+            permission: perms.view,
+            confidentialPermission: perms.confidential,
+            hierarchy,
+          }).allowed,
       )
       .map(toRecord);
   }
@@ -510,17 +515,25 @@ export class WorkspaceService {
       }
       if (principal.locationScope.mode !== 'workspace') {
         const hierarchy = getDefaultLocationHierarchy();
-        if (!recordMatchesLocationScope(principal.locationScope, input, hierarchy)) {
+        if (
+          !recordMatchesLocationScope(principal.locationScope, input, hierarchy)
+        ) {
           throw new ForbiddenException(
             'You cannot create a record outside your assigned geographical scope.',
           );
         }
       }
       if (principal.departmentScope.mode === 'selected') {
-        const deptCheck = recordMatchesDepartmentScope(principal.departmentScope, {
-          department: (input as Record<string, unknown>).followUpDepartment,
-        });
-        if (!deptCheck && (input as Record<string, unknown>).followUpDepartment) {
+        const deptCheck = recordMatchesDepartmentScope(
+          principal.departmentScope,
+          {
+            department: (input as Record<string, unknown>).followUpDepartment,
+          },
+        );
+        if (
+          !deptCheck &&
+          (input as Record<string, unknown>).followUpDepartment
+        ) {
           throw new ForbiddenException(
             'You cannot create a record for an unassigned department.',
           );
@@ -1579,9 +1592,9 @@ export class WorkspaceService {
         return [section, count] as const;
       });
 
-      const openCountPromise = this.db
-        .collection(RECORDS)
-        .countDocuments({ status: { $in: ['Open', 'Pending', 'In progress'] } });
+      const openCountPromise = this.db.collection(RECORDS).countDocuments({
+        status: { $in: ['Open', 'Pending', 'In progress'] },
+      });
 
       const newsCountPromise = this.db
         .collection(this.db.articlesCollectionName)
@@ -1855,8 +1868,7 @@ async function notifyWorkStarted(
 }
 
 function templateNotReady(err: unknown): boolean {
-  const code =
-    err instanceof WhatsAppSendError ? err.metaErrorCode : undefined;
+  const code = err instanceof WhatsAppSendError ? err.metaErrorCode : undefined;
   if (
     code === 132000 ||
     code === 132001 ||

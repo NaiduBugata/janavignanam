@@ -134,8 +134,7 @@ describe('WorkspaceService', () => {
           return { insertedId: _id };
         },
         findOne: async (filter: { _id?: unknown }) =>
-          records.find((row) => String(row._id) === String(filter._id)) ||
-          null,
+          records.find((row) => String(row._id) === String(filter._id)) || null,
         findOneAndUpdate: async (
           filter: { _id?: unknown },
           update: { $set?: Record<string, unknown> },

@@ -1,4 +1,12 @@
-import { IsOptional, IsString, MaxLength, MinLength, IsInt, Min, Max } from 'class-validator';
+import {
+  IsOptional,
+  IsString,
+  MaxLength,
+  MinLength,
+  IsInt,
+  Min,
+  Max,
+} from 'class-validator';
 
 export class QueryRagDto {
   @IsString()

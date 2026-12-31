@@ -143,7 +143,9 @@ export function wrapText(
   maxWidth: number,
   fontSize: number,
 ): string[] {
-  const text = String(rawText || '').replace(/\s+/g, ' ').trim();
+  const text = String(rawText || '')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!text) return [];
   const words = text.split(' ');
   const lines: string[] = [];
@@ -153,7 +155,11 @@ export function wrapText(
     let chunk = '';
     for (const ch of word) {
       const candidate = chunk + ch;
-      if (chunk && estimateTextWidth(candidate, fontSize) > maxWidth && !isCombiningMark(ch)) {
+      if (
+        chunk &&
+        estimateTextWidth(candidate, fontSize) > maxWidth &&
+        !isCombiningMark(ch)
+      ) {
         lines.push(chunk);
         chunk = ch;
       } else {
@@ -194,7 +200,10 @@ export function suggestedScheduleFilename(
   page = 1,
   totalPages = 1,
 ): string {
-  const paddedTemplate = String(normalizeTemplateId(templateId)).padStart(2, '0');
+  const paddedTemplate = String(normalizeTemplateId(templateId)).padStart(
+    2,
+    '0',
+  );
   const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : 'schedule';
   if (totalPages > 1) {
     return `MP_Schedule_${safeDate}_Template_${paddedTemplate}_Page_${page}_of_${totalPages}.png`;
@@ -205,7 +214,12 @@ export function suggestedScheduleFilename(
 function formatStatusForImage(status: string): string {
   const cleaned = (status || '').trim();
   if (!cleaned) return '';
-  if (cleaned === 'To do' || cleaned === 'Visit' || cleaned === 'Manual' || cleaned === 'From file') {
+  if (
+    cleaned === 'To do' ||
+    cleaned === 'Visit' ||
+    cleaned === 'Manual' ||
+    cleaned === 'From file'
+  ) {
     return '';
   }
   return cleaned;
@@ -222,18 +236,34 @@ function prepareEvent(
     rowPadY: number;
   },
 ): WrappedEvent {
-  const timeText = formatTimeRange(event.startTime, event.endTime, event.legacyTimeLabel);
+  const timeText = formatTimeRange(
+    event.startTime,
+    event.endTime,
+    event.legacyTimeLabel,
+  );
   const timeLines = wrapText(timeText, options.timeWidth, options.timeFontSize);
-  const titleLines = wrapText(event.title || 'Untitled Schedule', options.contentWidth, options.titleFontSize);
+  const titleLines = wrapText(
+    event.title || 'Untitled Schedule',
+    options.contentWidth,
+    options.titleFontSize,
+  );
   const venueLines = event.venue
-    ? wrapText(`Venue: ${event.venue}`, options.contentWidth, options.detailFontSize)
+    ? wrapText(
+        `Venue: ${event.venue}`,
+        options.contentWidth,
+        options.detailFontSize,
+      )
     : [];
   const loc = locationLineOf(event);
   const locationLines = loc
     ? wrapText(loc, options.contentWidth, options.detailFontSize)
     : [];
   const meetingLines = event.meetingWith
-    ? wrapText(`Meeting with: ${event.meetingWith}`, options.contentWidth, options.detailFontSize)
+    ? wrapText(
+        `Meeting with: ${event.meetingWith}`,
+        options.contentWidth,
+        options.detailFontSize,
+      )
     : [];
   const purposeLines = event.purpose
     ? wrapText(event.purpose, options.contentWidth, options.detailFontSize - 2)
@@ -306,7 +336,9 @@ function textLinesSvg(
   },
 ): string {
   if (!lines.length) return '';
-  const ls = attrs.letterSpacing ? ` letter-spacing="${attrs.letterSpacing}"` : '';
+  const ls = attrs.letterSpacing
+    ? ` letter-spacing="${attrs.letterSpacing}"`
+    : '';
   const anchor = attrs.textAnchor ? ` text-anchor="${attrs.textAnchor}"` : '';
   const weight = attrs.fontWeight ? ` font-weight="${attrs.fontWeight}"` : '';
   return lines
@@ -324,7 +356,10 @@ function renderStatusPill(
   style: { bg: string; border: string; text: string },
 ): string {
   if (!status) return '';
-  const textWidth = Math.max(88, Math.round(estimateTextWidth(status.toUpperCase(), 16) + 28));
+  const textWidth = Math.max(
+    88,
+    Math.round(estimateTextWidth(status.toUpperCase(), 16) + 28),
+  );
   return (
     `<rect x="${x}" y="${y}" width="${textWidth}" height="28" rx="4" fill="${style.bg}" stroke="${style.border}" stroke-width="1.5"/>` +
     `<text x="${x + textWidth / 2}" y="${y + 19}" fill="${style.text}" font-family="${FONT_FAMILY}" font-size="15" font-weight="700" text-anchor="middle" letter-spacing="0.8">${escapeXml(status.toUpperCase())}</text>`
@@ -471,9 +506,13 @@ function renderTemplate1Pages(
     const pageNum = pageIdx + 1;
     const parts: string[] = [];
     // Black background
-    parts.push(`<rect x="0" y="0" width="${IMAGE_WIDTH}" height="${IMAGE_HEIGHT}" fill="${BLACK}"/>`);
+    parts.push(
+      `<rect x="0" y="0" width="${IMAGE_WIDTH}" height="${IMAGE_HEIGHT}" fill="${BLACK}"/>`,
+    );
     // Full-width yellow header
-    parts.push(`<rect x="0" y="0" width="${IMAGE_WIDTH}" height="158" fill="${YELLOW}"/>`);
+    parts.push(
+      `<rect x="0" y="0" width="${IMAGE_WIDTH}" height="158" fill="${YELLOW}"/>`,
+    );
     parts.push(
       `<text x="64" y="78" fill="${BLACK}" font-family="${FONT_FAMILY}" font-size="40" font-weight="800">${escapeXml(MP_NAME)}</text>`,
     );
@@ -487,7 +526,9 @@ function renderTemplate1Pages(
     parts.push(
       `<text x="64" y="264" fill="${WHITE}" font-family="${FONT_FAMILY}" font-size="24" font-weight="500">${escapeXml(displayDate)}</text>`,
     );
-    parts.push(`<line x1="64" y1="292" x2="${IMAGE_WIDTH - 64}" y2="292" stroke="${YELLOW}" stroke-width="2"/>`);
+    parts.push(
+      `<line x1="64" y1="292" x2="${IMAGE_WIDTH - 64}" y2="292" stroke="${YELLOW}" stroke-width="2"/>`,
+    );
 
     if (!pageItems.length) {
       parts.push(renderEmptyMessage(contentTop, WHITE, YELLOW, GREY));
@@ -500,11 +541,17 @@ function renderTemplate1Pages(
           );
         }
         parts.push(
-          textLinesSvg(item.timeLines, 64, y + rowPadY + 22, Math.round(timeFontSize * 1.3), {
-            fill: YELLOW,
-            fontSize: timeFontSize,
-            fontWeight: 700,
-          }),
+          textLinesSvg(
+            item.timeLines,
+            64,
+            y + rowPadY + 22,
+            Math.round(timeFontSize * 1.3),
+            {
+              fill: YELLOW,
+              fontSize: timeFontSize,
+              fontWeight: 700,
+            },
+          ),
         );
         parts.push(
           renderEventDetails(
@@ -529,7 +576,9 @@ function renderTemplate1Pages(
     }
 
     // Minimal yellow footer
-    parts.push(`<rect x="0" y="${footerTop}" width="${IMAGE_WIDTH}" height="${IMAGE_HEIGHT - footerTop}" fill="${YELLOW}"/>`);
+    parts.push(
+      `<rect x="0" y="${footerTop}" width="${IMAGE_WIDTH}" height="${IMAGE_HEIGHT - footerTop}" fill="${YELLOW}"/>`,
+    );
     parts.push(
       `<text x="64" y="${footerTop + 48}" fill="${BLACK}" font-family="${FONT_FAMILY}" font-size="22" font-weight="800" letter-spacing="1">${escapeXml(SCHEDULE_FOOTER)}</text>`,
     );
@@ -572,7 +621,9 @@ function renderTemplate2Pages(
     const pageNum = pageIdx + 1;
     const parts: string[] = [];
     // Black background
-    parts.push(`<rect x="0" y="0" width="${IMAGE_WIDTH}" height="${IMAGE_HEIGHT}" fill="${BLACK}"/>`);
+    parts.push(
+      `<rect x="0" y="0" width="${IMAGE_WIDTH}" height="${IMAGE_HEIGHT}" fill="${BLACK}"/>`,
+    );
     // Top heading — MP name in yellow
     parts.push(
       `<text x="64" y="84" fill="${YELLOW}" font-family="${FONT_FAMILY}" font-size="40" font-weight="800">${escapeXml(MP_NAME)}</text>`,
@@ -580,7 +631,9 @@ function renderTemplate2Pages(
     parts.push(
       `<text x="64" y="126" fill="${WHITE}" font-family="${FONT_FAMILY}" font-size="24" font-weight="500">${escapeXml(MP_SUBTITLE)}</text>`,
     );
-    parts.push(`<line x1="64" y1="154" x2="${IMAGE_WIDTH - 64}" y2="154" stroke="${YELLOW}" stroke-width="2"/>`);
+    parts.push(
+      `<line x1="64" y1="154" x2="${IMAGE_WIDTH - 64}" y2="154" stroke="${YELLOW}" stroke-width="2"/>`,
+    );
     parts.push(
       `<text x="64" y="206" fill="${YELLOW}" font-family="${FONT_FAMILY}" font-size="32" font-weight="800" letter-spacing="2">${escapeXml(heading)}</text>`,
     );
@@ -655,7 +708,9 @@ function renderTemplate2Pages(
     }
 
     // Minimal footer
-    parts.push(`<line x1="64" y1="${footerTop}" x2="${IMAGE_WIDTH - 64}" y2="${footerTop}" stroke="${YELLOW}" stroke-width="1.5"/>`);
+    parts.push(
+      `<line x1="64" y1="${footerTop}" x2="${IMAGE_WIDTH - 64}" y2="${footerTop}" stroke="${YELLOW}" stroke-width="1.5"/>`,
+    );
     parts.push(
       `<text x="64" y="${footerTop + 44}" fill="${YELLOW}" font-family="${FONT_FAMILY}" font-size="22" font-weight="800" letter-spacing="1">${escapeXml(SCHEDULE_FOOTER)}</text>`,
     );
@@ -704,9 +759,13 @@ function renderTemplate3Pages(
     const pageNum = pageIdx + 1;
     const parts: string[] = [];
     // Black background
-    parts.push(`<rect x="0" y="0" width="${IMAGE_WIDTH}" height="${IMAGE_HEIGHT}" fill="${BLACK}"/>`);
+    parts.push(
+      `<rect x="0" y="0" width="${IMAGE_WIDTH}" height="${IMAGE_HEIGHT}" fill="${BLACK}"/>`,
+    );
     // Yellow heading section
-    parts.push(`<rect x="0" y="0" width="${IMAGE_WIDTH}" height="150" fill="${YELLOW}"/>`);
+    parts.push(
+      `<rect x="0" y="0" width="${IMAGE_WIDTH}" height="150" fill="${YELLOW}"/>`,
+    );
     parts.push(
       `<text x="64" y="74" fill="${BLACK}" font-family="${FONT_FAMILY}" font-size="40" font-weight="800">${escapeXml(MP_NAME)}</text>`,
     );
@@ -731,13 +790,20 @@ function renderTemplate3Pages(
           `<rect x="64" y="${y}" width="${IMAGE_WIDTH - 128}" height="${cardH}" rx="10" fill="${BLACK}" stroke="${YELLOW}" stroke-width="2"/>`,
         );
         parts.push(
-          textLinesSvg(item.timeLines, 96, y + 36, Math.round(timeFontSize * 1.25), {
-            fill: YELLOW,
-            fontSize: timeFontSize,
-            fontWeight: 800,
-          }),
+          textLinesSvg(
+            item.timeLines,
+            96,
+            y + 36,
+            Math.round(timeFontSize * 1.25),
+            {
+              fill: YELLOW,
+              fontSize: timeFontSize,
+              fontWeight: 800,
+            },
+          ),
         );
-        const timeBlockH = item.timeLines.length * Math.round(timeFontSize * 1.25);
+        const timeBlockH =
+          item.timeLines.length * Math.round(timeFontSize * 1.25);
         parts.push(
           renderEventDetails(
             item,
@@ -761,7 +827,9 @@ function renderTemplate3Pages(
     }
 
     // Minimal footer
-    parts.push(`<line x1="64" y1="${footerTop}" x2="${IMAGE_WIDTH - 64}" y2="${footerTop}" stroke="${YELLOW}" stroke-width="1.5"/>`);
+    parts.push(
+      `<line x1="64" y1="${footerTop}" x2="${IMAGE_WIDTH - 64}" y2="${footerTop}" stroke="${YELLOW}" stroke-width="1.5"/>`,
+    );
     parts.push(
       `<text x="64" y="${footerTop + 44}" fill="${YELLOW}" font-family="${FONT_FAMILY}" font-size="22" font-weight="800" letter-spacing="1">${escapeXml(SCHEDULE_FOOTER)}</text>`,
     );
@@ -804,7 +872,9 @@ function renderTemplate4Pages(
     const pageNum = pageIdx + 1;
     const parts: string[] = [];
     // Yellow background
-    parts.push(`<rect x="0" y="0" width="${IMAGE_WIDTH}" height="${IMAGE_HEIGHT}" fill="${YELLOW}"/>`);
+    parts.push(
+      `<rect x="0" y="0" width="${IMAGE_WIDTH}" height="${IMAGE_HEIGHT}" fill="${YELLOW}"/>`,
+    );
     // Black heading text
     parts.push(
       `<text x="64" y="84" fill="${BLACK}" font-family="${FONT_FAMILY}" font-size="42" font-weight="800">${escapeXml(MP_NAME)}</text>`,
@@ -812,7 +882,9 @@ function renderTemplate4Pages(
     parts.push(
       `<text x="64" y="128" fill="${BLACK}" font-family="${FONT_FAMILY}" font-size="24" font-weight="600">${escapeXml(MP_SUBTITLE)}</text>`,
     );
-    parts.push(`<line x1="64" y1="156" x2="${IMAGE_WIDTH - 64}" y2="156" stroke="${BLACK}" stroke-width="3"/>`);
+    parts.push(
+      `<line x1="64" y1="156" x2="${IMAGE_WIDTH - 64}" y2="156" stroke="${BLACK}" stroke-width="3"/>`,
+    );
     parts.push(
       `<text x="64" y="212" fill="${BLACK}" font-family="${FONT_FAMILY}" font-size="34" font-weight="800" letter-spacing="2">${escapeXml(heading)}</text>`,
     );
@@ -823,8 +895,8 @@ function renderTemplate4Pages(
     if (!pageItems.length) {
       parts.push(
         `<rect x="64" y="${contentTop + 40}" width="${IMAGE_WIDTH - 128}" height="180" rx="8" fill="${BLACK}"/>` +
-        `<text x="${IMAGE_WIDTH / 2}" y="${contentTop + 120}" fill="${YELLOW}" font-family="${FONT_FAMILY}" font-size="28" font-weight="700" text-anchor="middle">No scheduled events for this date.</text>` +
-        `<text x="${IMAGE_WIDTH / 2}" y="${contentTop + 162}" fill="${GREY}" font-family="${FONT_FAMILY}" font-size="20" text-anchor="middle">Updated directly from JanaVignanam.</text>`,
+          `<text x="${IMAGE_WIDTH / 2}" y="${contentTop + 120}" fill="${YELLOW}" font-family="${FONT_FAMILY}" font-size="28" font-weight="700" text-anchor="middle">No scheduled events for this date.</text>` +
+          `<text x="${IMAGE_WIDTH / 2}" y="${contentTop + 162}" fill="${GREY}" font-family="${FONT_FAMILY}" font-size="20" text-anchor="middle">Updated directly from JanaVignanam.</text>`,
       );
     } else {
       let y = contentTop;
@@ -834,11 +906,17 @@ function renderTemplate4Pages(
           `<rect x="64" y="${y}" width="${IMAGE_WIDTH - 128}" height="${blockH}" rx="8" fill="${BLACK}"/>`,
         );
         parts.push(
-          textLinesSvg(item.timeLines, 94, y + 46, Math.round(timeFontSize * 1.3), {
-            fill: YELLOW,
-            fontSize: timeFontSize,
-            fontWeight: 800,
-          }),
+          textLinesSvg(
+            item.timeLines,
+            94,
+            y + 46,
+            Math.round(timeFontSize * 1.3),
+            {
+              fill: YELLOW,
+              fontSize: timeFontSize,
+              fontWeight: 800,
+            },
+          ),
         );
         parts.push(
           renderEventDetails(
@@ -863,7 +941,9 @@ function renderTemplate4Pages(
     }
 
     // Small black JanaVignanam footer
-    parts.push(`<line x1="64" y1="${footerTop}" x2="${IMAGE_WIDTH - 64}" y2="${footerTop}" stroke="${BLACK}" stroke-width="2"/>`);
+    parts.push(
+      `<line x1="64" y1="${footerTop}" x2="${IMAGE_WIDTH - 64}" y2="${footerTop}" stroke="${BLACK}" stroke-width="2"/>`,
+    );
     parts.push(
       `<text x="64" y="${footerTop + 44}" fill="${BLACK}" font-family="${FONT_FAMILY}" font-size="22" font-weight="800" letter-spacing="1">${escapeXml(SCHEDULE_FOOTER)}</text>`,
     );
@@ -906,9 +986,13 @@ function renderTemplate5Pages(
     const pageNum = pageIdx + 1;
     const parts: string[] = [];
     // Black background
-    parts.push(`<rect x="0" y="0" width="${IMAGE_WIDTH}" height="${IMAGE_HEIGHT}" fill="${BLACK}"/>`);
+    parts.push(
+      `<rect x="0" y="0" width="${IMAGE_WIDTH}" height="${IMAGE_HEIGHT}" fill="${BLACK}"/>`,
+    );
     // Thin yellow outer border
-    parts.push(`<rect x="32" y="32" width="${IMAGE_WIDTH - 64}" height="${IMAGE_HEIGHT - 64}" fill="none" stroke="${YELLOW}" stroke-width="2.5"/>`);
+    parts.push(
+      `<rect x="32" y="32" width="${IMAGE_WIDTH - 64}" height="${IMAGE_HEIGHT - 64}" fill="none" stroke="${YELLOW}" stroke-width="2.5"/>`,
+    );
     // MP name in yellow, subtitle in white
     parts.push(
       `<text x="78" y="106" fill="${YELLOW}" font-family="${FONT_FAMILY}" font-size="38" font-weight="800">${escapeXml(MP_NAME)}</text>`,
@@ -923,7 +1007,9 @@ function renderTemplate5Pages(
     parts.push(
       `<text x="78" y="258" fill="${YELLOW}" font-family="${FONT_FAMILY}" font-size="23" font-weight="600">${escapeXml(displayDate)}</text>`,
     );
-    parts.push(`<line x1="78" y1="282" x2="${IMAGE_WIDTH - 78}" y2="282" stroke="${YELLOW}" stroke-width="2"/>`);
+    parts.push(
+      `<line x1="78" y1="282" x2="${IMAGE_WIDTH - 78}" y2="282" stroke="${YELLOW}" stroke-width="2"/>`,
+    );
 
     if (!pageItems.length) {
       parts.push(renderEmptyMessage(contentTop, WHITE, YELLOW, GREY));
@@ -937,11 +1023,17 @@ function renderTemplate5Pages(
         }
         // Left column: time
         parts.push(
-          textLinesSvg(item.timeLines, 78, y + rowPadY + 21, Math.round(timeFontSize * 1.3), {
-            fill: YELLOW,
-            fontSize: timeFontSize,
-            fontWeight: 700,
-          }),
+          textLinesSvg(
+            item.timeLines,
+            78,
+            y + rowPadY + 21,
+            Math.round(timeFontSize * 1.3),
+            {
+              fill: YELLOW,
+              fontSize: timeFontSize,
+              fontWeight: 700,
+            },
+          ),
         );
         // Right column: details (no card background)
         parts.push(
@@ -967,7 +1059,9 @@ function renderTemplate5Pages(
     }
 
     // Minimal footer
-    parts.push(`<line x1="78" y1="${footerTop}" x2="${IMAGE_WIDTH - 78}" y2="${footerTop}" stroke="${YELLOW}" stroke-width="1.5"/>`);
+    parts.push(
+      `<line x1="78" y1="${footerTop}" x2="${IMAGE_WIDTH - 78}" y2="${footerTop}" stroke="${YELLOW}" stroke-width="1.5"/>`,
+    );
     parts.push(
       `<text x="78" y="${footerTop + 42}" fill="${YELLOW}" font-family="${FONT_FAMILY}" font-size="21" font-weight="800" letter-spacing="1">${escapeXml(SCHEDULE_FOOTER)}</text>`,
     );
@@ -1065,7 +1159,17 @@ async function rasterizeWithRsvgConvert(svg: string): Promise<Buffer> {
     await writeFile(svgPath, svg, 'utf8');
     await execFileAsync(
       'rsvg-convert',
-      ['-w', String(IMAGE_WIDTH), '-h', String(IMAGE_HEIGHT), '-f', 'png', '-o', pngPath, svgPath],
+      [
+        '-w',
+        String(IMAGE_WIDTH),
+        '-h',
+        String(IMAGE_HEIGHT),
+        '-f',
+        'png',
+        '-o',
+        pngPath,
+        svgPath,
+      ],
       { timeout: 15000 },
     );
     const png = await readFile(pngPath);
@@ -1078,7 +1182,10 @@ async function rasterizeWithRsvgConvert(svg: string): Promise<Buffer> {
   }
 }
 
-async function rasterizeWithBrowser(svg: string, executable: string): Promise<Buffer> {
+async function rasterizeWithBrowser(
+  svg: string,
+  executable: string,
+): Promise<Buffer> {
   const dir = await mkdtemp(join(tmpdir(), 'jv-browser-'));
   const htmlPath = join(dir, 'schedule.html');
   const pngPath = join(dir, 'schedule.png');
@@ -1144,7 +1251,12 @@ async function rasterizeWithBrowser(svg: string, executable: string): Promise<Bu
       child.once('error', (err) => done(err));
       child.once('exit', (code) => {
         if (existsSync(pngPath)) done();
-        else done(new Error(`Browser exited with code ${String(code)} without creating PNG`));
+        else
+          done(
+            new Error(
+              `Browser exited with code ${String(code)} without creating PNG`,
+            ),
+          );
       });
     });
 

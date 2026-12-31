@@ -26,8 +26,16 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { NavLink, useLocation, useNavigate } from "react-router-dom";
+import { Navigate, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { api, ApiError } from "@/lib/api.ts";
+import {
+  clearAuthSession,
+  isOfficePortalOnlyUser,
+  readAuthSession,
+  resolveLandingRouteForUser,
+  saveAuthSession,
+  type AuthSession,
+} from "@/lib/authSession.ts";
 import NewsDesk from "@/news/NewsDesk.tsx";
 import { CaseRecordForm, type CaseSection } from "@/CaseRecordForm.tsx";
 import { ConstituencyDirectory } from "@/ConstituencyDirectory.tsx";
@@ -81,24 +89,11 @@ type RecordItem = {
   progressUpdatedAt?: string;
   scannedDocuments?: ScannedDocument[];
 };
-type Session = {
-  id?: string;
-  token: string;
-  email: string;
-  name: string;
-  role?: string;
-  roleName?: string;
-  workspaceId?: string;
-  effectivePermissions?: string[];
-  mustChangePassword?: boolean;
-  isProtectedOwner?: boolean;
-  isSuperAdmin?: boolean;
-};
+type Session = AuthSession;
 type Summary = { counts: Record<CaseSection, number>; open: number; news: number; mongo: boolean; database_ok?: boolean; database?: string };
 type NewsStats = { total?: number; positive_count?: number; negative_count?: number; problem_count?: number };
 type ChannelStatus = { status?: string; pending_articles?: number; last_error?: string | null };
 
-const SESSION_KEY = "janavignanam.session";
 const LISTED: ListSection[] = ["grievances", "projects", "people", "campaigns"];
 
 const nav: { id: Section; path: string; label: string; icon: typeof LayoutDashboard }[] = [
@@ -157,15 +152,6 @@ const labels: Record<Section, { title: string; description: string; icon: typeof
   iam: { title: "Identity & Access Management", description: "Manage users, roles, granular permissions, geographical scope, sessions, and audit logs.", icon: ShieldCheck },
 };
 
-function readSession(): Session | null {
-  try {
-    const saved = JSON.parse(localStorage.getItem(SESSION_KEY) ?? "null") as Session | null;
-    return saved?.token ? saved : null;
-  } catch {
-    return null;
-  }
-}
-
 function formatWhen(value: string): string {
   const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   if (day) return new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3])).toLocaleDateString();
@@ -186,9 +172,14 @@ function isListSection(section: Section): section is ListSection {
 }
 
 function App() {
-  const [session, setSession] = useState<Session | null>(readSession);
+  const [session, setSession] = useState<Session | null>(readAuthSession);
   const [loginNotice, setLoginNotice] = useState("");
-  const { pathname } = useLocation();
+  const location = useLocation();
+  const { pathname } = location;
+  const routeState = (location.state || {}) as {
+    notice?: string;
+    returnTo?: string;
+  };
   const navigate = useNavigate();
   const section = sectionFromPath(pathname);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -223,13 +214,13 @@ function App() {
         setSession((prev) => {
           if (!prev) return prev;
           const next = { ...prev, mustChangePassword: true, effectivePermissions: [] };
-          localStorage.setItem(SESSION_KEY, JSON.stringify(next));
+          saveAuthSession(next);
           return next;
         });
         return true;
       }
       if (err.status !== 401) return false;
-      localStorage.removeItem(SESSION_KEY);
+      clearAuthSession();
       clearWorkspaceState();
       setLoginNotice("Your session expired or was revoked. Please sign in again.");
       setSession(null);
@@ -239,6 +230,7 @@ function App() {
   );
 
   const permissionsLoaded = Array.isArray(session?.effectivePermissions);
+  const officeOnlyUser = permissionsLoaded && isOfficePortalOnlyUser(session);
   const visibleNav = useMemo(
     () =>
       permissionsLoaded
@@ -251,7 +243,7 @@ function App() {
   useEffect(() => {
     if (!session?.token) return;
     let cancelled = false;
-    api<Session>("/api/workspace/me", { token: session.token })
+    api<Session>("/api/workspace/me", { token: session.token, timeoutMs: 12000 })
       .then((me) => {
         if (cancelled) return;
         setSession((prev) => {
@@ -271,7 +263,7 @@ function App() {
             isProtectedOwner: Boolean(me.isProtectedOwner),
             isSuperAdmin: Boolean(me.isSuperAdmin),
           };
-          localStorage.setItem(SESSION_KEY, JSON.stringify(next));
+          saveAuthSession(next);
           return next;
         });
       })
@@ -284,7 +276,7 @@ function App() {
   }, [session?.token, expireOn401]);
 
   useEffect(() => {
-    if (!session) return;
+    if (!session || session.mustChangePassword || officeOnlyUser) return;
     let cancelled = false;
     const load = async () => {
       try {
@@ -309,7 +301,7 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [session, records.length, expireOn401]);
+  }, [session, records.length, expireOn401, officeOnlyUser]);
 
   useEffect(() => {
     if (!session || !isListSection(section) || !sectionAllowed) {
@@ -348,25 +340,56 @@ function App() {
   }, [session, section, sectionAllowed, expireOn401]);
 
   useEffect(() => {
-    if (
-      session &&
-      permissionsLoaded &&
-      pathname === "/" &&
-      !canViewSection("overview", session.effectivePermissions) &&
-      visibleNav.length > 0
-    ) {
-      navigate(visibleNav[0].path, { replace: true });
+    if (!session || session.mustChangePassword || !permissionsLoaded) return;
+    if (officeOnlyUser) {
+      navigate("/office-data-upload", { replace: true });
+      return;
     }
-  }, [session, permissionsLoaded, pathname, visibleNav, navigate]);
+    const landing = resolveLandingRouteForUser(session);
+    if (pathname === "/" && landing !== "/") {
+      navigate(landing, { replace: true });
+    }
+  }, [session, permissionsLoaded, officeOnlyUser, pathname, navigate]);
 
-  if (!session) return <Login notice={loginNotice} onLogin={(next) => { setLoginNotice(""); setNotice(null); setSession(next); }} />;
+  const handleAuthenticatedSuccess = (next: Session) => {
+    setLoginNotice("");
+    setNotice(null);
+    setSession(next);
+    if (next.mustChangePassword) {
+      return;
+    }
+    if (
+      routeState.returnTo === "/office-data-upload" &&
+      !isOfficePortalOnlyUser(next) &&
+      hasPerm(next.effectivePermissions, "office_data.view")
+    ) {
+      navigate("/office-data-upload", { replace: true });
+      return;
+    }
+    const dest = resolveLandingRouteForUser(next);
+    if (dest !== pathname) {
+      navigate(dest, { replace: true });
+    }
+  };
+
+  if (!session) {
+    return (
+      <Login
+        notice={loginNotice || routeState.notice}
+        onLogin={handleAuthenticatedSuccess}
+      />
+    );
+  }
 
   const signOut = () => {
     const tok = session.token;
-    localStorage.removeItem(SESSION_KEY);
+    clearAuthSession();
     clearWorkspaceState();
     setSession(null);
     void api("/api/workspace/logout", { method: "POST", token: tok }).catch(() => {});
+    if (pathname !== "/") {
+      navigate("/", { replace: true });
+    }
   };
 
   if (session.mustChangePassword) {
@@ -390,18 +413,23 @@ function App() {
             isProtectedOwner: freshUser.isProtectedOwner,
             isSuperAdmin: freshUser.isSuperAdmin,
           };
-          localStorage.setItem(SESSION_KEY, JSON.stringify(updated));
+          saveAuthSession(updated);
           setSession(updated);
-          setNotice(message || "Password changed successfully. Your account is now ready to use.");
-          const firstNav = nav.find((item) =>
-            canViewSection(item.id, freshUser.effectivePermissions),
-          );
-          if (firstNav) {
-            navigate(firstNav.path, { replace: true });
+          const dest = resolveLandingRouteForUser(updated);
+          if (dest !== "/office-data-upload") {
+            setNotice(
+              message ||
+                "Password changed successfully. Your account is now ready to use.",
+            );
           }
+          navigate(dest, { replace: true });
         }}
       />
     );
+  }
+
+  if (permissionsLoaded && officeOnlyUser) {
+    return <Navigate to="/office-data-upload" replace />;
   }
 
   const approveRecord = async (id: string) => {
@@ -576,7 +604,7 @@ function Login({ notice, onLogin }: { notice?: string; onLogin: (session: Sessio
     setError("");
     setLoading(true);
     try {
-      const next = await api<{ token: string; user: Session }>("/api/workspace/login", { method: "POST", body: { email, password } });
+      const next = await api<{ token: string; user: Session }>("/api/workspace/login", { method: "POST", body: { email: email.trim(), password }, timeoutMs: 15000 });
       const saved: Session = {
         id: next.user.id,
         token: next.token,
@@ -590,7 +618,7 @@ function Login({ notice, onLogin }: { notice?: string; onLogin: (session: Sessio
         isProtectedOwner: next.user.isProtectedOwner,
         isSuperAdmin: next.user.isSuperAdmin,
       };
-      localStorage.setItem(SESSION_KEY, JSON.stringify(saved));
+      saveAuthSession(saved);
       onLogin(saved);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Sign-in failed");
@@ -615,7 +643,7 @@ function Login({ notice, onLogin }: { notice?: string; onLogin: (session: Sessio
             </button>
           </div>
           {error && <p className="text-sm text-destructive">{error}</p>}
-          <button disabled={loading} className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-primary font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-60">{loading ? "Signing in...." : "Sign in"}{loading ? null : <ChevronRight className="size-4" />}</button>
+          <button type="submit" disabled={loading} className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-primary font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-60">{loading ? "Signing in...." : "Sign in"}{loading ? null : <ChevronRight className="size-4" />}</button>
         </form>
       </div>
     </div>

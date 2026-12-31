@@ -33,7 +33,9 @@ import {
 } from './schedule-image';
 import { ScheduleService, type ScheduleUserContext } from './schedule.service';
 
-function createMockDb(initial: Record<string, Array<Record<string, unknown>>> = {}) {
+function createMockDb(
+  initial: Record<string, Array<Record<string, unknown>>> = {},
+) {
   const store: Record<string, Array<Record<string, unknown>>> = { ...initial };
   let connected = true;
   let seq = 1;
@@ -43,9 +45,16 @@ function createMockDb(initial: Record<string, Array<Record<string, unknown>>> = 
     return store[name];
   };
 
-  const matches = (doc: Record<string, unknown>, filter: Record<string, unknown>) => {
+  const matches = (
+    doc: Record<string, unknown>,
+    filter: Record<string, unknown>,
+  ) => {
     for (const [k, v] of Object.entries(filter)) {
-      if (v && typeof v === 'object' && '$in' in (v as Record<string, unknown>)) {
+      if (
+        v &&
+        typeof v === 'object' &&
+        '$in' in (v as Record<string, unknown>)
+      ) {
         const list = (v as { $in: unknown[] }).$in;
         if (!list.includes(doc[k])) return false;
       } else if (k === '_id') {
@@ -69,7 +78,8 @@ function createMockDb(initial: Record<string, Array<Record<string, unknown>>> = 
         toArray: async () => ensure(name).filter((doc) => matches(doc, filter)),
         sort: () => ({
           limit: () => ({
-            toArray: async () => ensure(name).filter((doc) => matches(doc, filter)),
+            toArray: async () =>
+              ensure(name).filter((doc) => matches(doc, filter)),
           }),
         }),
       }),
@@ -78,7 +88,9 @@ function createMockDb(initial: Record<string, Array<Record<string, unknown>>> = 
       insertOne: async (doc: Record<string, unknown>) => {
         const _id = doc._id != null ? String(doc._id) : `${name}-${seq++}`;
         if (ensure(name).some((existing) => String(existing._id) === _id)) {
-          const dupErr = new Error('duplicate document') as Error & { code: number };
+          const dupErr = new Error('duplicate document') as Error & {
+            code: number;
+          };
           dupErr.code = 11000;
           throw dupErr;
         }
@@ -274,7 +286,10 @@ describe('Schedule domain helpers', () => {
       contactNumber: '9999988888',
       remarks: 'Confidential internal note',
     });
-    const pub = toPublicScheduleEvent(item) as unknown as Record<string, unknown>;
+    const pub = toPublicScheduleEvent(item) as unknown as Record<
+      string,
+      unknown
+    >;
     expect(pub.contactNumber).toBeUndefined();
     expect(pub.leadPhone).toBeUndefined();
     expect(pub.remarks).toBeUndefined();
@@ -311,7 +326,9 @@ describe('Schedule domain helpers', () => {
       date: '2026-12-23',
       isToday: true,
     });
-    expect(parseScheduleRequest('Water problem grievance status', now)).toBeNull();
+    expect(
+      parseScheduleRequest('Water problem grievance status', now),
+    ).toBeNull();
     expect(parseScheduleRequest('Hello sir', now)).toBeNull();
   });
 });
@@ -376,7 +393,9 @@ describe('ScheduleService persistence, filtering, RBAC, and Send to MP', () => {
       paUser,
     );
     expect(dup.schedule?.id).toBe(created.schedule?.id);
-    expect(db.store.jv_records.filter((r) => r.section === 'schedules')).toHaveLength(1);
+    expect(
+      db.store.jv_records.filter((r) => r.section === 'schedules'),
+    ).toHaveLength(1);
 
     // Overlapping schedule warns before saving
     const overlap = await service.createSchedule(
@@ -538,12 +557,22 @@ describe('ScheduleService persistence, filtering, RBAC, and Send to MP', () => {
           venue: 'Test',
           status: 'Scheduled',
         },
-        { id: 'u2', email: 'viewer@test.local', name: 'Viewer', role: 'viewer', workspaceId: 'default' },
+        {
+          id: 'u2',
+          email: 'viewer@test.local',
+          name: 'Viewer',
+          role: 'viewer',
+          workspaceId: 'default',
+        },
       ),
     ).rejects.toThrow(ForbiddenException);
 
     // 4. MP can view own workspace schedule, CANNOT create/edit/send
-    const mpView = await service.listSchedules({ view: 'today', user: mpUser, now: new Date('2026-12-23T05:00:00Z') });
+    const mpView = await service.listSchedules({
+      view: 'today',
+      user: mpUser,
+      now: new Date('2026-12-23T05:00:00Z'),
+    });
     expect(mpView.total).toBeGreaterThan(0);
     await expect(
       service.createSchedule(
@@ -573,10 +602,13 @@ describe('ScheduleService persistence, filtering, RBAC, and Send to MP', () => {
       role: 'pa',
       workspaceId: 'other-workspace',
     };
-    await expect(service.getScheduleByIdAuthorized(origId, otherWsPa)).rejects.toThrow(
-      ForbiddenException,
-    );
-    const otherList = await service.listSchedules({ view: 'all', user: otherWsPa });
+    await expect(
+      service.getScheduleByIdAuthorized(origId, otherWsPa),
+    ).rejects.toThrow(ForbiddenException);
+    const otherList = await service.listSchedules({
+      view: 'all',
+      user: otherWsPa,
+    });
     expect(otherList.total).toBe(0);
   });
 
@@ -619,7 +651,13 @@ describe('ScheduleService persistence, filtering, RBAC, and Send to MP', () => {
     ).rejects.toThrow(BadRequestException);
 
     const log = await service.sendScheduleToMp(
-      { mode: 'daily', date: '2026-12-23', templateId: 1, confirmed: true, idempotencyKey: 'send-1' },
+      {
+        mode: 'daily',
+        date: '2026-12-23',
+        templateId: 1,
+        confirmed: true,
+        idempotencyKey: 'send-1',
+      },
       paUser,
       fetch,
       env,
@@ -652,7 +690,13 @@ describe('ScheduleService persistence, filtering, RBAC, and Send to MP', () => {
       WHATSAPP_SCHEDULE_TEMPLATE_LANGUAGE: 'en',
     } as NodeJS.ProcessEnv;
     const pendingLog = await service.sendScheduleToMp(
-      { mode: 'daily', date: '2026-12-23', templateId: 1, confirmed: true, idempotencyKey: 'send-pending' },
+      {
+        mode: 'daily',
+        date: '2026-12-23',
+        templateId: 1,
+        confirmed: true,
+        idempotencyKey: 'send-pending',
+      },
       paUser,
       pendingFetch,
       pendingEnv,
@@ -679,7 +723,13 @@ describe('ScheduleService persistence, filtering, RBAC, and Send to MP', () => {
         { status: 200 },
       )) as typeof fetch;
     const rejectedLog = await service.sendScheduleToMp(
-      { mode: 'daily', date: '2026-12-23', templateId: 1, confirmed: true, idempotencyKey: 'send-rejected' },
+      {
+        mode: 'daily',
+        date: '2026-12-23',
+        templateId: 1,
+        confirmed: true,
+        idempotencyKey: 'send-rejected',
+      },
       paUser,
       rejectedFetch,
       pendingEnv,
@@ -711,22 +761,35 @@ describe('ScheduleService persistence, filtering, RBAC, and Send to MP', () => {
         );
       }
       if (u.includes('/media')) {
-        return new Response(JSON.stringify({ id: 'runtime-media-999' }), { status: 200 });
+        return new Response(JSON.stringify({ id: 'runtime-media-999' }), {
+          status: 200,
+        });
       }
-      return new Response(JSON.stringify({ messages: [{ id: 'wamid-tpl-1' }] }), {
-        status: 200,
-      });
+      return new Response(
+        JSON.stringify({ messages: [{ id: 'wamid-tpl-1' }] }),
+        {
+          status: 200,
+        },
+      );
     }) as typeof fetch;
 
     const approvedLog = await service.sendScheduleToMp(
-      { mode: 'daily', date: '2026-12-23', templateId: 1, confirmed: true, idempotencyKey: 'send-approved' },
+      {
+        mode: 'daily',
+        date: '2026-12-23',
+        templateId: 1,
+        confirmed: true,
+        idempotencyKey: 'send-approved',
+      },
       paUser,
       approvedFetch,
       pendingEnv,
     );
     expect(approvedLog.status).toBe('accepted');
     expect(approvedLog.usedTemplate).toBe(true);
-    expect(approvedLog.userMessage).toBe('Schedule submitted to WhatsApp successfully.');
+    expect(approvedLog.userMessage).toBe(
+      'Schedule submitted to WhatsApp successfully.',
+    );
     const msgCall = sentCalls.find((c) => c.url.includes('/messages'));
     const bodyJson = JSON.parse(String(msgCall?.body || '{}'));
     expect(bodyJson.type).toBe('template');
@@ -747,34 +810,60 @@ describe('ScheduleService persistence, filtering, RBAC, and Send to MP', () => {
       if (u.includes('/message_templates')) {
         return new Response(
           JSON.stringify({
-            data: [{ id: '1', name: 'jv_mp_daily_schedule', language: 'en', status: 'APPROVED' }],
+            data: [
+              {
+                id: '1',
+                name: 'jv_mp_daily_schedule',
+                language: 'en',
+                status: 'APPROVED',
+              },
+            ],
           }),
           { status: 200 },
         );
       }
-      return new Response(JSON.stringify({ error: { message: 'upload failed' } }), { status: 500 });
+      return new Response(
+        JSON.stringify({ error: { message: 'upload failed' } }),
+        { status: 500 },
+      );
     }) as typeof fetch;
     const failLog = await service.sendScheduleToMp(
-      { mode: 'daily', date: '2026-12-23', templateId: 1, confirmed: true, idempotencyKey: 'send-upload-fail' },
+      {
+        mode: 'daily',
+        date: '2026-12-23',
+        templateId: 1,
+        confirmed: true,
+        idempotencyKey: 'send-upload-fail',
+      },
       paUser,
       failUploadFetch,
       pendingEnv,
     );
     expect(failLog.status).toBe('failed');
-    expect(failLog.userMessage).toBe('Unable to upload the schedule image. Please try again.');
+    expect(failLog.userMessage).toBe(
+      'Unable to upload the schedule image. Please try again.',
+    );
 
     // Open 24-hour messaging window uses normal image message instead of paid template
     db.store.birthday_contacts[0].lastInboundAt = new Date().toISOString();
     sentCalls.length = 0;
     const openLog = await service.sendScheduleToMp(
-      { mode: 'daily', date: '2026-12-23', templateId: 2, confirmed: true, idempotencyKey: 'send-open' },
+      {
+        mode: 'daily',
+        date: '2026-12-23',
+        templateId: 2,
+        confirmed: true,
+        idempotencyKey: 'send-open',
+      },
       paUser,
       approvedFetch,
       pendingEnv,
     );
     expect(openLog.status).toBe('accepted');
     expect(openLog.usedTemplate).toBe(false);
-    expect(openLog.userMessage).toBe('Schedule submitted to WhatsApp successfully.');
+    expect(openLog.userMessage).toBe(
+      'Schedule submitted to WhatsApp successfully.',
+    );
     const openMsg = sentCalls.find((c) => c.url.includes('/messages'));
     expect(JSON.parse(String(openMsg?.body || '{}')).type).toBe('image');
 
@@ -793,10 +882,23 @@ describe('ScheduleService persistence, filtering, RBAC, and Send to MP', () => {
       MP_WHATSAPP_NUMBERS: '919000001111,919000002222',
     } as NodeJS.ProcessEnv;
     db.store.birthday_contacts.push(
-      { _id: 'e1', phone: '919000001111', role: 'superadmin', lastInboundAt: new Date().toISOString() },
-      { _id: 'e2', phone: '919000002222', role: 'mp', lastInboundAt: '2026-10-01T00:00:00Z' },
+      {
+        _id: 'e1',
+        phone: '919000001111',
+        role: 'superadmin',
+        lastInboundAt: new Date().toISOString(),
+      },
+      {
+        _id: 'e2',
+        phone: '919000002222',
+        role: 'mp',
+        lastInboundAt: '2026-10-01T00:00:00Z',
+      },
     );
-    const list = await service.resolveAuthorizedMpRecipients('default', multiEnv);
+    const list = await service.resolveAuthorizedMpRecipients(
+      'default',
+      multiEnv,
+    );
     expect(list).toHaveLength(2);
     expect(list[0].last4).toBe('1111');
     expect(list[0].freeTextWindowOpen).toBe(true);
@@ -906,7 +1008,7 @@ describe('Schedule image templates & overflow pagination', () => {
       expect(svg).toContain(`width="${IMAGE_WIDTH}" height="${IMAGE_HEIGHT}"`);
       expect(svg).toContain('Sri Lavu Sri Krishna Devarayalu');
       expect(svg).toContain('Member of Parliament');
-      expect(svg).toContain("TODAY&apos;S SCHEDULE");
+      expect(svg).toContain('TODAY&apos;S SCHEDULE');
       expect(svg).toContain('Wednesday, 23 December 2026');
       expect(svg).toContain('JanaVignanam');
       expect(svg).toContain('#FACC15');
@@ -924,26 +1026,29 @@ describe('Schedule image templates & overflow pagination', () => {
         now,
       });
       expect(futureSet.pages[0].svg).toContain('DAILY SCHEDULE');
-      expect(futureSet.pages[0].svg).not.toContain("TODAY&apos;S SCHEDULE");
+      expect(futureSet.pages[0].svg).not.toContain('TODAY&apos;S SCHEDULE');
     }
   });
 
   it('splits long schedules into multiple numbered pages preserving all events', () => {
-    const many: PublicScheduleEvent[] = Array.from({ length: 14 }, (_, idx) => ({
-      scheduleDate: '2026-12-23',
-      startTime: `${String(8 + Math.floor(idx / 2)).padStart(2, '0')}:${idx % 2 === 0 ? '00' : '30'}`,
-      endTime: '',
-      legacyTimeLabel: '',
-      title: `Schedule Event Number ${idx + 1}`,
-      eventType: 'Official Meeting',
-      venue: `Venue Hall ${idx + 1}`,
-      constituency: 'Narasaraopet',
-      mandal: 'Narasaraopet',
-      village: '',
-      meetingWith: `Official ${idx + 1}`,
-      purpose: 'Agenda item details for review and action.',
-      status: 'Scheduled',
-    }));
+    const many: PublicScheduleEvent[] = Array.from(
+      { length: 14 },
+      (_, idx) => ({
+        scheduleDate: '2026-12-23',
+        startTime: `${String(8 + Math.floor(idx / 2)).padStart(2, '0')}:${idx % 2 === 0 ? '00' : '30'}`,
+        endTime: '',
+        legacyTimeLabel: '',
+        title: `Schedule Event Number ${idx + 1}`,
+        eventType: 'Official Meeting',
+        venue: `Venue Hall ${idx + 1}`,
+        constituency: 'Narasaraopet',
+        mandal: 'Narasaraopet',
+        village: '',
+        meetingWith: `Official ${idx + 1}`,
+        purpose: 'Agenda item details for review and action.',
+        status: 'Scheduled',
+      }),
+    );
     const set = buildScheduleSvgs({
       templateId: 1,
       date: '2026-12-23',
@@ -1011,7 +1116,9 @@ describe('ChatbotService schedule integration', () => {
     const mockFetch = (async (url: string, init?: RequestInit) => {
       calls.push({ url: String(url), body: init?.body });
       if (String(url).includes('/media')) {
-        return new Response(JSON.stringify({ id: 'media-123' }), { status: 200 });
+        return new Response(JSON.stringify({ id: 'media-123' }), {
+          status: 200,
+        });
       }
       return new Response(JSON.stringify({ messages: [{ id: 'wamid-1' }] }), {
         status: 200,
@@ -1119,11 +1226,14 @@ describe('ChatbotService schedule integration', () => {
       new ScheduleService(emptyDb),
     );
     calls.length = 0;
-    await emptyBot.handle(makePayload('SCHEDULE', 'm-empty-today', '919000001111'), {
-      env: { ...env, MP_WHATSAPP_NUMBERS: '919000001111,919000002222' },
-      fetchImpl: mockFetch,
-      now: () => new Date('2026-12-23T05:00:00Z'),
-    });
+    await emptyBot.handle(
+      makePayload('SCHEDULE', 'm-empty-today', '919000001111'),
+      {
+        env: { ...env, MP_WHATSAPP_NUMBERS: '919000001111,919000002222' },
+        fetchImpl: mockFetch,
+        now: () => new Date('2026-12-23T05:00:00Z'),
+      },
+    );
     expect(String(calls[0]?.body || '')).toContain(
       'Sir, no schedule has been recorded for today.',
     );
@@ -1197,7 +1307,9 @@ describe('ChatbotService schedule integration', () => {
     });
     const jsonMpMsgs = calls.filter((c) => c.url.includes('/messages'));
     expect(jsonMpMsgs).toHaveLength(1);
-    expect(JSON.parse(String(jsonMpMsgs[0].body || '{}')).to).toBe('919000002222');
+    expect(JSON.parse(String(jsonMpMsgs[0].body || '{}')).to).toBe(
+      '919000002222',
+    );
     expect(JSON.parse(String(jsonMpMsgs[0].body || '{}')).type).toBe('image');
   }, 30000);
 });
@@ -1215,31 +1327,31 @@ describe('MP WhatsApp recipient parsing & sanitized diagnostics', () => {
     expect(
       parseConfiguredMpNumbers({
         MP_WHATSAPP_NUMBERS: '"919000001111, 919000002222"',
-      } as NodeJS.ProcessEnv),
+      }),
     ).toEqual(['919000001111', '919000002222']);
 
     expect(
       parseConfiguredMpNumbers({
         MP_WHATSAPP_NUMBERS: '["919000001111","919000002222"]',
-      } as NodeJS.ProcessEnv),
+      }),
     ).toEqual(['919000001111', '919000002222']);
 
     expect(
       parseConfiguredMpNumbers({
         MP_WHATSAPP_NUMBERS: "'+91 90000 01111; 09000002222\n00919000001111'",
-      } as NodeJS.ProcessEnv),
+      }),
     ).toEqual(['919000001111', '919000002222']);
 
     expect(
       parseConfiguredMpNumbers({
         MP_WHATSAPP_NUMBERS: '9000001111 9000002222',
-      } as NodeJS.ProcessEnv),
+      }),
     ).toEqual(['919000001111', '919000002222']);
 
     const inspected = inspectConfiguredMpNumbers({
       MP_WHATSAPP_NUMBERS: '919000001111, not-a-phone, 919000001111',
       MP_WHATSAPP_WORKSPACE_ID: ' "default" ',
-    } as NodeJS.ProcessEnv);
+    });
     expect(inspected).toEqual({
       numbers: ['919000001111'],
       envVarPresent: true,
@@ -1255,8 +1367,18 @@ describe('MP WhatsApp recipient parsing & sanitized diagnostics', () => {
     const db = createMockDb({
       jv_records: [],
       birthday_contacts: [
-        { _id: 'c1', phone: '919000001111', role: 'mp', lastInboundAt: new Date().toISOString() },
-        { _id: 'c2', phone: '919000002222', role: 'mp', lastInboundAt: '2026-10-01T00:00:00Z' },
+        {
+          _id: 'c1',
+          phone: '919000001111',
+          role: 'mp',
+          lastInboundAt: new Date().toISOString(),
+        },
+        {
+          _id: 'c2',
+          phone: '919000002222',
+          role: 'mp',
+          lastInboundAt: '2026-10-01T00:00:00Z',
+        },
       ],
     });
     const service = new ScheduleService(db);
@@ -1269,7 +1391,7 @@ describe('MP WhatsApp recipient parsing & sanitized diagnostics', () => {
         MP_WHATSAPP_NUMBERS: '"919000001111,919000002222"',
         WHATSAPP_SCHEDULE_TEMPLATE_NAME: 'jv_mp_daily_schedule',
         RAILWAY_GIT_COMMIT_SHA: 'abc123def456',
-      } as NodeJS.ProcessEnv,
+      },
     });
     expect(resolvedMeta.mpConfigured).toBe(true);
     expect(resolvedMeta.recipients).toHaveLength(2);
@@ -1292,7 +1414,7 @@ describe('MP WhatsApp recipient parsing & sanitized diagnostics', () => {
       mode: 'daily',
       date: '2026-12-23',
       user: paUser,
-      env: { MP_WHATSAPP_NUMBERS: 'invalid-entry' } as NodeJS.ProcessEnv,
+      env: { MP_WHATSAPP_NUMBERS: 'invalid-entry' },
     });
     expect(invalidMeta.mpConfigured).toBe(false);
     expect(invalidMeta.diagnostics.resolutionStatus).toBe('invalid_format');
@@ -1305,20 +1427,24 @@ describe('MP WhatsApp recipient parsing & sanitized diagnostics', () => {
       env: {
         MP_WHATSAPP_NUMBERS: '919000001111,919000002222',
         MP_WHATSAPP_WORKSPACE_ID: 'other-workspace',
-      } as NodeJS.ProcessEnv,
+      },
     });
     expect(mismatchMeta.mpConfigured).toBe(false);
-    expect(mismatchMeta.diagnostics.resolutionStatus).toBe('workspace_mismatch');
+    expect(mismatchMeta.diagnostics.resolutionStatus).toBe(
+      'workspace_mismatch',
+    );
     expect(mismatchMeta.diagnostics.workspaceMatched).toBe(false);
 
     const ambiguousMeta = await service.getShareMeta({
       mode: 'daily',
       date: '2026-12-23',
       user: paUser,
-      env: {} as NodeJS.ProcessEnv,
+      env: {},
     });
     expect(ambiguousMeta.mpConfigured).toBe(false);
-    expect(ambiguousMeta.diagnostics.resolutionStatus).toBe('ambiguous_directory');
+    expect(ambiguousMeta.diagnostics.resolutionStatus).toBe(
+      'ambiguous_directory',
+    );
     expect(ambiguousMeta.diagnostics.recipientAmbiguity).toBe(true);
   });
 
@@ -1338,10 +1464,34 @@ describe('MP WhatsApp recipient parsing & sanitized diagnostics', () => {
         },
       ],
       birthday_contacts: [
-        { _id: 'c1', phone: '919000001111', role: 'superadmin', allowReplies: true, lastInboundAt: new Date().toISOString() },
-        { _id: 'c2', phone: '919000002222', role: 'mp', allowReplies: true, lastInboundAt: '2026-10-01T00:00:00Z' },
-        { _id: 'c3', phone: '919000003333', role: 'mp', allowReplies: true, lastInboundAt: '2026-10-01T00:00:00Z' },
-        { _id: 'c4', phone: '919000004444', role: 'mp', allowReplies: true, lastInboundAt: '2026-10-01T00:00:00Z' },
+        {
+          _id: 'c1',
+          phone: '919000001111',
+          role: 'superadmin',
+          allowReplies: true,
+          lastInboundAt: new Date().toISOString(),
+        },
+        {
+          _id: 'c2',
+          phone: '919000002222',
+          role: 'mp',
+          allowReplies: true,
+          lastInboundAt: '2026-10-01T00:00:00Z',
+        },
+        {
+          _id: 'c3',
+          phone: '919000003333',
+          role: 'mp',
+          allowReplies: true,
+          lastInboundAt: '2026-10-01T00:00:00Z',
+        },
+        {
+          _id: 'c4',
+          phone: '919000004444',
+          role: 'mp',
+          allowReplies: true,
+          lastInboundAt: '2026-10-01T00:00:00Z',
+        },
       ],
     });
     setStaffDirectory([
@@ -1398,7 +1548,9 @@ describe('MP WhatsApp recipient parsing & sanitized diagnostics', () => {
       });
       expect(partialInvalidMeta.mpConfigured).toBe(false);
       expect(partialInvalidMeta.recipients).toEqual([]);
-      expect(partialInvalidMeta.diagnostics.resolutionStatus).toBe('invalid_format');
+      expect(partialInvalidMeta.diagnostics.resolutionStatus).toBe(
+        'invalid_format',
+      );
 
       // Opted-out configured contact is rejected
       db.store.birthday_contacts[1].optedOut = true;
@@ -1417,11 +1569,16 @@ describe('MP WhatsApp recipient parsing & sanitized diagnostics', () => {
       const mockFetch = (async (url: string, init?: RequestInit) => {
         calls.push({ url: String(url), body: init?.body });
         if (String(url).includes('/media')) {
-          return new Response(JSON.stringify({ id: 'media-mp-img' }), { status: 200 });
+          return new Response(JSON.stringify({ id: 'media-mp-img' }), {
+            status: 200,
+          });
         }
-        return new Response(JSON.stringify({ messages: [{ id: 'wamid-ok' }] }), {
-          status: 200,
-        });
+        return new Response(
+          JSON.stringify({ messages: [{ id: 'wamid-ok' }] }),
+          {
+            status: 200,
+          },
+        );
       }) as typeof fetch;
 
       const bot = new ChatbotService(
@@ -1443,7 +1600,9 @@ describe('MP WhatsApp recipient parsing & sanitized diagnostics', () => {
                 field: 'messages',
                 value: {
                   metadata: { phone_number_id: '12345' },
-                  messages: [{ id, from, type: 'text', text: { body: 'Schedule' } }],
+                  messages: [
+                    { id, from, type: 'text', text: { body: 'Schedule' } },
+                  ],
                 },
               },
             ],
@@ -1515,7 +1674,8 @@ describe('MP WhatsApp recipient parsing & sanitized diagnostics', () => {
         expect(cfgMeta.approvedMediaTemplate).toBe('jv_mp_daily_schedule');
       } finally {
         if (origEnv !== undefined) process.env.MP_WHATSAPP_NUMBERS = origEnv;
-        if (origSingle !== undefined) process.env.MP_WHATSAPP_NUMBER = origSingle;
+        if (origSingle !== undefined)
+          process.env.MP_WHATSAPP_NUMBER = origSingle;
       }
     } finally {
       clearStaffDirectory();

@@ -44,7 +44,11 @@ export const SCHEDULE_TEMPLATES: readonly ScheduleTemplateInfo[] = [
   { id: 1, slug: 'executive-classic', label: 'Executive Classic' },
   { id: 2, slug: 'vertical-timeline', label: 'Vertical Timeline' },
   { id: 3, slug: 'premium-schedule-cards', label: 'Premium Schedule Cards' },
-  { id: 4, slug: 'official-yellow-bulletin', label: 'Official Yellow Bulletin' },
+  {
+    id: 4,
+    slug: 'official-yellow-bulletin',
+    label: 'Official Yellow Bulletin',
+  },
   { id: 5, slug: 'minimal-agenda', label: 'Minimal Agenda' },
 ] as const;
 
@@ -213,8 +217,10 @@ function splitMpEnvTokens(raw: string): string[] {
 export function inspectConfiguredMpNumbers(
   env: NodeJS.ProcessEnv = process.env,
 ): MpConfigInspection {
-  const pluralRaw = typeof env.MP_WHATSAPP_NUMBERS === 'string' ? env.MP_WHATSAPP_NUMBERS : '';
-  const singularRaw = typeof env.MP_WHATSAPP_NUMBER === 'string' ? env.MP_WHATSAPP_NUMBER : '';
+  const pluralRaw =
+    typeof env.MP_WHATSAPP_NUMBERS === 'string' ? env.MP_WHATSAPP_NUMBERS : '';
+  const singularRaw =
+    typeof env.MP_WHATSAPP_NUMBER === 'string' ? env.MP_WHATSAPP_NUMBER : '';
   const sourceVars: string[] = [];
   if (pluralRaw.trim()) sourceVars.push('MP_WHATSAPP_NUMBERS');
   if (singularRaw.trim()) sourceVars.push('MP_WHATSAPP_NUMBER');
@@ -233,7 +239,8 @@ export function inspectConfiguredMpNumbers(
     if (/^[6-9]\d{9}$/.test(cleaned)) digits = `91${cleaned}`;
     else if (/^0[6-9]\d{9}$/.test(cleaned)) digits = `91${cleaned.slice(1)}`;
     else if (/^00(\d{8,15})$/.test(cleaned)) digits = cleaned.slice(2);
-    else if (/^\d{8,15}$/.test(cleaned) && !/^0+$/.test(cleaned)) digits = cleaned;
+    else if (/^\d{8,15}$/.test(cleaned) && !/^0+$/.test(cleaned))
+      digits = cleaned;
     else {
       invalidCount += 1;
       continue;
@@ -243,7 +250,10 @@ export function inspectConfiguredMpNumbers(
       normalized.push(digits);
     }
   }
-  const rawWs = typeof env.MP_WHATSAPP_WORKSPACE_ID === 'string' ? env.MP_WHATSAPP_WORKSPACE_ID : '';
+  const rawWs =
+    typeof env.MP_WHATSAPP_WORKSPACE_ID === 'string'
+      ? env.MP_WHATSAPP_WORKSPACE_ID
+      : '';
   const workspaceId = stripOuterQuotes(rawWs) || 'default';
   return {
     numbers: normalized,
@@ -286,7 +296,9 @@ export function canSendSchedule(user?: ScheduleAuthUser | null): boolean {
 }
 
 /** Fail-closed: missing workspaceId is never defaulted implicitly. */
-export function getAuthorizedWorkspaceId(user?: ScheduleAuthUser | null): string | null {
+export function getAuthorizedWorkspaceId(
+  user?: ScheduleAuthUser | null,
+): string | null {
   const ws = (user?.workspaceId || '').trim();
   return ws || null;
 }
@@ -347,7 +359,14 @@ export function isValidIsoDate(value: string): boolean {
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
-  if (year < 1990 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+  if (
+    year < 1990 ||
+    year > 2100 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31
+  ) {
     return false;
   }
   const dt = new Date(Date.UTC(year, month - 1, day));
@@ -365,7 +384,14 @@ export function formatDisplayDate(isoDate: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
   if (!match) return isoDate || 'Date not set';
   const dt = new Date(
-    Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12, 0, 0),
+    Date.UTC(
+      Number(match[1]),
+      Number(match[2]) - 1,
+      Number(match[3]),
+      12,
+      0,
+      0,
+    ),
   );
   const weekday = new Intl.DateTimeFormat('en-GB', {
     weekday: 'long',
@@ -379,7 +405,10 @@ export function formatDisplayDate(isoDate: string): string {
   return `${weekday}, ${day} ${month} ${match[1]}`;
 }
 
-export function isTodayInIndia(isoDate: string, now: Date = new Date()): boolean {
+export function isTodayInIndia(
+  isoDate: string,
+  now: Date = new Date(),
+): boolean {
   return Boolean(isoDate) && isoDate === dateInIndia(now);
 }
 
@@ -438,7 +467,8 @@ export function extractStartEndFromLegacy(visitTime: string): {
   if (/^([01]\d|2[0-3]):[0-5]\d$/.test(raw)) {
     return { startTime: raw, endTime: '', legacyTimeLabel: '' };
   }
-  const range = /^([01]\d|2[0-3]):([0-5]\d)\s*[-–—]\s*([01]\d|2[0-3]):([0-5]\d)$/.exec(raw);
+  const range =
+    /^([01]\d|2[0-3]):([0-5]\d)\s*[-–—]\s*([01]\d|2[0-3]):([0-5]\d)$/.exec(raw);
   if (range) {
     return {
       startTime: `${range[1]}:${range[2]}`,
@@ -466,7 +496,9 @@ export function isValidOptionalPhone(value: string): boolean {
 export function toScheduleItem(doc: Record<string, unknown>): ScheduleItem {
   const section = doc.section === 'visits' ? 'visits' : 'schedules';
   const rawDate =
-    asText(doc.scheduleDate) || asText(doc.visitDate) || asText(doc.dateOfVisit);
+    asText(doc.scheduleDate) ||
+    asText(doc.visitDate) ||
+    asText(doc.dateOfVisit);
   const scheduleDate = isValidIsoDate(rawDate)
     ? rawDate
     : parseVisitDate(rawDate) || '';
@@ -484,7 +516,9 @@ export function toScheduleItem(doc: Record<string, unknown>): ScheduleItem {
   }
 
   const rawStatus = asText(doc.status);
-  const isOfficialStatus = (SCHEDULE_STATUSES as readonly string[]).includes(rawStatus);
+  const isOfficialStatus = (SCHEDULE_STATUSES as readonly string[]).includes(
+    rawStatus,
+  );
   const eventType =
     asText(doc.eventType) ||
     (section === 'visits' || rawStatus === 'Visit'
@@ -495,7 +529,10 @@ export function toScheduleItem(doc: Record<string, unknown>): ScheduleItem {
 
   const purpose = asText(doc.purpose) || asText(doc.detail);
   const venue = asText(doc.venue) || asText(doc.place);
-  const meetingWith = asText(doc.meetingWith) || asText(doc.assignedOfficer) || asText(doc.fullName);
+  const meetingWith =
+    asText(doc.meetingWith) ||
+    asText(doc.assignedOfficer) ||
+    asText(doc.fullName);
   const contactNumber = asText(doc.contactNumber) || asText(doc.leadPhone);
   const createdAt = asText(doc.createdAt);
   const updatedAt = asText(doc.updatedAt) || createdAt;
@@ -530,7 +567,10 @@ export function toScheduleItem(doc: Record<string, unknown>): ScheduleItem {
     createdAt,
     updatedBy: asText(doc.updatedBy),
     updatedAt,
-    revision: Number.isFinite(revisionNum) && revisionNum >= 1 ? Math.floor(revisionNum) : 1,
+    revision:
+      Number.isFinite(revisionNum) && revisionNum >= 1
+        ? Math.floor(revisionNum)
+        : 1,
   };
 }
 
@@ -666,7 +706,8 @@ export function validateScheduleInput(
   } else {
     const parsed = parseClock24(startTimeRaw);
     if (!parsed) {
-      errors.startTime = 'Start time must be a valid time (e.g. 10:30 AM or 14:30).';
+      errors.startTime =
+        'Start time must be a valid time (e.g. 10:30 AM or 14:30).';
     } else {
       startTime = parsed;
     }
@@ -676,7 +717,8 @@ export function validateScheduleInput(
   if (endTimeRaw) {
     const parsed = parseClock24(endTimeRaw);
     if (!parsed) {
-      errors.endTime = 'End time must be a valid time (e.g. 11:30 AM or 15:30).';
+      errors.endTime =
+        'End time must be a valid time (e.g. 11:30 AM or 15:30).';
     } else {
       endTime = parsed;
       const sMin = clockToMinutes(startTime);
@@ -689,7 +731,10 @@ export function validateScheduleInput(
 
   if (!venue) errors.venue = 'Venue / Place is required.';
 
-  if (!eventType || !(SCHEDULE_EVENT_TYPES as readonly string[]).includes(eventType)) {
+  if (
+    !eventType ||
+    !(SCHEDULE_EVENT_TYPES as readonly string[]).includes(eventType)
+  ) {
     errors.eventType = 'Please select a valid event type.';
   }
 
@@ -698,7 +743,8 @@ export function validateScheduleInput(
   }
 
   if (contactNumber && !isValidOptionalPhone(contactNumber)) {
-    errors.contactNumber = 'Enter a valid 10-digit phone number or include country code.';
+    errors.contactNumber =
+      'Enter a valid 10-digit phone number or include country code.';
   }
 
   return {
@@ -799,7 +845,11 @@ const EN_SCHEDULE_WORDS =
 const TE_SCHEDULE_WORDS =
   /(షెడ్యూల్|కార్యక్రమాలు|కార్యక్రమం|సమావేశాలు|సమావేశం|అపాయింట్‌మెంట్లు|అపాయింట్మెంట్లు|పర్యటనలు|పర్యటన)/;
 
-function isoDateFromParts(year: number, month: number, day: number): string | null {
+function isoDateFromParts(
+  year: number,
+  month: number,
+  day: number,
+): string | null {
   const fullYear = year < 100 ? year + 2000 : year;
   const candidate = `${String(fullYear).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
   return isValidIsoDate(candidate) ? candidate : null;
@@ -835,7 +885,9 @@ function extractRequestedDate(text: string, today: string): string | null {
   ).exec(normalized);
   if (monthFirst) {
     const month = MONTH_MAP[monthFirst[1].toLowerCase()];
-    const year = monthFirst[3] ? Number(monthFirst[3]) : Number(today.slice(0, 4));
+    const year = monthFirst[3]
+      ? Number(monthFirst[3])
+      : Number(today.slice(0, 4));
     if (month) return isoDateFromParts(year, month, Number(monthFirst[2]));
   }
 
@@ -861,7 +913,9 @@ export function parseScheduleRequest(
 
   // Exclude unrelated grievance/news queries that merely mention "meeting" casually
   // e.g. "water problem meeting grievance status"
-  if (/\b(grievance|complaint|problem|cmrf|news|article|sentiment)\b/i.test(text)) {
+  if (
+    /\b(grievance|complaint|problem|cmrf|news|article|sentiment)\b/i.test(text)
+  ) {
     return null;
   }
 

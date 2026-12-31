@@ -7,7 +7,10 @@ export type AssistantNavigation = {
 
 export type AssistantFacts = {
   articles: number;
-  bySection: Record<string, { total: number; pending: number; inProgress: number; completed: number }>;
+  bySection: Record<
+    string,
+    { total: number; pending: number; inProgress: number; completed: number }
+  >;
 };
 
 const PAGES: Array<Omit<AssistantNavigation, 'auto'>> = [
@@ -16,7 +19,11 @@ const PAGES: Array<Omit<AssistantNavigation, 'auto'>> = [
   { path: '/news', label: 'News', sections: [] },
   { path: '/people', label: 'Constituency', sections: ['people'] },
   { path: '/campaigns', label: 'Campaigns', sections: ['campaigns'] },
-  { path: '/outreach', label: 'Events & Follow ups', sections: ['events', 'followups'] },
+  {
+    path: '/outreach',
+    label: 'Events & Follow ups',
+    sections: ['events', 'followups'],
+  },
   { path: '/schedule', label: 'Schedule', sections: ['schedules', 'visits'] },
   { path: '/analytics', label: 'Analytics', sections: [] },
 ];
@@ -56,7 +63,8 @@ const PAGE_KEYS: Array<{ page: number; key: string }> = [
 ];
 
 const NAV_INTENT = /\b(go to|open|take me|navigate|move to|switch to)\b/i;
-const FACT_INTENT = /\b(how many|how much|what|why|which|when|who|summar|status|pending|progress|list|count)\b/i;
+const FACT_INTENT =
+  /\b(how many|how much|what|why|which|when|who|summar|status|pending|progress|list|count)\b/i;
 
 export function assistantGreeting(now = new Date()): string {
   const hour = Number(
@@ -70,7 +78,9 @@ export function assistantGreeting(now = new Date()): string {
   return `Good ${part}, Sri. Lavu Sri Krishna Devarayalu Sir.`;
 }
 
-export function matchAssistantPage(question: string): AssistantNavigation | null {
+export function matchAssistantPage(
+  question: string,
+): AssistantNavigation | null {
   const text = question.toLowerCase();
   let best: { index: number; score: number } | null = null;
   for (const entry of PAGE_KEYS) {
@@ -93,12 +103,18 @@ export function buildAssistantSummary(
   const lines: string[] = [];
   const sectionFacts = page ? sectionLine(facts, page) : '';
   if (sectionFacts) lines.push(sectionFacts);
-  else if (facts && /\b(how many|count|total|summary|overview|status)\b/i.test(question)) {
+  else if (
+    facts &&
+    /\b(how many|count|total|summary|overview|status)\b/i.test(question)
+  ) {
     lines.push(overallLine(facts));
   }
 
   if (sources.length) {
-    const names = sources.slice(0, 3).map((source) => source.document_name).filter(Boolean);
+    const names = sources
+      .slice(0, 3)
+      .map((source) => source.document_name)
+      .filter(Boolean);
     lines.push(
       names.length
         ? `Closest matches: ${names.join('; ')}.`
@@ -109,17 +125,26 @@ export function buildAssistantSummary(
   }
 
   if (page) {
-    lines.push(page.auto ? `Opening ${page.label} after this summary.` : `Open ${page.label} for the full list.`);
+    lines.push(
+      page.auto
+        ? `Opening ${page.label} after this summary.`
+        : `Open ${page.label} for the full list.`,
+    );
   }
   return lines.join(' ');
 }
 
-function sectionLine(facts: AssistantFacts | null, page: AssistantNavigation): string {
+function sectionLine(
+  facts: AssistantFacts | null,
+  page: AssistantNavigation,
+): string {
   if (!facts) return '';
   if (!page.sections.length && page.path === '/news') {
     return `News articles saved: ${facts.articles}.`;
   }
-  const totals = page.sections.map((section) => facts.bySection[section]).filter(Boolean);
+  const totals = page.sections
+    .map((section) => facts.bySection[section])
+    .filter(Boolean);
   if (!totals.length) return '';
   const total = totals.reduce((sum, row) => sum + row.total, 0);
   const pending = totals.reduce((sum, row) => sum + row.pending, 0);
@@ -140,16 +165,32 @@ export function emptyFacts(): AssistantFacts {
   return { articles: 0, bySection: {} };
 }
 
-export function addFact(facts: AssistantFacts, collection: string, section: string, status: string, count: number): void {
+export function addFact(
+  facts: AssistantFacts,
+  collection: string,
+  section: string,
+  status: string,
+  count: number,
+): void {
   if (collection === 'articles') {
     facts.articles += count;
     return;
   }
   if (collection !== 'jv_records' || !section) return;
-  const row = facts.bySection[section] || { total: 0, pending: 0, inProgress: 0, completed: 0 };
+  const row = facts.bySection[section] || {
+    total: 0,
+    pending: 0,
+    inProgress: 0,
+    completed: 0,
+  };
   row.total += count;
   if (status === 'Completed' || status === 'Resolved') row.completed += count;
-  else if (status === 'In progress' || status === 'Started' || status === 'Need time') row.inProgress += count;
+  else if (
+    status === 'In progress' ||
+    status === 'Started' ||
+    status === 'Need time'
+  )
+    row.inProgress += count;
   else row.pending += count;
   facts.bySection[section] = row;
 }

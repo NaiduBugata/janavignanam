@@ -19,7 +19,11 @@ import {
   normalizeContactPhone,
   whatsappSenderReady,
 } from '../birthdays/birthdays';
-import { bestState, deliveryError, type DeliveryState } from '../birthdays/messages';
+import {
+  bestState,
+  deliveryError,
+  type DeliveryState,
+} from '../birthdays/messages';
 import { DatabaseService } from '../database/database.service';
 import { mpPhones } from '../whatsapp/whatsapp.audience';
 import {
@@ -82,7 +86,9 @@ function deterministicId(prefix: string, rawKey: string): string {
 function isDuplicateKeyError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const code = (err as { code?: unknown }).code;
-  const msg = String((err as { message?: unknown }).message || '').toLowerCase();
+  const msg = String(
+    (err as { message?: unknown }).message || '',
+  ).toLowerCase();
   return code === 11000 || code === '23505' || msg.includes('duplicate');
 }
 
@@ -101,11 +107,11 @@ function isPrincipal(
 ): user is ScheduleUserContext & AuthenticatedPrincipal {
   return Boolean(
     user &&
-      'effectivePermissions' in user &&
-      Array.isArray(
-        (user as unknown as { effectivePermissions?: unknown })
-          .effectivePermissions,
-      ),
+    'effectivePermissions' in user &&
+    Array.isArray(
+      (user as unknown as { effectivePermissions?: unknown })
+        .effectivePermissions,
+    ),
   );
 }
 
@@ -149,7 +155,12 @@ function assertCanEdit(
 
 function assertCanGenerateImage(user?: ScheduleUserContext): string {
   if (isPrincipal(user)) {
-    if (!hasAnyPermission(user, ['schedule.generate_image', 'schedule.share_whatsapp'])) {
+    if (
+      !hasAnyPermission(user, [
+        'schedule.generate_image',
+        'schedule.share_whatsapp',
+      ])
+    ) {
       throw new ForbiddenException(
         'You do not have permission (schedule.generate_image) to generate schedule images.',
       );
@@ -312,7 +323,14 @@ function formatDateParam(isoDate: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate || '');
   if (!match) return formatDisplayDate(isoDate);
   const dt = new Date(
-    Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12, 0, 0),
+    Date.UTC(
+      Number(match[1]),
+      Number(match[2]) - 1,
+      Number(match[3]),
+      12,
+      0,
+      0,
+    ),
   );
   const month = new Intl.DateTimeFormat('en-GB', {
     month: 'long',
@@ -369,11 +387,21 @@ export async function fetchScheduleTemplateStatus(
   ).trim();
   const token = (env.WHATSAPP_ACCESS_TOKEN || '').trim();
   if (!wabaId || !token || !templateName) {
-    return { found: false, status: null, category: null, rejectedReason: null, id: null };
+    return {
+      found: false,
+      status: null,
+      category: null,
+      rejectedReason: null,
+      id: null,
+    };
   }
   const cacheKey = `${wabaId}:${templateName}:${language}`;
   const cached = templateStatusCache.get(cacheKey);
-  if (cached && fetchImpl === fetch && Date.now() - cached.at < TEMPLATE_STATUS_CACHE_MS) {
+  if (
+    cached &&
+    fetchImpl === fetch &&
+    Date.now() - cached.at < TEMPLATE_STATUS_CACHE_MS
+  ) {
     return cached.value;
   }
   const url = `https://graph.facebook.com/${graphVersion(env)}/${wabaId}/message_templates?name=${encodeURIComponent(templateName)}&fields=id,name,status,category,language,rejected_reason`;
@@ -384,19 +412,35 @@ export async function fetchScheduleTemplateStatus(
     data?: Array<Record<string, unknown>>;
   };
   if (!res.ok || !Array.isArray(data.data)) {
-    return { found: false, status: null, category: null, rejectedReason: null, id: null };
+    return {
+      found: false,
+      status: null,
+      category: null,
+      rejectedReason: null,
+      id: null,
+    };
   }
   const match =
     data.data.find(
-      (row) => String(row.name || '') === templateName && String(row.language || '') === language,
+      (row) =>
+        String(row.name || '') === templateName &&
+        String(row.language || '') === language,
     ) || data.data.find((row) => String(row.name || '') === templateName);
   const value = !match
-    ? { found: false, status: null, category: null, rejectedReason: null, id: null }
+    ? {
+        found: false,
+        status: null,
+        category: null,
+        rejectedReason: null,
+        id: null,
+      }
     : {
         found: true,
         status: match.status ? String(match.status).toUpperCase() : null,
         category: match.category ? String(match.category).toUpperCase() : null,
-        rejectedReason: match.rejected_reason ? String(match.rejected_reason) : null,
+        rejectedReason: match.rejected_reason
+          ? String(match.rejected_reason)
+          : null,
         id: match.id ? String(match.id) : null,
       };
   if (fetchImpl === fetch) {
@@ -444,7 +488,11 @@ export class ScheduleService implements OnModuleInit {
       ];
       for (const key of keys) {
         const val = this.config.get<string>(key);
-        if (typeof val === 'string' && val.trim() && !(merged[key] || '').trim()) {
+        if (
+          typeof val === 'string' &&
+          val.trim() &&
+          !(merged[key] || '').trim()
+        ) {
           merged[key] = val;
         }
       }
@@ -455,10 +503,13 @@ export class ScheduleService implements OnModuleInit {
   onModuleInit(): void {
     const env = this.effectiveEnv();
     const info = inspectConfiguredMpNumbers(env);
-    const templateSet = Boolean((env.WHATSAPP_SCHEDULE_TEMPLATE_NAME || '').trim());
+    const templateSet = Boolean(
+      (env.WHATSAPP_SCHEDULE_TEMPLATE_NAME || '').trim(),
+    );
     const commit =
-      (env.RAILWAY_GIT_COMMIT_SHA || env.GIT_COMMIT_SHA || '').trim().slice(0, 12) ||
-      'unknown';
+      (env.RAILWAY_GIT_COMMIT_SHA || env.GIT_COMMIT_SHA || '')
+        .trim()
+        .slice(0, 12) || 'unknown';
     this.logger.log(
       `[SCHEDULE_MP_CONFIG] configPresent=${info.envVarPresent} sourceVars=${info.sourceVars.join('+') || 'none'} rawCount=${info.rawCount} validCount=${info.validCount} invalidCount=${info.invalidCount} workspace=${info.workspaceId} templateConfigured=${templateSet} commit=${commit}`,
     );
@@ -469,7 +520,10 @@ export class ScheduleService implements OnModuleInit {
     }
   }
 
-  private async withWriteLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  private async withWriteLock<T>(
+    key: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
     const previous = this.writeLocks.get(key) ?? Promise.resolve();
     const next = previous.then(fn, fn);
     this.writeLocks.set(
@@ -503,9 +557,10 @@ export class ScheduleService implements OnModuleInit {
       ? rows
       : rows.filter((row) => !isDemoDoc(row));
     return visible.filter((row) => {
-      const rowWs = typeof row.workspaceId === 'string' && row.workspaceId.trim()
-        ? row.workspaceId.trim()
-        : 'default';
+      const rowWs =
+        typeof row.workspaceId === 'string' && row.workspaceId.trim()
+          ? row.workspaceId.trim()
+          : 'default';
       return rowWs === workspaceId;
     });
   }
@@ -537,7 +592,10 @@ export class ScheduleService implements OnModuleInit {
         : 'today';
 
     const page = Math.max(1, Math.floor(Number(params.page) || 1));
-    const limit = Math.min(200, Math.max(1, Math.floor(Number(params.limit) || 50)));
+    const limit = Math.min(
+      200,
+      Math.max(1, Math.floor(Number(params.limit) || 50)),
+    );
 
     const docs = await this.loadRawScheduleDocs(workspaceId);
     const all = docs
@@ -550,9 +608,13 @@ export class ScheduleService implements OnModuleInit {
     } else if (view === 'today') {
       filtered = all.filter((item) => item.scheduleDate === today);
     } else if (view === 'upcoming') {
-      filtered = all.filter((item) => item.scheduleDate && item.scheduleDate > today);
+      filtered = all.filter(
+        (item) => item.scheduleDate && item.scheduleDate > today,
+      );
     } else if (view === 'past') {
-      filtered = all.filter((item) => item.scheduleDate && item.scheduleDate < today);
+      filtered = all.filter(
+        (item) => item.scheduleDate && item.scheduleDate < today,
+      );
     } else {
       filtered = all;
     }
@@ -759,7 +821,9 @@ export class ScheduleService implements OnModuleInit {
 
       const doc: Record<string, unknown> = {
         ...(idempotencyKey
-          ? { _id: deterministicId('sched', `${workspaceId}:${idempotencyKey}`) }
+          ? {
+              _id: deterministicId('sched', `${workspaceId}:${idempotencyKey}`),
+            }
           : {}),
         section: 'schedules',
         workspaceId,
@@ -829,117 +893,124 @@ export class ScheduleService implements OnModuleInit {
     const workspaceId = assertCanEdit(user, 'update');
     await this.ensureDb();
     return this.withWriteLock(`update:${workspaceId}:${id}`, async () => {
-    const coll = this.db.collection(RECORDS);
-    const existingDoc = await coll.findOne({ _id: asId(id) });
-    if (!existingDoc) throw new NotFoundException('Schedule record not found.');
-    if (existingDoc.section !== 'schedules' && existingDoc.section !== 'visits') {
-      throw new NotFoundException('Schedule record not found.');
-    }
-    if (id.startsWith('demo-') || isDemoDoc(existingDoc)) {
-      throw new BadRequestException('Sample records cannot be modified.');
-    }
-    const existingItem = toScheduleItem(existingDoc);
-    if (existingItem.workspaceId !== workspaceId) {
-      throw new ForbiddenException('You do not have access to this schedule.');
-    }
-    if (!scheduleMatchesUserLocation(existingItem, user)) {
-      throw new ForbiddenException(
-        'You do not have geographical access to edit this schedule.',
-      );
-    }
+      const coll = this.db.collection(RECORDS);
+      const existingDoc = await coll.findOne({ _id: asId(id) });
+      if (!existingDoc)
+        throw new NotFoundException('Schedule record not found.');
+      if (
+        existingDoc.section !== 'schedules' &&
+        existingDoc.section !== 'visits'
+      ) {
+        throw new NotFoundException('Schedule record not found.');
+      }
+      if (id.startsWith('demo-') || isDemoDoc(existingDoc)) {
+        throw new BadRequestException('Sample records cannot be modified.');
+      }
+      const existingItem = toScheduleItem(existingDoc);
+      if (existingItem.workspaceId !== workspaceId) {
+        throw new ForbiddenException(
+          'You do not have access to this schedule.',
+        );
+      }
+      if (!scheduleMatchesUserLocation(existingItem, user)) {
+        throw new ForbiddenException(
+          'You do not have geographical access to edit this schedule.',
+        );
+      }
 
-    // Legacy records may not have a start time initially; allow empty only if preserving untimed legacy record
-    const allowEmptyTime = !existingItem.startTime && !input.startTime;
-    const { errors, normalized } = validateScheduleInput(input, {
-      allowEmptyTimeForLegacyEdit: allowEmptyTime,
-    });
-    if (Object.keys(errors).length) {
-      throw new BadRequestException({
-        message: Object.values(errors)[0],
-        fieldErrors: errors,
+      // Legacy records may not have a start time initially; allow empty only if preserving untimed legacy record
+      const allowEmptyTime = !existingItem.startTime && !input.startTime;
+      const { errors, normalized } = validateScheduleInput(input, {
+        allowEmptyTimeForLegacyEdit: allowEmptyTime,
       });
-    }
+      if (Object.keys(errors).length) {
+        throw new BadRequestException({
+          message: Object.values(errors)[0],
+          fieldErrors: errors,
+        });
+      }
 
-    const sameDayItems = await this.getSchedulesForDate(
-      normalized.scheduleDate,
-      workspaceId,
-    );
-    const conflicts = findOverlappingSchedules(
-      {
-        id: existingItem.id,
+      const sameDayItems = await this.getSchedulesForDate(
+        normalized.scheduleDate,
+        workspaceId,
+      );
+      const conflicts = findOverlappingSchedules(
+        {
+          id: existingItem.id,
+          scheduleDate: normalized.scheduleDate,
+          startTime: normalized.startTime,
+          endTime: normalized.endTime,
+          status: normalized.status,
+        },
+        sameDayItems,
+      );
+      if (conflicts.length && !input.confirmOverlap) {
+        return {
+          saved: false,
+          requiresOverlapConfirmation: true,
+          conflicts: conflicts.map((c) => ({
+            id: c.id,
+            title: c.title,
+            scheduleDate: c.scheduleDate,
+            startTime: c.startTime,
+            endTime: c.endTime,
+            venue: c.venue,
+            status: c.status,
+          })),
+          message: `This schedule overlaps with ${conflicts.length} active schedule${conflicts.length > 1 ? 's' : ''}. Please confirm to proceed.`,
+        };
+      }
+
+      const nowIso = new Date().toISOString();
+      const visitTime = normalized.startTime
+        ? normalized.endTime
+          ? `${normalized.startTime}-${normalized.endTime}`
+          : normalized.startTime
+        : String(existingDoc.visitTime || '');
+
+      // Preserve _id, section, createdAt, createdBy, file, source, importFile, designation, actionToBeTaken
+      const patch: Record<string, unknown> = {
+        title: normalized.title,
         scheduleDate: normalized.scheduleDate,
+        visitDate: normalized.scheduleDate,
+        dateOfVisit: normalized.scheduleDate,
         startTime: normalized.startTime,
         endTime: normalized.endTime,
+        visitTime,
+        eventType: normalized.eventType,
+        venue: normalized.venue,
+        place: normalized.venue,
+        assemblyConstituency: normalized.constituency,
+        constituency: normalized.constituency,
+        division: normalized.division,
+        mandal: normalized.mandal,
+        village: normalized.village,
+        meetingWith: normalized.meetingWith,
+        assignedOfficer: normalized.meetingWith,
+        fullName: normalized.meetingWith || normalized.title,
+        contactNumber: normalized.contactNumber,
+        leadPhone: normalized.contactNumber,
+        purpose: normalized.purpose,
+        detail: normalized.purpose,
+        remarks: normalized.remarks,
         status: normalized.status,
-      },
-      sameDayItems,
-    );
-    if (conflicts.length && !input.confirmOverlap) {
-      return {
-        saved: false,
-        requiresOverlapConfirmation: true,
-        conflicts: conflicts.map((c) => ({
-          id: c.id,
-          title: c.title,
-          scheduleDate: c.scheduleDate,
-          startTime: c.startTime,
-          endTime: c.endTime,
-          venue: c.venue,
-          status: c.status,
-        })),
-        message: `This schedule overlaps with ${conflicts.length} active schedule${conflicts.length > 1 ? 's' : ''}. Please confirm to proceed.`,
+        updatedAt: nowIso,
+        updatedBy: user.email,
+        revision: existingItem.revision + 1,
       };
-    }
 
-    const nowIso = new Date().toISOString();
-    const visitTime = normalized.startTime
-      ? normalized.endTime
-        ? `${normalized.startTime}-${normalized.endTime}`
-        : normalized.startTime
-      : String(existingDoc.visitTime || '');
+      const updatedDoc = await coll.findOneAndUpdate(
+        { _id: asId(id) },
+        { $set: patch },
+      );
+      if (!updatedDoc)
+        throw new NotFoundException('Schedule record not found.');
 
-    // Preserve _id, section, createdAt, createdBy, file, source, importFile, designation, actionToBeTaken
-    const patch: Record<string, unknown> = {
-      title: normalized.title,
-      scheduleDate: normalized.scheduleDate,
-      visitDate: normalized.scheduleDate,
-      dateOfVisit: normalized.scheduleDate,
-      startTime: normalized.startTime,
-      endTime: normalized.endTime,
-      visitTime,
-      eventType: normalized.eventType,
-      venue: normalized.venue,
-      place: normalized.venue,
-      assemblyConstituency: normalized.constituency,
-      constituency: normalized.constituency,
-      division: normalized.division,
-      mandal: normalized.mandal,
-      village: normalized.village,
-      meetingWith: normalized.meetingWith,
-      assignedOfficer: normalized.meetingWith,
-      fullName: normalized.meetingWith || normalized.title,
-      contactNumber: normalized.contactNumber,
-      leadPhone: normalized.contactNumber,
-      purpose: normalized.purpose,
-      detail: normalized.purpose,
-      remarks: normalized.remarks,
-      status: normalized.status,
-      updatedAt: nowIso,
-      updatedBy: user.email,
-      revision: existingItem.revision + 1,
-    };
-
-    const updatedDoc = await coll.findOneAndUpdate(
-      { _id: asId(id) },
-      { $set: patch },
-    );
-    if (!updatedDoc) throw new NotFoundException('Schedule record not found.');
-
-    return {
-      saved: true,
-      message: 'Schedule saved successfully.',
-      schedule: toScheduleItem({ ...existingDoc, ...updatedDoc, ...patch }),
-    };
+      return {
+        saved: true,
+        message: 'Schedule saved successfully.',
+        schedule: toScheduleItem({ ...existingDoc, ...updatedDoc, ...patch }),
+      };
     });
   }
 
@@ -960,7 +1031,9 @@ export class ScheduleService implements OnModuleInit {
     }
     if (params.mode === 'single') {
       if (!params.scheduleId) {
-        throw new BadRequestException('scheduleId is required when sharing an individual schedule.');
+        throw new BadRequestException(
+          'scheduleId is required when sharing an individual schedule.',
+        );
       }
       const item = await this.getScheduleById(params.scheduleId, workspaceId);
       if (!scheduleMatchesUserLocation(item, params.user)) {
@@ -978,7 +1051,8 @@ export class ScheduleService implements OnModuleInit {
       };
     }
 
-    const date = params.date && isValidIsoDate(params.date) ? params.date : dateInIndia();
+    const date =
+      params.date && isValidIsoDate(params.date) ? params.date : dateInIndia();
     const items = (await this.getSchedulesForDate(date, workspaceId)).filter(
       (item) => scheduleMatchesUserLocation(item, params.user),
     );
@@ -1010,7 +1084,8 @@ export class ScheduleService implements OnModuleInit {
     const workspaceId = params.user
       ? assertCanGenerateImage(params.user)
       : (params.workspaceId || '').trim();
-    if (!workspaceId) throw new ForbiddenException('Workspace assignment is required.');
+    if (!workspaceId)
+      throw new ForbiddenException('Workspace assignment is required.');
     const resolved = await this.resolveEventsForShare({
       ...params,
       workspaceId,
@@ -1047,7 +1122,8 @@ export class ScheduleService implements OnModuleInit {
     const workspaceId = params.user
       ? assertCanGenerateImage(params.user)
       : (params.workspaceId || '').trim();
-    if (!workspaceId) throw new ForbiddenException('Workspace assignment is required.');
+    if (!workspaceId)
+      throw new ForbiddenException('Workspace assignment is required.');
     const resolved = await this.resolveEventsForShare({
       ...params,
       workspaceId,
@@ -1095,7 +1171,9 @@ export class ScheduleService implements OnModuleInit {
       };
     };
 
-    const isOptedOutContact = (row?: Record<string, unknown> | null): boolean => {
+    const isOptedOutContact = (
+      row?: Record<string, unknown> | null,
+    ): boolean => {
       if (!row) return false;
       return (
         row.optedOut === true ||
@@ -1116,7 +1194,9 @@ export class ScheduleService implements OnModuleInit {
         const all = await this.db.collection(BIRTHDAYS).find({}).toArray();
         const match = all.find((row) => {
           const digits = String(row.phone || '').replace(/\D/g, '');
-          return digits === normalizedPhone || `91${digits}` === normalizedPhone;
+          return (
+            digits === normalizedPhone || `91${digits}` === normalizedPhone
+          );
         });
         return match || null;
       } catch {
@@ -1133,7 +1213,10 @@ export class ScheduleService implements OnModuleInit {
         : null;
     };
 
-    if (info.envVarPresent && (info.validCount === 0 || info.invalidCount > 0)) {
+    if (
+      info.envVarPresent &&
+      (info.validCount === 0 || info.invalidCount > 0)
+    ) {
       this.logger.warn(
         `[SCHEDULE_MP_CONFIG] ${info.sourceVars.join(', ')} is set but contains ${info.invalidCount} invalid/unparseable value(s).`,
       );
@@ -1174,7 +1257,8 @@ export class ScheduleService implements OnModuleInit {
         const contact = await lookupContact(phone);
         if (contact) {
           const contactWs =
-            typeof contact.workspaceId === 'string' && contact.workspaceId.trim()
+            typeof contact.workspaceId === 'string' &&
+            contact.workspaceId.trim()
               ? contact.workspaceId.trim()
               : '';
           if (contactWs && contactWs !== workspaceId) {
@@ -1212,7 +1296,8 @@ export class ScheduleService implements OnModuleInit {
             configSource: 'env',
             resolutionStatus: blockedStatus,
             resolutionReason:
-              blockedReason || 'No authorized MP WhatsApp numbers are configured.',
+              blockedReason ||
+              'No authorized MP WhatsApp numbers are configured.',
           }),
         };
       }
@@ -1392,7 +1477,7 @@ export class ScheduleService implements OnModuleInit {
     whatsappReady: boolean;
     freeTextWindowOpen: boolean;
     approvedMediaTemplate: string | null;
-    templates: readonly typeof SCHEDULE_TEMPLATES[number][];
+    templates: readonly (typeof SCHEDULE_TEMPLATES)[number][];
     diagnostics: ShareMetaDiagnostics;
   }> {
     const workspaceId = params.user
@@ -1474,7 +1559,9 @@ export class ScheduleService implements OnModuleInit {
 
       let targets: AuthorizedMpRecipient[];
       if (Array.isArray(req.recipientIds) && req.recipientIds.length > 0) {
-        const requested = [...new Set(req.recipientIds.map((id) => String(id).trim()))];
+        const requested = [
+          ...new Set(req.recipientIds.map((id) => String(id).trim())),
+        ];
         const invalid = requested.filter(
           (id) => !authorized.some((a) => a.id === id),
         );
@@ -1500,7 +1587,9 @@ export class ScheduleService implements OnModuleInit {
         workspaceId,
       });
 
-      const mediaTemplate = (effEnv.WHATSAPP_SCHEDULE_TEMPLATE_NAME || '').trim();
+      const mediaTemplate = (
+        effEnv.WHATSAPP_SCHEDULE_TEMPLATE_NAME || ''
+      ).trim();
       const mediaTemplateLang =
         (effEnv.WHATSAPP_SCHEDULE_TEMPLATE_LANGUAGE || 'en').trim() || 'en';
       const displayDate = formatDisplayDate(rendered.date);
@@ -1712,19 +1801,23 @@ export class ScheduleService implements OnModuleInit {
         : allConfigRequired
           ? 'configuration_required'
           : 'failed';
-      const firstError =
-        results.find((r) => r.error)?.error || null;
+      const firstError = results.find((r) => r.error)?.error || null;
       const userMessage = anyAccepted
         ? results.every((r) => r.status === 'accepted')
           ? 'Schedule submitted to WhatsApp successfully.'
           : results
-              .map((r) => `${r.label} (ending ${r.recipientMasked.slice(-4)}): ${r.userMessage}`)
+              .map(
+                (r) =>
+                  `${r.label} (ending ${r.recipientMasked.slice(-4)}): ${r.userMessage}`,
+              )
               .join(' | ')
         : firstError || 'WhatsApp could not send the schedule image.';
 
       const entry = {
         ...(idempotencyKey
-          ? { _id: deterministicId('ssend', `${workspaceId}:${idempotencyKey}`) }
+          ? {
+              _id: deterministicId('ssend', `${workspaceId}:${idempotencyKey}`),
+            }
           : {}),
         workspaceId,
         mode: req.mode,
@@ -1834,7 +1927,9 @@ export class ScheduleService implements OnModuleInit {
         : [],
       error: row.error ? String(row.error) : null,
       userMessage: row.userMessage ? String(row.userMessage) : undefined,
-      metaTemplateStatus: row.metaTemplateStatus ? String(row.metaTemplateStatus) : null,
+      metaTemplateStatus: row.metaTemplateStatus
+        ? String(row.metaTemplateStatus)
+        : null,
       results: Array.isArray(row.results)
         ? (row.results as PerRecipientSendResult[])
         : undefined,

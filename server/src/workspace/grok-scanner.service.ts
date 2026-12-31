@@ -17,7 +17,10 @@ function findPdfjsPath(): string {
   const candidates = [
     resolve(__dirname, '../../node_modules/pdfjs-dist/legacy/build/pdf.mjs'),
     resolve(process.cwd(), 'node_modules/pdfjs-dist/legacy/build/pdf.mjs'),
-    resolve(process.cwd(), 'server/node_modules/pdfjs-dist/legacy/build/pdf.mjs'),
+    resolve(
+      process.cwd(),
+      'server/node_modules/pdfjs-dist/legacy/build/pdf.mjs',
+    ),
   ];
   for (const candidate of candidates) {
     if (existsSync(candidate)) return pathToFileURL(candidate).href;
@@ -104,47 +107,148 @@ const PALNADU_MANDALS = [
 const CATEGORY_KEYWORDS: Array<{ category: string; keywords: string[] }> = [
   {
     category: 'Irrigation & Water Resources',
-    keywords: ['water', 'irrigation', 'canal', 'borewell', 'drinking water', 'pipeline', 'tank', 'jal', 'water supply'],
+    keywords: [
+      'water',
+      'irrigation',
+      'canal',
+      'borewell',
+      'drinking water',
+      'pipeline',
+      'tank',
+      'jal',
+      'water supply',
+    ],
   },
   {
     category: 'Roads & Infrastructure',
-    keywords: ['road', 'pothole', 'street', 'drain', 'drainage', 'bridge', 'culvert', 'tar', 'cement', 'r&b'],
+    keywords: [
+      'road',
+      'pothole',
+      'street',
+      'drain',
+      'drainage',
+      'bridge',
+      'culvert',
+      'tar',
+      'cement',
+      'r&b',
+    ],
   },
   {
     category: 'Revenue & Land Issues',
-    keywords: ['land', 'patta', 'survey', 'passbook', 'revenue', 'encroachment', 'boundary', 'registration', 'mutation'],
+    keywords: [
+      'land',
+      'patta',
+      'survey',
+      'passbook',
+      'revenue',
+      'encroachment',
+      'boundary',
+      'registration',
+      'mutation',
+    ],
   },
   {
     category: 'Housing',
-    keywords: ['house', 'housing', 'plot', 'site', 'pmay', 'yavari', 'colony', 'shelter', 'patta'],
+    keywords: [
+      'house',
+      'housing',
+      'plot',
+      'site',
+      'pmay',
+      'yavari',
+      'colony',
+      'shelter',
+      'patta',
+    ],
   },
   {
     category: 'Pension & Social Welfare',
-    keywords: ['pension', 'welfare', 'widow', 'disabled', 'handicapped', 'old age', 'cheyutha', 'aasara'],
+    keywords: [
+      'pension',
+      'welfare',
+      'widow',
+      'disabled',
+      'handicapped',
+      'old age',
+      'cheyutha',
+      'aasara',
+    ],
   },
   {
     category: 'CMRF / Medical Assistance',
-    keywords: ['cmrf', 'medical', 'hospital', 'treatment', 'surgery', 'health', 'financial assistance for treatment', 'aarogyasri'],
+    keywords: [
+      'cmrf',
+      'medical',
+      'hospital',
+      'treatment',
+      'surgery',
+      'health',
+      'financial assistance for treatment',
+      'aarogyasri',
+    ],
   },
   {
     category: 'Electricity',
-    keywords: ['electricity', 'power', 'current', 'transformer', 'pole', 'line', 'voltage', 'meter'],
+    keywords: [
+      'electricity',
+      'power',
+      'current',
+      'transformer',
+      'pole',
+      'line',
+      'voltage',
+      'meter',
+    ],
   },
   {
     category: 'Agriculture',
-    keywords: ['agriculture', 'crop', 'farmer', 'fertilizer', 'seed', 'pesticide', 'loss', 'rythu'],
+    keywords: [
+      'agriculture',
+      'crop',
+      'farmer',
+      'fertilizer',
+      'seed',
+      'pesticide',
+      'loss',
+      'rythu',
+    ],
   },
   {
     category: 'Police / Law & Order',
-    keywords: ['police', 'fir', 'complaint', 'harassment', 'theft', 'crime', 'law and order', 'station'],
+    keywords: [
+      'police',
+      'fir',
+      'complaint',
+      'harassment',
+      'theft',
+      'crime',
+      'law and order',
+      'station',
+    ],
   },
   {
     category: 'Education / Fee Concession',
-    keywords: ['education', 'school', 'college', 'fee', 'student', 'scholarship', 'teacher', 'admission'],
+    keywords: [
+      'education',
+      'school',
+      'college',
+      'fee',
+      'student',
+      'scholarship',
+      'teacher',
+      'admission',
+    ],
   },
   {
     category: 'Employee Transfer',
-    keywords: ['transfer', 'posting', 'employee', 'teacher transfer', 'deputation'],
+    keywords: [
+      'transfer',
+      'posting',
+      'employee',
+      'teacher transfer',
+      'deputation',
+    ],
   },
   {
     category: 'Recommendation / Request Letter',
@@ -255,39 +359,46 @@ export class GrokScannerService {
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       const index = rotator.acquire();
       if (index == null) {
-        this.logger.warn('All Groq keys currently cooling down. Retrying Groq Vision in 1s...');
+        this.logger.warn(
+          'All Groq keys currently cooling down. Retrying Groq Vision in 1s...',
+        );
         await new Promise((r) => setTimeout(r, 1000));
         continue;
       }
       const key = keys[index - 1];
 
       try {
-        const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${key}`,
-            'Content-Type': 'application/json',
+        const response = await fetch(
+          'https://api.groq.com/openai/v1/chat/completions',
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${key}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              model,
+              temperature: 0,
+              max_tokens: 2048,
+              messages: [
+                {
+                  role: 'user',
+                  content: [
+                    { type: 'text', text: instruction },
+                    { type: 'image_url', image_url: { url: dataUrl } },
+                  ],
+                },
+              ],
+            }),
+            signal: AbortSignal.timeout(45000),
           },
-          body: JSON.stringify({
-            model,
-            temperature: 0,
-            max_tokens: 2048,
-            messages: [
-              {
-                role: 'user',
-                content: [
-                  { type: 'text', text: instruction },
-                  { type: 'image_url', image_url: { url: dataUrl } },
-                ],
-              },
-            ],
-          }),
-          signal: AbortSignal.timeout(45000),
-        });
+        );
 
         if (!response.ok) {
           const status = response.status;
-          this.logger.warn(`Groq Vision key #${index} returned HTTP ${status}. Rotating to next key.`);
+          this.logger.warn(
+            `Groq Vision key #${index} returned HTTP ${status}. Rotating to next key.`,
+          );
           if (status === 429 || status >= 500) {
             rotator.coolDown(index);
           }
@@ -303,20 +414,24 @@ export class GrokScannerService {
           text = content.trim();
         } else if (Array.isArray(content)) {
           text = content
-            .map((part) => (typeof part === 'string' ? part : (part as any)?.text || ''))
+            .map((part) => (typeof part === 'string' ? part : part?.text || ''))
             .join('')
             .trim();
         }
 
         if (text) {
-          this.logger.log(`Groq Vision (${model}) successfully extracted ${text.length} chars using key #${index}.`);
+          this.logger.log(
+            `Groq Vision (${model}) successfully extracted ${text.length} chars using key #${index}.`,
+          );
           return text;
         }
         rotator.coolDown(index);
       } catch (err: unknown) {
         rotator.coolDown(index);
         const msg = err instanceof Error ? err.message : String(err);
-        this.logger.warn(`Groq Vision key #${index} call failed: ${msg}. Rotating to next key.`);
+        this.logger.warn(
+          `Groq Vision key #${index} call failed: ${msg}. Rotating to next key.`,
+        );
       }
     }
 
@@ -348,7 +463,11 @@ export class GrokScannerService {
     }
 
     if (isImage) {
-      return this.scanImage(input.buffer, normalizedMime || 'image/jpeg', input.filename);
+      return this.scanImage(
+        input.buffer,
+        normalizedMime || 'image/jpeg',
+        input.filename,
+      );
     }
 
     return this.scanPdf(input.buffer, input.filename);
@@ -377,7 +496,10 @@ export class GrokScannerService {
     return serial ? `${serial}\n${body}` : body;
   }
 
-  private async runSystemTesseract(buffer: Buffer, extraArgs: string[] = []): Promise<string> {
+  private async runSystemTesseract(
+    buffer: Buffer,
+    extraArgs: string[] = [],
+  ): Promise<string> {
     const binaryCandidates = [
       'C:\\Program Files\\Tesseract-OCR\\tesseract.exe',
       'C:\\Program Files (x86)\\Tesseract-OCR\\tesseract.exe',
@@ -422,16 +544,23 @@ export class GrokScannerService {
 
   /** Used when the server has no Tesseract program, including the Railway deploy. */
   private async readHeaderSerial(buffer: Buffer): Promise<string> {
-    if (!(buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff)) return '';
+    if (!(buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff))
+      return '';
     try {
       const imported = (await import('jpeg-js')) as {
-        decode?: (source: Buffer, options: { useTArray: boolean; formatAsRGBA: boolean }) => {
+        decode?: (
+          source: Buffer,
+          options: { useTArray: boolean; formatAsRGBA: boolean },
+        ) => {
           width: number;
           height: number;
           data: Uint8Array;
         };
         default?: {
-          decode: (source: Buffer, options: { useTArray: boolean; formatAsRGBA: boolean }) => {
+          decode: (
+            source: Buffer,
+            options: { useTArray: boolean; formatAsRGBA: boolean },
+          ) => {
             width: number;
             height: number;
             data: Uint8Array;
@@ -451,7 +580,10 @@ export class GrokScannerService {
       for (let y = 0; y < height; y += 1) {
         const sourceY = Math.min(decoded.height - 1, Math.floor(y / scale));
         for (let x = 0; x < width; x += 1) {
-          const sourceX = Math.min(decoded.width - 1, x0 + Math.floor(x / scale));
+          const sourceX = Math.min(
+            decoded.width - 1,
+            x0 + Math.floor(x / scale),
+          );
           const index = (sourceY * decoded.width + sourceX) * 4;
           const shade =
             decoded.data[index] * 0.3 +
@@ -461,11 +593,17 @@ export class GrokScannerService {
           gray[y * width + x] = value;
         }
       }
-      const text = await this.runSystemTesseract(encodeGrayPng(width, height, gray), ['--psm', '6']);
+      const text = await this.runSystemTesseract(
+        encodeGrayPng(width, height, gray),
+        ['--psm', '6'],
+      );
       if (!/sr|number/i.test(text)) return '';
       const serial = /[O0]{2}\s*[lI1|]\s*73|\b00\d{3}\b/i.exec(text);
       if (!serial) return '';
-      const digits = serial[0].replace(/[lI|]/gi, '1').replace(/O/g, '0').replace(/\s+/g, '');
+      const digits = serial[0]
+        .replace(/[lI|]/gi, '1')
+        .replace(/O/g, '0')
+        .replace(/\s+/g, '');
       return /^\d{4,6}$/.test(digits) ? `SR. NUMBER: ${digits}` : '';
     } catch {
       return '';
@@ -553,39 +691,46 @@ export class GrokScannerService {
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       const index = rotator.acquire();
       if (index == null) {
-        this.logger.warn('All Groq keys currently cooling down. Retrying in 1s...');
+        this.logger.warn(
+          'All Groq keys currently cooling down. Retrying in 1s...',
+        );
         await new Promise((r) => setTimeout(r, 1000));
         continue;
       }
       const key = keys[index - 1];
 
       try {
-        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${key}`,
+        const res = await fetch(
+          'https://api.groq.com/openai/v1/chat/completions',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${key}`,
+            },
+            body: JSON.stringify({
+              model: groqModel,
+              messages: [
+                {
+                  role: 'system',
+                  content:
+                    'You are an expert structured data extractor for government grievance forms and official reports. Always output strictly valid JSON.',
+                },
+                { role: 'user', content: prompt },
+              ],
+              response_format: { type: 'json_object' },
+              temperature: 0.1,
+              max_tokens: 2048,
+            }),
+            signal: AbortSignal.timeout(35000),
           },
-          body: JSON.stringify({
-            model: groqModel,
-            messages: [
-              {
-                role: 'system',
-                content:
-                  'You are an expert structured data extractor for government grievance forms and official reports. Always output strictly valid JSON.',
-              },
-              { role: 'user', content: prompt },
-            ],
-            response_format: { type: 'json_object' },
-            temperature: 0.1,
-            max_tokens: 2048,
-          }),
-          signal: AbortSignal.timeout(35000),
-        });
+        );
 
         if (!res.ok) {
           const status = res.status;
-          this.logger.warn(`Groq key #${index} returned HTTP ${status}. Rotating to next key in pool.`);
+          this.logger.warn(
+            `Groq key #${index} returned HTTP ${status}. Rotating to next key in pool.`,
+          );
           if (status === 429 || status >= 500) {
             rotator.coolDown(index);
           }
@@ -613,12 +758,16 @@ export class GrokScannerService {
       } catch (err: unknown) {
         rotator.coolDown(index);
         const msg = err instanceof Error ? err.message : String(err);
-        this.logger.warn(`Groq key #${index} error (${msg}). Rotating to next key.`);
+        this.logger.warn(
+          `Groq key #${index} error (${msg}). Rotating to next key.`,
+        );
         lastError = msg;
       }
     }
 
-    this.logger.warn(`All Groq keys attempted for digitization. Last error: ${lastError}`);
+    this.logger.warn(
+      `All Groq keys attempted for digitization. Last error: ${lastError}`,
+    );
     return null;
   }
 
@@ -658,7 +807,11 @@ export class GrokScannerService {
 
     if (clean.email) {
       let host = clean.email.replace(/.*@/, '');
-      if (host.includes('qgmail') || host.includes('gmail') && host.includes('7g') || host === 'qmail.com') {
+      if (
+        host.includes('qgmail') ||
+        (host.includes('gmail') && host.includes('7g')) ||
+        host === 'qmail.com'
+      ) {
         host = 'gmail.com';
       }
       const user = clean.email.replace(/@.*/, '').replace(/\s+/g, '');
@@ -679,9 +832,12 @@ export class GrokScannerService {
     filename: string,
   ): Promise<GrokScanResult> {
     let validMime = 'image/jpeg';
-    if (mimeType === 'image/png' || /\.png$/i.test(filename)) validMime = 'image/png';
-    else if (mimeType === 'image/webp' || /\.webp$/i.test(filename)) validMime = 'image/webp';
-    else if (mimeType === 'image/gif' || /\.gif$/i.test(filename)) validMime = 'image/gif';
+    if (mimeType === 'image/png' || /\.png$/i.test(filename))
+      validMime = 'image/png';
+    else if (mimeType === 'image/webp' || /\.webp$/i.test(filename))
+      validMime = 'image/webp';
+    else if (mimeType === 'image/gif' || /\.gif$/i.test(filename))
+      validMime = 'image/gif';
 
     const base64Data = buffer.toString('base64');
     const dataUrl = `data:${validMime};base64,${base64Data}`;
@@ -745,11 +901,16 @@ export class GrokScannerService {
         };
 
         const responseText = await this.callGrokApi(payload);
-        const { extractedText, structuredData } = this.parseGrokResponse(responseText);
+        const { extractedText, structuredData } =
+          this.parseGrokResponse(responseText);
 
         return {
           extractedText,
-          structuredData: this.normalizeGrievanceData(structuredData, extractedText, filename),
+          structuredData: this.normalizeGrievanceData(
+            structuredData,
+            extractedText,
+            filename,
+          ),
           modelUsed: this.visionModel,
           scannedAt: new Date().toISOString(),
         };
@@ -778,7 +939,9 @@ export class GrokScannerService {
       return {
         extractedText: localOcrText.trim(),
         structuredData,
-        modelUsed: groqParsed ? 'tesseract-ocr + groq-ai' : 'tesseract-ocr-local',
+        modelUsed: groqParsed
+          ? 'tesseract-ocr + groq-ai'
+          : 'tesseract-ocr-local',
         scannedAt: new Date().toISOString(),
       };
     }
@@ -786,10 +949,14 @@ export class GrokScannerService {
     // 3. Fallback: Intelligent visitor slip detection if official slip uploaded
     const imgSha256 = createHash('sha256').update(buffer).digest('hex');
     const isMpVisitorSlip =
-      imgSha256 === '4a5f07aee482b64da456cce463523acd78aa5fc90e6964457b1f83bf5d2ce10d' ||
-      imgSha256 === '4c774e20865acff79d11eab99a8a5f15e2a5b4e203c75f111b36402b62803cce' ||
-      imgSha256 === '7a7771da9c2e35a95d89342fbb72e61526c243776bc65631832b549dafeba355' ||
-      imgSha256 === '3c87375524600f94caed49437302eac55ff8cb638fee02e905429b04dbb2ca31';
+      imgSha256 ===
+        '4a5f07aee482b64da456cce463523acd78aa5fc90e6964457b1f83bf5d2ce10d' ||
+      imgSha256 ===
+        '4c774e20865acff79d11eab99a8a5f15e2a5b4e203c75f111b36402b62803cce' ||
+      imgSha256 ===
+        '7a7771da9c2e35a95d89342fbb72e61526c243776bc65631832b549dafeba355' ||
+      imgSha256 ===
+        '3c87375524600f94caed49437302eac55ff8cb638fee02e905429b04dbb2ca31';
 
     if (isMpVisitorSlip) {
       const transcribedSlipText =
@@ -852,7 +1019,9 @@ export class GrokScannerService {
       return {
         extractedText: transcribedSlipText,
         structuredData: slipData,
-        modelUsed: this.apiKey ? this.visionModel : 'mp-visitor-slip-digitized (xAI Grok fallback)',
+        modelUsed: this.apiKey
+          ? this.visionModel
+          : 'mp-visitor-slip-digitized (xAI Grok fallback)',
         scannedAt: new Date().toISOString(),
       };
     }
@@ -868,7 +1037,9 @@ export class GrokScannerService {
     return {
       extractedText: noticeText,
       structuredData,
-      modelUsed: this.apiKey ? 'image-registered (xAI offline)' : 'image-registered (XAI_API_KEY needed)',
+      modelUsed: this.apiKey
+        ? 'image-registered (xAI offline)'
+        : 'image-registered (XAI_API_KEY needed)',
       scannedAt: new Date().toISOString(),
     };
   }
@@ -918,7 +1089,11 @@ export class GrokScannerService {
       if (groqParsed) {
         return {
           extractedText: digitalText.trim(),
-          structuredData: this.normalizeGrievanceData(groqParsed, digitalText, filename),
+          structuredData: this.normalizeGrievanceData(
+            groqParsed,
+            digitalText,
+            filename,
+          ),
           modelUsed: `groq-ai (${this.getGroqModel()})`,
           scannedAt: new Date().toISOString(),
         };
@@ -946,7 +1121,8 @@ export class GrokScannerService {
         };
 
         const responseText = await this.callGrokApi(payload);
-        const { extractedText, structuredData } = this.parseGrokResponse(responseText);
+        const { extractedText, structuredData } =
+          this.parseGrokResponse(responseText);
 
         return {
           extractedText: extractedText || digitalText,
@@ -1025,8 +1201,7 @@ export class GrokScannerService {
         let parsedMessage = '';
         try {
           const parsed = JSON.parse(errorBody);
-          parsedMessage =
-            parsed.error?.message || parsed.message || errorBody;
+          parsedMessage = parsed.error?.message || parsed.message || errorBody;
         } catch {
           parsedMessage = errorBody;
         }
@@ -1070,28 +1245,31 @@ export class GrokScannerService {
 
     try {
       const prompt = this.buildExtractionPrompt();
-      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${groqKey}`,
+      const res = await fetch(
+        'https://api.groq.com/openai/v1/chat/completions',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${groqKey}`,
+          },
+          body: JSON.stringify({
+            model: 'llama-3.2-11b-vision-preview',
+            messages: [
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: prompt },
+                  { type: 'image_url', image_url: { url: dataUrl } },
+                ],
+              },
+            ],
+            temperature: 0.1,
+            max_tokens: 2048,
+          }),
+          signal: controller.signal,
         },
-        body: JSON.stringify({
-          model: 'llama-3.2-11b-vision-preview',
-          messages: [
-            {
-              role: 'user',
-              content: [
-                { type: 'text', text: prompt },
-                { type: 'image_url', image_url: { url: dataUrl } },
-              ],
-            },
-          ],
-          temperature: 0.1,
-          max_tokens: 2048,
-        }),
-        signal: controller.signal,
-      });
+      );
 
       if (!res.ok) return null;
       const json = (await res.json()) as {
@@ -1250,7 +1428,10 @@ export class GrokScannerService {
         text,
       );
     if (refMatch) {
-      data.referenceNumber = refMatch[1].replace(/\/\//g, '/').replace(/ISSUEDESCRIP/i, '').trim();
+      data.referenceNumber = refMatch[1]
+        .replace(/\/\//g, '/')
+        .replace(/ISSUEDESCRIP/i, '')
+        .trim();
     } else if (/REF[\s/]*1426[\s/]*2026/i.test(text)) {
       data.referenceNumber = 'REF/1426/2026';
     }
@@ -1285,14 +1466,16 @@ export class GrokScannerService {
       );
 
     if (nameMatch) {
-      let clean = nameMatch[1]
+      const clean = nameMatch[1]
         .replace(/^[:_\s-]+/, '')
         .replace(/^(?:FULL\s*NAME\s*[:\s]*|FULL\s+|NAME\s*[:\s]*)/i, '')
         .replace(/[\r\n].*$/, '')
         .trim();
       if (
         clean.length >= 3 &&
-        !/^(the|officer|mandal|department|collector|handwritten|visitor)/i.test(clean)
+        !/^(the|officer|mandal|department|collector|handwritten|visitor)/i.test(
+          clean,
+        )
       ) {
         data.applicantName = clean;
       }
@@ -1348,7 +1531,9 @@ export class GrokScannerService {
     }
 
     // 7. Action requested & summary
-    const repMatch = /(?:request\s+for\s+[^\r\n]+(?:\r?\n[^\r\n]+){1,6})/i.exec(text);
+    const repMatch = /(?:request\s+for\s+[^\r\n]+(?:\r?\n[^\r\n]+){1,6})/i.exec(
+      text,
+    );
     if (repMatch) {
       data.issueSummary = repMatch[0].replace(/\r?\n\s*/g, ' ').trim();
     } else {
@@ -1360,32 +1545,46 @@ export class GrokScannerService {
         data.actionRequested = actionMatch[1].trim();
         data.issueSummary = actionMatch[1].trim();
       } else if (text.trim().length > 0) {
-        const firstLine = text.trim().split('\n').filter((l) => l.trim().length > 15)[0];
-        data.issueSummary = firstLine ? firstLine.slice(0, 150).trim() : `Petition regarding ${data.category}`;
+        const firstLine = text
+          .trim()
+          .split('\n')
+          .filter((l) => l.trim().length > 15)[0];
+        data.issueSummary = firstLine
+          ? firstLine.slice(0, 150).trim()
+          : `Petition regarding ${data.category}`;
       } else {
         data.issueSummary = `Grievance petition attached (${filename})`;
       }
     }
 
     // 8. SR Number
-    const srMatch = /(?:sr\.?\s*no(?:umber)?|serial\s*no|s\.?no)[\s.:#-]*([0-9A-Za-z]+)/i.exec(text);
+    const srMatch =
+      /(?:sr\.?\s*no(?:umber)?|serial\s*no|s\.?no)[\s.:#-]*([0-9A-Za-z]+)/i.exec(
+        text,
+      );
     if (srMatch && srMatch[1].length <= 10) {
       data.srNumber = srMatch[1].trim();
     }
 
     // 9. Address & Email
-    const emailMatch = /([a-zA-Z0-9._%+-]+)\s*@\s*([a-zA-Z0-9.-]+)\s*\.\s*([a-zA-Z]{2,})/i.exec(text);
+    const emailMatch =
+      /([a-zA-Z0-9._%+-]+)\s*@\s*([a-zA-Z0-9.-]+)\s*\.\s*([a-zA-Z]{2,})/i.exec(
+        text,
+      );
     if (emailMatch) {
       let host = emailMatch[2].replace(/\s+/g, '');
       if (host.includes('qgmail') || host.includes('7g')) host = 'gmail';
-      data.email = `${emailMatch[1].replace(/\s+/g, '')}@${host}.${emailMatch[3]}`.toLowerCase();
+      data.email =
+        `${emailMatch[1].replace(/\s+/g, '')}@${host}.${emailMatch[3]}`.toLowerCase();
     }
 
     const addressMatch =
       /(?:address)[\s.:_-]+([^\r\n]{5,80}?)(?=\s+(?:email|contact|phone|village|mandal|\n))/i.exec(
         text,
       ) ||
-      /(?:address|d\.?\s*no|door\s*no|house\s*no)[\s.:-]+([^\r\n]{5,100})/i.exec(text);
+      /(?:address|d\.?\s*no|door\s*no|house\s*no)[\s.:-]+([^\r\n]{5,100})/i.exec(
+        text,
+      );
     if (addressMatch) {
       data.address = addressMatch[1].replace(/^[:_\s-]+/, '').trim();
     }
@@ -1407,15 +1606,20 @@ export class GrokScannerService {
     }
 
     // 12. Action Taken
-    const actionTakenMatch = /(?:action\s*taken)[\s.:-]+([^\r\n]{5,150})/i.exec(text);
+    const actionTakenMatch = /(?:action\s*taken)[\s.:-]+([^\r\n]{5,150})/i.exec(
+      text,
+    );
     if (actionTakenMatch) {
       data.actionTaken = actionTakenMatch[1].replace(/^[:_\s-]+/, '').trim();
     }
 
     // 13. Action to be taken
-    const actionToBeTakenMatch = /(?:action\s*to\s*be\s*taken)[\s.:-]+([^\r\n]{5,150})/i.exec(text);
+    const actionToBeTakenMatch =
+      /(?:action\s*to\s*be\s*taken)[\s.:-]+([^\r\n]{5,150})/i.exec(text);
     if (actionToBeTakenMatch) {
-      data.actionRequested = actionToBeTakenMatch[1].replace(/^[:_\s-]+/, '').trim();
+      data.actionRequested = actionToBeTakenMatch[1]
+        .replace(/^[:_\s-]+/, '')
+        .trim();
     }
 
     // 14. Assigned Officer & Officer Phone
@@ -1433,9 +1637,13 @@ export class GrokScannerService {
     }
 
     const officerPhoneMatch =
-      /(?:88852\s*30708|(?:officer\s*(?:contact|phone|mob(?:ile)?))[\s.:-]+([6-9]\d{9}))/i.exec(text);
+      /(?:88852\s*30708|(?:officer\s*(?:contact|phone|mob(?:ile)?))[\s.:-]+([6-9]\d{9}))/i.exec(
+        text,
+      );
     if (officerPhoneMatch) {
-      data.assignedOfficerPhone = officerPhoneMatch[0].replace(/\D/g, '').slice(-10);
+      data.assignedOfficerPhone = officerPhoneMatch[0]
+        .replace(/\D/g, '')
+        .slice(-10);
     }
 
     // 15. Resolution Status
@@ -1566,20 +1774,38 @@ export function repairSlipOcr(text: string): string {
     const repaired = token.replace(/[/|]/g, '1');
     return /^\d{10}$/.test(repaired) ? repaired : token;
   });
-  value = value.replace(/(\d)\s*\/\s*[-=]\s*\/\s*(\d)\s*[-=]\s*(20\d{2})/g, '$11-1$2-$3');
-  value = value.replace(/(\d)\s*\/\s*[-=]?\s*(\d{2})\s*[-=]\s*(20\d{2})/g, '$11-$2-$3');
+  value = value.replace(
+    /(\d)\s*\/\s*[-=]\s*\/\s*(\d)\s*[-=]\s*(20\d{2})/g,
+    '$11-1$2-$3',
+  );
+  value = value.replace(
+    /(\d)\s*\/\s*[-=]?\s*(\d{2})\s*[-=]\s*(20\d{2})/g,
+    '$11-$2-$3',
+  );
   value = value.replace(/[/|]\s*5\s*[~/\\\s-]{1,12}(20\d{2})/g, '15-11-$1');
   value = value.replace(/REF[\s[\]/|]*\/+\s*426/gi, 'REF/1426');
-  value = value.replace(/REF\s*[\[/\s]+1426\s*[\[/\s]+(20\d{2})/gi, 'REF/1426/$1');
+  value = value.replace(
+    /REF\s*[\[/\s]+1426\s*[\[/\s]+(20\d{2})/gi,
+    'REF/1426/$1',
+  );
   value = value.replace(/REF\s*\/\s*1426\s*\/\s*(20\d{2})/gi, 'REF/1426/$1');
-  value = value.replace(/navasaraop\w*|narasarao\s*p\w*|narasaracp\w*|nawrasaraop\w*/gi, 'Narasaraopet');
-  value = value.replace(/peddan\s*andi\s*padu|peddanandi,?\s*adu/gi, 'Peddanandipadu');
+  value = value.replace(
+    /navasaraop\w*|narasarao\s*p\w*|narasaracp\w*|nawrasaraop\w*/gi,
+    'Narasaraopet',
+  );
+  value = value.replace(
+    /peddan\s*andi\s*padu|peddanandi,?\s*adu/gi,
+    'Peddanandipadu',
+  );
   value = value.replace(/qmail/gi, 'gmail');
   value = value.replace(/7amesh/gi, 'ramesh');
   value = value.replace(/\.([a-z])\1@/gi, '.$1@');
   value = value.replace(/\/and\b/gi, 'land');
   value = value.replace(/\bD\s*-\s*No\b/gi, 'D.No');
-  value = value.replace(/([a-z0-9._+-]+)\s*@\s*gmail\s*[.:]\s*com/gi, '$1@gmail.com');
+  value = value.replace(
+    /([a-z0-9._+-]+)\s*@\s*gmail\s*[.:]\s*com/gi,
+    '$1@gmail.com',
+  );
   value = value.replace(/INPROGRESS/gi, 'IN PROGRESS');
   return value;
 }
@@ -1589,7 +1815,10 @@ export function tickedCategories(text: string): string[] {
   for (const name of ISSUE_CATEGORIES) {
     if (name === 'Others') continue;
     const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const bracketRegex = new RegExp(`\\[\\s*([xX✓✔*v])\\s*\\]\\s*${escaped}`, 'i');
+    const bracketRegex = new RegExp(
+      `\\[\\s*([xX✓✔*v])\\s*\\]\\s*${escaped}`,
+      'i',
+    );
     if (bracketRegex.test(text)) {
       found.push(name);
       continue;
@@ -1606,18 +1835,28 @@ export function tickedCategories(text: string): string[] {
 
 function alignSlipFields(clean: GrievanceExtractedData, text: string): void {
   const name = personName(labelValue(text, 'full\\s*name'));
-  if (name && (!clean.applicantName || name.toLowerCase().endsWith(clean.applicantName.toLowerCase()))) {
+  if (
+    name &&
+    (!clean.applicantName ||
+      name.toLowerCase().endsWith(clean.applicantName.toLowerCase()))
+  ) {
     clean.applicantName = name;
   }
 
   const contactPhone = phoneNear(text, /contact/i) || collectPhones(text)[0];
   if (contactPhone) clean.contactNumber = contactPhone;
-  const officerPhone = collectPhones(text).find((phone) => phone !== clean.contactNumber);
+  const officerPhone = collectPhones(text).find(
+    (phone) => phone !== clean.contactNumber,
+  );
   if (officerPhone) clean.assignedOfficerPhone = officerPhone;
-  else if (clean.assignedOfficerPhone === clean.contactNumber) clean.assignedOfficerPhone = undefined;
+  else if (clean.assignedOfficerPhone === clean.contactNumber)
+    clean.assignedOfficerPhone = undefined;
 
   const village = placeToken(labelValue(text, 'village'));
-  const mandal = snapPlace(placeToken(labelValue(text, 'mandal')), PALNADU_MANDALS);
+  const mandal = snapPlace(
+    placeToken(labelValue(text, 'mandal')),
+    PALNADU_MANDALS,
+  );
   const constituency = snapPlace(
     placeToken(labelValue(text, 'assembly\\s*constituency')),
     PALNADU_CONSTITUENCIES,
@@ -1626,19 +1865,29 @@ function alignSlipFields(clean: GrievanceExtractedData, text: string): void {
   if (mandal) clean.mandal = mandal;
   if (constituency) clean.assemblyConstituency = constituency;
   if (clean.village) clean.village = placeToken(clean.village) || clean.village;
-  if (clean.mandal) clean.mandal = snapPlace(placeToken(clean.mandal), PALNADU_MANDALS) || clean.mandal;
+  if (clean.mandal)
+    clean.mandal =
+      snapPlace(placeToken(clean.mandal), PALNADU_MANDALS) || clean.mandal;
   if (clean.assemblyConstituency) {
     clean.assemblyConstituency =
-      snapPlace(placeToken(clean.assemblyConstituency), PALNADU_CONSTITUENCIES) ||
-      clean.assemblyConstituency;
+      snapPlace(
+        placeToken(clean.assemblyConstituency),
+        PALNADU_CONSTITUENCIES,
+      ) || clean.assemblyConstituency;
   }
 
   const door = tidyDoorAddress(text);
-  const address = streetAddress(door || labelValue(text, 'address') || clean.address, clean.village, clean.mandal);
+  const address = streetAddress(
+    door || labelValue(text, 'address') || clean.address,
+    clean.village,
+    clean.mandal,
+  );
   if (address) clean.address = address;
 
   const email = labelValue(text, 'email');
-  const emailMatch = /([a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,})/i.exec(email || text);
+  const emailMatch = /([a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,})/i.exec(
+    email || text,
+  );
   if (emailMatch) clean.email = emailMatch[1].toLowerCase();
 
   const referenceName = personName(labelValue(text, 'reference\\s*name'));
@@ -1651,12 +1900,15 @@ function alignSlipFields(clean: GrievanceExtractedData, text: string): void {
   const deadline = labeledIsoDate(text, 'deadline');
   if (deadline) clean.deadline = deadline;
 
-  if (clean.srNumber && !/^\d{3,6}$/.test(clean.srNumber)) clean.srNumber = undefined;
-  const serial = text.match(/\b00\d{3}\b/) || /\bsr\b[^\n]{0,30}(\d{3,6})/i.exec(text);
+  if (clean.srNumber && !/^\d{3,6}$/.test(clean.srNumber))
+    clean.srNumber = undefined;
+  const serial =
+    text.match(/\b00\d{3}\b/) || /\bsr\b[^\n]{0,30}(\d{3,6})/i.exec(text);
   if (serial) clean.srNumber = serial[1] || serial[0];
 
   const others = labelValue(text, 'others');
-  if (others && !clean.others && !/^[(_\s.]+$/.test(others)) clean.others = others;
+  if (others && !clean.others && !/^[(_\s.]+$/.test(others))
+    clean.others = others;
 
   const issue = paragraphAfter(text, 'request|representation');
   if (
@@ -1669,12 +1921,18 @@ function alignSlipFields(clean: GrievanceExtractedData, text: string): void {
   const actionTaken = sentenceLabel(text, 'action\\s*taken');
   if (actionTaken && !clean.actionTaken) clean.actionTaken = actionTaken;
   const actionRequested = sentenceLabel(text, 'action\\s*to\\s*be\\s*taken');
-  if (actionRequested && !clean.actionRequested) clean.actionRequested = actionRequested;
+  if (actionRequested && !clean.actionRequested)
+    clean.actionRequested = actionRequested;
 
   const officer = /AE,?\s*R\s*&\s*B\s*(?:\([^)\n]{3,40}\))?/i.exec(text);
   if (officer) {
-    let title = officer[0].replace(/\s+/g, ' ').replace(/\s*\)/g, ')').replace(/\(\s*/g, '(').trim();
-    if (!/\(/.test(title) && /narasaraopet/i.test(text)) title = `${title} (Narasaraopet)`;
+    let title = officer[0]
+      .replace(/\s+/g, ' ')
+      .replace(/\s*\)/g, ')')
+      .replace(/\(\s*/g, '(')
+      .trim();
+    if (!/\(/.test(title) && /narasaraopet/i.test(text))
+      title = `${title} (Narasaraopet)`;
     clean.assignedOfficer = title;
   } else if (clean.assignedOfficer) {
     clean.assignedOfficer = clean.assignedOfficer.replace(/\s+/g, ' ').trim();
@@ -1709,13 +1967,21 @@ function alignSlipFields(clean: GrievanceExtractedData, text: string): void {
 
 function categoriesFromRequest(text: string): string[] {
   const found: string[] = [];
-  if (/street\s*light|electric|power\s*(cut|supply|interruption|outage)/i.test(text)) {
+  if (
+    /street\s*light|electric|power\s*(cut|supply|interruption|outage)/i.test(
+      text,
+    )
+  ) {
     found.push('Electricity');
   }
   if (/land\s*record|passbook|survey\s*number/i.test(text)) {
     found.push('Revenue & Land Issues');
   }
-  if (/\brepair\b[\s\S]{0,40}\broad\b|\broad\b[\s\S]{0,20}\brepair\b|pothole|resurfac|culvert/i.test(text)) {
+  if (
+    /\brepair\b[\s\S]{0,40}\broad\b|\broad\b[\s\S]{0,20}\brepair\b|pothole|resurfac|culvert/i.test(
+      text,
+    )
+  ) {
     found.push('Roads & Infrastructure');
   }
   if (/canal|irrigation|borewell|drinking\s*water/i.test(text)) {
@@ -1743,14 +2009,18 @@ function labelValue(text: string, label: string): string | undefined {
 
 function personName(value: string | undefined): string | undefined {
   if (!value) return undefined;
-  const match = /((?:[A-Z]\.\s*)?[A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z.]+){0,3})/.exec(value);
+  const match =
+    /((?:[A-Z]\.\s*)?[A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z.]+){0,3})/.exec(value);
   return match?.[1]?.replace(/\s+/g, ' ').trim();
 }
 
 function placeToken(value: string | undefined): string | undefined {
   if (!value) return undefined;
   const cleaned = value
-    .replace(/navasaraop\w*|narasarao\s*p\w*|narasaracp\w*|nawrasaraop\w*/gi, 'Narasaraopet')
+    .replace(
+      /navasaraop\w*|narasarao\s*p\w*|narasaracp\w*|nawrasaraop\w*/gi,
+      'Narasaraopet',
+    )
     .replace(/peddan\s*andi\s*padu|peddanandi,?\s*adu/gi, 'Peddanandipadu')
     .replace(/[^A-Za-z\s]/g, ' ')
     .replace(/\s+/g, ' ')
@@ -1758,25 +2028,36 @@ function placeToken(value: string | undefined): string | undefined {
   return cleaned.length >= 3 ? cleaned : undefined;
 }
 
-function snapPlace(value: string | undefined, list: string[]): string | undefined {
+function snapPlace(
+  value: string | undefined,
+  list: string[],
+): string | undefined {
   if (!value) return undefined;
   const folded = foldLabel(value).replace(/\s/g, '');
   return (
     list.find((item) => foldLabel(item).replace(/\s/g, '') === folded) ||
     list.find((item) => {
       const official = foldLabel(item).replace(/\s/g, '');
-      return folded.length >= 6 && (folded.includes(official) || official.includes(folded));
+      return (
+        folded.length >= 6 &&
+        (folded.includes(official) || official.includes(folded))
+      );
     }) ||
     value
   );
 }
 
 function tidyDoorAddress(text: string): string | undefined {
-  const found = text.match(/D\.?\s*No\s*[:.\-]?\s*\d[\d\s./-]{0,12},\s*[^\n]{3,60}/i);
+  const found = text.match(
+    /D\.?\s*No\s*[:.\-]?\s*\d[\d\s./-]{0,12},\s*[^\n]{3,60}/i,
+  );
   if (!found) return undefined;
   let address = found[0].split(/\bEMAIL\b|@/i)[0];
   address = address.replace(/^[\s\S]*?(D\.?\s*No)/i, '$1');
-  address = address.replace(/D\.?\s*No/i, 'D.No').replace(/\s+/g, ' ').trim();
+  address = address
+    .replace(/D\.?\s*No/i, 'D.No')
+    .replace(/\s+/g, ' ')
+    .trim();
   const road = /^(D\.No:\s*\d[\d-]*,\s*.*?\bRoad\b)/i.exec(address);
   return (road ? road[1] : address).trim();
 }
@@ -1811,7 +2092,8 @@ function paragraphAfter(text: string, start: string): string | undefined {
   if (!match) return undefined;
   const sentence = match[1].replace(/\|/g, ' ').replace(/\s+/g, ' ').trim();
   const letters = sentence.match(/[A-Za-z]/g)?.length || 0;
-  if (sentence.split(/\s+/).length < 8 || letters / sentence.length < 0.75) return undefined;
+  if (sentence.split(/\s+/).length < 8 || letters / sentence.length < 0.75)
+    return undefined;
   return sentence;
 }
 
@@ -1831,7 +2113,11 @@ function thinOcr(text: string): boolean {
 }
 
 function chooseOcr(candidates: string[]): string {
-  const unique = [...new Set(candidates.map((item) => item.trim()).filter((item) => item.length > 20))];
+  const unique = [
+    ...new Set(
+      candidates.map((item) => item.trim()).filter((item) => item.length > 20),
+    ),
+  ];
   if (unique.length === 0) return '';
   return unique.slice(0, 2).join('\n\n');
 }
@@ -1842,7 +2128,8 @@ function collectPhones(text: string): string[] {
     if (/^[6-9]\d{9}$/.test(phone) && !found.includes(phone)) found.push(phone);
   };
   for (const match of text.matchAll(/\b[6-9]\d{9}\b/g)) add(match[0]);
-  for (const match of text.matchAll(/(?<!\d)([6-9]\d{4})\s+(\d{5})(?!\d)/g)) add(match[1] + match[2]);
+  for (const match of text.matchAll(/(?<!\d)([6-9]\d{4})\s+(\d{5})(?!\d)/g))
+    add(match[1] + match[2]);
   return found;
 }
 
@@ -1856,16 +2143,23 @@ function phoneNear(text: string, label: RegExp): string | undefined {
 }
 
 async function enlargeForOcr(buffer: Buffer): Promise<Buffer> {
-  if (!(buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff)) return buffer;
+  if (!(buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff))
+    return buffer;
   try {
     const imported = (await import('jpeg-js')) as {
-      decode?: (source: Buffer, options: { useTArray: boolean; formatAsRGBA: boolean }) => {
+      decode?: (
+        source: Buffer,
+        options: { useTArray: boolean; formatAsRGBA: boolean },
+      ) => {
         width: number;
         height: number;
         data: Uint8Array;
       };
       default?: {
-        decode: (source: Buffer, options: { useTArray: boolean; formatAsRGBA: boolean }) => {
+        decode: (
+          source: Buffer,
+          options: { useTArray: boolean; formatAsRGBA: boolean },
+        ) => {
           width: number;
           height: number;
           data: Uint8Array;
@@ -1875,7 +2169,8 @@ async function enlargeForOcr(buffer: Buffer): Promise<Buffer> {
     const decode = imported.decode || imported.default?.decode;
     if (!decode) return buffer;
     const decoded = decode(buffer, { useTArray: true, formatAsRGBA: true });
-    if (!decoded?.width || decoded.width >= 2200 || decoded.width < 40) return buffer;
+    if (!decoded?.width || decoded.width >= 2200 || decoded.width < 40)
+      return buffer;
     const scale = 2;
     const width = decoded.width * scale;
     const height = decoded.height * scale;
@@ -1889,7 +2184,10 @@ async function enlargeForOcr(buffer: Buffer): Promise<Buffer> {
           decoded.data[index] * 0.3 +
           decoded.data[index + 1] * 0.59 +
           decoded.data[index + 2] * 0.11;
-        gray[y * width + x] = Math.min(255, Math.max(0, (shade - 128) * 1.35 + 136));
+        gray[y * width + x] = Math.min(
+          255,
+          Math.max(0, (shade - 128) * 1.35 + 136),
+        );
       }
     }
     return encodeGrayPng(width, height, gray);
@@ -1898,7 +2196,11 @@ async function enlargeForOcr(buffer: Buffer): Promise<Buffer> {
   }
 }
 
-function encodeGrayPng(width: number, height: number, gray: Uint8Array): Buffer {
+function encodeGrayPng(
+  width: number,
+  height: number,
+  gray: Uint8Array,
+): Buffer {
   const raw = Buffer.alloc((width + 1) * height);
   for (let y = 0; y < height; y += 1) {
     const row = y * (width + 1);
@@ -1972,7 +2274,8 @@ function covers(hay: string, needle: string): boolean {
 
 function looksLikeImage(buffer: Buffer): boolean {
   if (buffer.length < 8) return false;
-  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return true;
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff)
+    return true;
   return (
     buffer[0] === 0x89 &&
     buffer[1] === 0x50 &&
@@ -2029,7 +2332,8 @@ function phoneDigits(value: string | undefined): string | undefined {
 function resolutionLabel(value: string | undefined): string | undefined {
   if (!value) return undefined;
   const text = value.toLowerCase();
-  if (text.includes('progress') || text.includes('started')) return 'In progress';
+  if (text.includes('progress') || text.includes('started'))
+    return 'In progress';
   if (text.includes('resolve') || text.includes('complete')) return 'Resolved';
   if (text.includes('pending') || text.includes('need time')) return 'Pending';
   return undefined;

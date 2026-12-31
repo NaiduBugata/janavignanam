@@ -106,7 +106,10 @@ export function combinedPdf(rows: ReportRow[]): Buffer {
 export function briefingPdf(data: Briefing): Buffer {
   const doc = new ReportDocument();
   doc.open();
-  doc.briefingBanner('One page report', `Constituency briefing  ${data.generatedOn}`);
+  doc.briefingBanner(
+    'One page report',
+    `Constituency briefing  ${data.generatedOn}`,
+  );
   doc.metrics([
     ['Problems collected', String(data.news.problemsCollected), AMBER],
     ['News articles', String(data.news.articles), GREEN],
@@ -122,13 +125,13 @@ export function briefingPdf(data: Briefing): Buffer {
   const newsH = Math.round(available * 0.36);
   const grievanceH = Math.round(available * 0.38);
   const benefitH = available - newsH - grievanceH;
-  doc.categoryBars(
-    'Problems collected from news',
-    data.news.byCategory,
-    newsH,
-  );
+  doc.categoryBars('Problems collected from news', data.news.byCategory, newsH);
   doc.gap(gap);
-  doc.grievanceTable('Grievances by category', data.grievances.byCategory, grievanceH);
+  doc.grievanceTable(
+    'Grievances by category',
+    data.grievances.byCategory,
+    grievanceH,
+  );
   doc.gap(gap);
   doc.benefitGrid('People benefited by the MP', data.benefits.byKind, benefitH);
   return doc.toBuffer();
@@ -209,8 +212,22 @@ class ReportDocument {
     this.rect(0, PAGE_H - height, PAGE_W, height, GREEN);
     this.text(LEFT, PAGE_H - 18, 8, true, 'JANAVIGNANAM', [0.78, 0.88, 0.82]);
     const when = kicker;
-    this.text(RIGHT - widthOf(when, 8, false), PAGE_H - 18, 8, false, when, [0.86, 0.92, 0.88]);
-    this.text(LEFT, PAGE_H - 38, 16, true, fit(title, 16, RIGHT - LEFT, true), WHITE);
+    this.text(
+      RIGHT - widthOf(when, 8, false),
+      PAGE_H - 18,
+      8,
+      false,
+      when,
+      [0.86, 0.92, 0.88],
+    );
+    this.text(
+      LEFT,
+      PAGE_H - 38,
+      16,
+      true,
+      fit(title, 16, RIGHT - LEFT, true),
+      WHITE,
+    );
     this.y = PAGE_H - height - 14;
   }
 
@@ -235,16 +252,36 @@ class ReportDocument {
         this.rect(x, bottom, colW, rowH, WHITE);
         this.stroke(x, bottom, colW, rowH, LINE);
         this.rect(x, bottom, 3, rowH, pair[2]);
-        this.text(x + 12, bottom + 22, 15, true, fit(pair[1] || '0', 15, colW - 22, true), pair[2]);
-        this.text(x + 12, bottom + 8, 7, true, fit(pair[0].toUpperCase(), 7, colW - 22, true), MUTED);
+        this.text(
+          x + 12,
+          bottom + 22,
+          15,
+          true,
+          fit(pair[1] || '0', 15, colW - 22, true),
+          pair[2],
+        );
+        this.text(
+          x + 12,
+          bottom + 8,
+          7,
+          true,
+          fit(pair[0].toUpperCase(), 7, colW - 22, true),
+          MUTED,
+        );
       });
       this.y -= rowH + gap;
     }
   }
 
-  categoryBars(title: string, rows: Array<{ name: string; count: number }>, height: number): void {
+  categoryBars(
+    title: string,
+    rows: Array<{ name: string; count: number }>,
+    height: number,
+  ): void {
     const box = this.panel(title, height);
-    const items = rows.length ? rows : [{ name: 'No problem articles collected', count: 0 }];
+    const items = rows.length
+      ? rows
+      : [{ name: 'No problem articles collected', count: 0 }];
     const max = Math.max(...items.map((row) => row.count), 1);
     const rowH = (box.bodyTop - box.bottom - 10) / items.length;
     const labelW = 118;
@@ -253,23 +290,52 @@ class ReportDocument {
     const barW = box.innerRight - countW - barX;
     items.forEach((row, index) => {
       const baseline = box.bodyTop - (index + 0.62) * rowH;
-      this.text(box.innerLeft, baseline, 8, false, fit(row.name, 8, labelW - 8), INK);
+      this.text(
+        box.innerLeft,
+        baseline,
+        8,
+        false,
+        fit(row.name, 8, labelW - 8),
+        INK,
+      );
       this.rect(barX, baseline - 1, Math.max(barW, 4), 6, CREAM);
       const filled = barW * (row.count / max);
-      if (filled > 0) this.rect(barX, baseline - 1, Math.max(filled, 2), 6, GREEN);
+      if (filled > 0)
+        this.rect(barX, baseline - 1, Math.max(filled, 2), 6, GREEN);
       const count = String(row.count);
-      this.text(box.innerRight - widthOf(count, 8, true), baseline, 8, true, count, INK);
+      this.text(
+        box.innerRight - widthOf(count, 8, true),
+        baseline,
+        8,
+        true,
+        count,
+        INK,
+      );
     });
   }
 
   grievanceTable(
     title: string,
-    rows: Array<{ name: string; count: number; pending: number; inProgress: number; completed: number; notApproved: number }>,
+    rows: Array<{
+      name: string;
+      count: number;
+      pending: number;
+      inProgress: number;
+      completed: number;
+      notApproved: number;
+    }>,
     height: number,
   ): void {
     const box = this.panel(title, height);
     const widths = [155, 54, 62, 74, 70, 74];
-    const headers = ['Category', 'Total', 'Pending', 'In progress', 'Completed', 'Not approved'];
+    const headers = [
+      'Category',
+      'Total',
+      'Pending',
+      'In progress',
+      'Completed',
+      'Not approved',
+    ];
     const tones = [MUTED, INK, AMBER, BLUE, GREEN, RED];
     const headerY = box.bodyTop - 16;
     let x = box.innerLeft;
@@ -277,27 +343,60 @@ class ReportDocument {
       this.text(x, headerY, 7, true, header.toUpperCase(), MUTED);
       x += widths[index];
     });
-    this.rect(box.innerLeft, headerY - 6, box.innerRight - box.innerLeft, 0.6, LINE);
+    this.rect(
+      box.innerLeft,
+      headerY - 6,
+      box.innerRight - box.innerLeft,
+      0.6,
+      LINE,
+    );
     if (!rows.length) {
-      this.text(box.innerLeft, headerY - 22, 8, false, 'No grievances saved yet.', MUTED);
+      this.text(
+        box.innerLeft,
+        headerY - 22,
+        8,
+        false,
+        'No grievances saved yet.',
+        MUTED,
+      );
       return;
     }
     const rowH = (headerY - 10 - box.bottom) / rows.length;
     rows.forEach((row, index) => {
       const baseline = headerY - 8 - (index + 0.72) * rowH;
-      const values = [row.name, String(row.count), String(row.pending), String(row.inProgress), String(row.completed), String(row.notApproved)];
+      const values = [
+        row.name,
+        String(row.count),
+        String(row.pending),
+        String(row.inProgress),
+        String(row.completed),
+        String(row.notApproved),
+      ];
       let cell = box.innerLeft;
       values.forEach((value, column) => {
         const bold = column > 0;
-        this.text(cell, baseline, 8, bold, fit(value, 8, widths[column] - 8, bold), column === 0 ? INK : tones[column]);
+        this.text(
+          cell,
+          baseline,
+          8,
+          bold,
+          fit(value, 8, widths[column] - 8, bold),
+          column === 0 ? INK : tones[column],
+        );
         cell += widths[column];
       });
     });
   }
 
-  benefitGrid(title: string, rows: Array<{ name: string; count: number }>, height: number): void {
+  benefitGrid(
+    title: string,
+    rows: Array<{ name: string; count: number }>,
+    height: number,
+  ): void {
     const box = this.panel(title, height);
-    const items = rows.length ? rows : [{ name: 'No benefits recorded', count: 0 }];
+    const items = rows.length
+      ? rows
+      : [{ name: 'No benefits recorded', count: 0 }];
     const columns = 2;
     const gap = 8;
     const colW = (box.innerRight - box.innerLeft - gap) / columns;
@@ -308,10 +407,23 @@ class ReportDocument {
       const line = Math.floor(index / columns);
       const x = box.innerLeft + column * (colW + gap);
       const bottom = box.bodyTop - (line + 1) * rowH;
-      this.rect(x, bottom + 4, colW, rowH - 6, row.count > 0 ? GREEN_BG : CREAM);
+      this.rect(
+        x,
+        bottom + 4,
+        colW,
+        rowH - 6,
+        row.count > 0 ? GREEN_BG : CREAM,
+      );
       this.text(x + 8, bottom + 10, 8, false, fit(row.name, 8, colW - 36), INK);
       const count = String(row.count);
-      this.text(x + colW - 8 - widthOf(count, 9, true), bottom + 10, 9, true, count, row.count > 0 ? GREEN : MUTED);
+      this.text(
+        x + colW - 8 - widthOf(count, 9, true),
+        bottom + 10,
+        9,
+        true,
+        count,
+        row.count > 0 ? GREEN : MUTED,
+      );
     });
     this.text(
       box.innerLeft,
@@ -471,7 +583,10 @@ class ReportDocument {
     this.y -= 18;
   }
 
-  private panel(title: string, height: number): {
+  private panel(
+    title: string,
+    height: number,
+  ): {
     bottom: number;
     bodyTop: number;
     innerLeft: number;
@@ -714,11 +829,17 @@ function wrap(
   return lines;
 }
 
-function fit(value: string, size: number, maxWidth: number, bold = false): string {
+function fit(
+  value: string,
+  size: number,
+  maxWidth: number,
+  bold = false,
+): string {
   const text = latin(value);
   if (widthOf(text, size, bold) <= maxWidth) return text;
   let cut = text;
-  while (cut.length > 1 && widthOf(`${cut}...`, size, bold) > maxWidth) cut = cut.slice(0, -1);
+  while (cut.length > 1 && widthOf(`${cut}...`, size, bold) > maxWidth)
+    cut = cut.slice(0, -1);
   return `${cut}...`;
 }
 

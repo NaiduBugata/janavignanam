@@ -23,26 +23,33 @@ function bearer(authorization?: string): string {
 }
 
 /** Strips any client-supplied role/workspaceId so authorization relies exclusively on DB identity. */
-function sanitizeScheduleBody(body: Record<string, unknown> | undefined): ScheduleInput {
+function sanitizeScheduleBody(
+  body: Record<string, unknown> | undefined,
+): ScheduleInput {
   if (!body || typeof body !== 'object') return {};
   const allowed: ScheduleInput = {
     title: typeof body.title === 'string' ? body.title : undefined,
-    scheduleDate: typeof body.scheduleDate === 'string' ? body.scheduleDate : undefined,
+    scheduleDate:
+      typeof body.scheduleDate === 'string' ? body.scheduleDate : undefined,
     startTime: typeof body.startTime === 'string' ? body.startTime : undefined,
     endTime: typeof body.endTime === 'string' ? body.endTime : undefined,
     eventType: typeof body.eventType === 'string' ? body.eventType : undefined,
     venue: typeof body.venue === 'string' ? body.venue : undefined,
-    constituency: typeof body.constituency === 'string' ? body.constituency : undefined,
+    constituency:
+      typeof body.constituency === 'string' ? body.constituency : undefined,
     division: typeof body.division === 'string' ? body.division : undefined,
     mandal: typeof body.mandal === 'string' ? body.mandal : undefined,
     village: typeof body.village === 'string' ? body.village : undefined,
-    meetingWith: typeof body.meetingWith === 'string' ? body.meetingWith : undefined,
-    contactNumber: typeof body.contactNumber === 'string' ? body.contactNumber : undefined,
+    meetingWith:
+      typeof body.meetingWith === 'string' ? body.meetingWith : undefined,
+    contactNumber:
+      typeof body.contactNumber === 'string' ? body.contactNumber : undefined,
     purpose: typeof body.purpose === 'string' ? body.purpose : undefined,
     remarks: typeof body.remarks === 'string' ? body.remarks : undefined,
     status: typeof body.status === 'string' ? body.status : undefined,
     confirmOverlap: Boolean(body.confirmOverlap),
-    idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey : undefined,
+    idempotencyKey:
+      typeof body.idempotencyKey === 'string' ? body.idempotencyKey : undefined,
   };
   return allowed;
 }
@@ -78,7 +85,10 @@ export class ScheduleController {
     @Headers('authorization') authorization?: string,
   ) {
     const user = await this.workspace.authenticate(bearer(authorization));
-    const items = await this.schedules.getSchedulesForDateAuthorized(date, user);
+    const items = await this.schedules.getSchedulesForDateAuthorized(
+      date,
+      user,
+    );
     return { date, items };
   }
 
@@ -170,20 +180,25 @@ export class ScheduleController {
     const user = await this.workspace.authenticate(bearer(authorization));
     const templateId = Number(body?.templateId);
     if (!Number.isInteger(templateId) || templateId < 1 || templateId > 5) {
-      throw new BadRequestException('Template ID must be an integer between 1 and 5.');
+      throw new BadRequestException(
+        'Template ID must be an integer between 1 and 5.',
+      );
     }
     return this.schedules.sendScheduleToMp(
       {
         mode: body?.mode === 'single' ? 'single' : 'daily',
         date: typeof body?.date === 'string' ? body.date : undefined,
-        scheduleId: typeof body?.scheduleId === 'string' ? body.scheduleId : undefined,
+        scheduleId:
+          typeof body?.scheduleId === 'string' ? body.scheduleId : undefined,
         templateId,
         confirmed: body?.confirmed === true,
         recipientIds: Array.isArray(body?.recipientIds)
           ? body.recipientIds.map((id) => String(id).trim()).filter(Boolean)
           : undefined,
         idempotencyKey:
-          typeof body?.idempotencyKey === 'string' ? body.idempotencyKey : undefined,
+          typeof body?.idempotencyKey === 'string'
+            ? body.idempotencyKey
+            : undefined,
       },
       user,
     );

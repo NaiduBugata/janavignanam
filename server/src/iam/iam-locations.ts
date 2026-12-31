@@ -57,9 +57,7 @@ function toDisplayLabel(value: string): string {
   const trimmed = value.trim().replace(/\s+/g, ' ');
   if (!trimmed) return '';
   if (trimmed === trimmed.toUpperCase() || trimmed === trimmed.toLowerCase()) {
-    return trimmed
-      .toLowerCase()
-      .replace(/\b([a-z])/g, (m) => m.toUpperCase());
+    return trimmed.toLowerCase().replace(/\b([a-z])/g, (m) => m.toUpperCase());
   }
   return trimmed;
 }
@@ -69,20 +67,8 @@ let cachedDefaultHierarchy: WorkspaceLocationHierarchy | null = null;
 function resolveContactsJsonPath(): string | null {
   const candidates = [
     join(__dirname, '..', 'workspace', 'data', 'palnadu-contacts.json'),
-    join(
-      process.cwd(),
-      'src',
-      'workspace',
-      'data',
-      'palnadu-contacts.json',
-    ),
-    join(
-      process.cwd(),
-      'dist',
-      'workspace',
-      'data',
-      'palnadu-contacts.json',
-    ),
+    join(process.cwd(), 'src', 'workspace', 'data', 'palnadu-contacts.json'),
+    join(process.cwd(), 'dist', 'workspace', 'data', 'palnadu-contacts.json'),
   ];
   return candidates.find((p) => existsSync(p)) || null;
 }
@@ -137,7 +123,10 @@ export function getDefaultLocationHierarchy(): WorkspaceLocationHierarchy {
         mandalEntry = {
           name: toDisplayLabel(mandalRaw),
           constituency: acEntry.name,
-          division: divisionRaw && divisionRaw !== 'No division' ? divisionRaw : acEntry.division,
+          division:
+            divisionRaw && divisionRaw !== 'No division'
+              ? divisionRaw
+              : acEntry.division,
           villages: [],
         };
         acEntry.mandals.set(mKey, mandalEntry);
@@ -473,9 +462,7 @@ export function recordMatchesLocationScope(
       }
     }
     if (ac && scope.constituencies.length) {
-      if (
-        !scope.constituencies.some((allowed) => samePlaceName(allowed, ac))
-      ) {
+      if (!scope.constituencies.some((allowed) => samePlaceName(allowed, ac))) {
         return false;
       }
     }

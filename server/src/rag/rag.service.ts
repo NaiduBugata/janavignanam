@@ -20,45 +20,259 @@ import {
 import { QueryRagDto, RagResponse, SourceReference } from './rag.dto';
 
 const STOP_WORDS = new Set([
-  'a', 'an', 'the', 'to', 'of', 'for', 'and', 'or', 'in', 'on', 'is', 'are', 'was', 'were',
-  'be', 'what', 'how', 'why', 'when', 'which', 'who', 'show', 'me', 'my', 'please', 'sir',
-  'open', 'go', 'page', 'pages', 'take', 'navigate', 'move', 'switch', 'about', 'from',
-  'with', 'this', 'that', 'these', 'those', 'any', 'all', 'can', 'could', 'would', 'should',
-  'give', 'tell', 'need', 'want', 'many', 'much', 'there', 'their', 'into', 'over',
+  'a',
+  'an',
+  'the',
+  'to',
+  'of',
+  'for',
+  'and',
+  'or',
+  'in',
+  'on',
+  'is',
+  'are',
+  'was',
+  'were',
+  'be',
+  'what',
+  'how',
+  'why',
+  'when',
+  'which',
+  'who',
+  'show',
+  'me',
+  'my',
+  'please',
+  'sir',
+  'open',
+  'go',
+  'page',
+  'pages',
+  'take',
+  'navigate',
+  'move',
+  'switch',
+  'about',
+  'from',
+  'with',
+  'this',
+  'that',
+  'these',
+  'those',
+  'any',
+  'all',
+  'can',
+  'could',
+  'would',
+  'should',
+  'give',
+  'tell',
+  'need',
+  'want',
+  'many',
+  'much',
+  'there',
+  'their',
+  'into',
+  'over',
 ]);
 const SHORT_CODES = new Set(['sp', 'mp', 'ro', 'si', 'ci', 'cm']);
 
 const SYNONYMS: Record<string, string[]> = {
   sp: ['sp', 'superintendent of police', 'ఎస్పీ', 'పోలీస్', 'police'],
-  mp: ['mp', 'member of parliament', 'ఎంపీ', 'కృష్ణదేవరాయలు', 'lavu', 'devarayalu', 'parliament'],
+  mp: [
+    'mp',
+    'member of parliament',
+    'ఎంపీ',
+    'కృష్ణదేవరాయలు',
+    'lavu',
+    'devarayalu',
+    'parliament',
+  ],
   mla: ['mla', 'శాసనసభ్యులు', 'ఎమ్మెల్యే', 'గోపిరెడ్డి', 'మహమ్మద్'],
-  ro: ['ro', 'revenue officer', 'water plant', 'రివర్స్ ఆస్మాసిస్', 'తాగునీరు', 'drinking water'],
+  ro: [
+    'ro',
+    'revenue officer',
+    'water plant',
+    'రివర్స్ ఆస్మాసిస్',
+    'తాగునీరు',
+    'drinking water',
+  ],
   si: ['si', 'sub inspector', 'ఎస్ఐ', 'పోలీస్', 'police'],
   ci: ['ci', 'circle inspector', 'సిఐ', 'పోలీస్', 'police'],
   cm: ['cm', 'chief minister', 'ముఖ్యమంత్రి', 'సిఎం', 'చంద్రబాబు', 'జగన్'],
-  cmrf: ['cmrf', 'relief fund', 'ముఖ్యమంత్రి సహాయనిధి', 'medical assistance', 'వైద్య సహాయం'],
-  ttd: ['ttd', 'తిరుమల', 'తిరుపతి', 'దేవస్థానం', 'దర్శనం', 'recommendation letter'],
-  water: ['water', 'drinking water', 'నీరు', 'నీటి', 'తాగునీరు', 'పైప్‌లైన్', 'బోరు', 'ట్యాంకర్', 'డ్రింకింగ్'],
-  road: ['road', 'roads', 'రోడ్డు', 'రోడ్లు', 'రహదారి', 'రహదారులు', 'r&b', 'r and b'],
+  cmrf: [
+    'cmrf',
+    'relief fund',
+    'ముఖ్యమంత్రి సహాయనిధి',
+    'medical assistance',
+    'వైద్య సహాయం',
+  ],
+  ttd: [
+    'ttd',
+    'తిరుమల',
+    'తిరుపతి',
+    'దేవస్థానం',
+    'దర్శనం',
+    'recommendation letter',
+  ],
+  water: [
+    'water',
+    'drinking water',
+    'నీరు',
+    'నీటి',
+    'తాగునీరు',
+    'పైప్‌లైన్',
+    'బోరు',
+    'ట్యాంకర్',
+    'డ్రింకింగ్',
+  ],
+  road: [
+    'road',
+    'roads',
+    'రోడ్డు',
+    'రోడ్లు',
+    'రహదారి',
+    'రహదారులు',
+    'r&b',
+    'r and b',
+  ],
   roads: ['road', 'roads', 'రోడ్డు', 'రోడ్లు', 'రహదారి', 'రహదారులు', 'r&b'],
-  hospital: ['hospital', 'health', 'ఆసుపత్రి', 'వైద్యం', 'వైద్యులు', 'ఆరోగ్యం', 'యశోద', 'క్యాన్సర్'],
-  health: ['hospital', 'health', 'ఆసుపత్రి', 'వైద్యం', 'వైద్యులు', 'ఆరోగ్యం', 'యశోద', 'క్యాన్సర్'],
+  hospital: [
+    'hospital',
+    'health',
+    'ఆసుపత్రి',
+    'వైద్యం',
+    'వైద్యులు',
+    'ఆరోగ్యం',
+    'యశోద',
+    'క్యాన్సర్',
+  ],
+  health: [
+    'hospital',
+    'health',
+    'ఆసుపత్రి',
+    'వైద్యం',
+    'వైద్యులు',
+    'ఆరోగ్యం',
+    'యశోద',
+    'క్యాన్సర్',
+  ],
   cancer: ['cancer', 'క్యాన్సర్', 'యశోద', 'oncology', 'ఆంకాలజీ', 'hospital'],
   yashoda: ['yashoda', 'యశోద', 'hospital', 'క్యాన్సర్'],
-  school: ['school', 'education', 'పాఠశాల', 'బడి', 'విద్యార్థి', 'విద్య', 'ఫీజు'],
-  education: ['school', 'education', 'పాఠశాల', 'బడి', 'విద్యార్థి', 'విద్య', 'ఫీజు'],
+  school: [
+    'school',
+    'education',
+    'పాఠశాల',
+    'బడి',
+    'విద్యార్థి',
+    'విద్య',
+    'ఫీజు',
+  ],
+  education: [
+    'school',
+    'education',
+    'పాఠశాల',
+    'బడి',
+    'విద్యార్థి',
+    'విద్య',
+    'ఫీజు',
+  ],
   pension: ['pension', 'పెన్షన్', 'పింఛన్', 'వృద్ధాప్య'],
-  theft: ['theft', 'crime', 'robbery', 'దొంగతనం', 'చోరీ', 'దొంగలు', 'బంగారం', 'వెండి', 'gold', 'silver', 'పోలీస్', 'police'],
-  crime: ['theft', 'crime', 'robbery', 'దొంగతనం', 'చోరీ', 'దొంగలు', 'బంగారం', 'వెండి', 'gold', 'silver', 'పోలీస్', 'police'],
+  theft: [
+    'theft',
+    'crime',
+    'robbery',
+    'దొంగతనం',
+    'చోరీ',
+    'దొంగలు',
+    'బంగారం',
+    'వెండి',
+    'gold',
+    'silver',
+    'పోలీస్',
+    'police',
+  ],
+  crime: [
+    'theft',
+    'crime',
+    'robbery',
+    'దొంగతనం',
+    'చోరీ',
+    'దొంగలు',
+    'బంగారం',
+    'వెండి',
+    'gold',
+    'silver',
+    'పోలీస్',
+    'police',
+  ],
   gold: ['gold', 'బంగారం', 'నగలు'],
   silver: ['silver', 'వెండి'],
-  farmer: ['farmer', 'agriculture', 'crop', 'రైతు', 'వ్యవసాయం', 'పంట', 'మిర్చి', 'పత్తి'],
-  agriculture: ['farmer', 'agriculture', 'crop', 'రైతు', 'వ్యవసాయం', 'పంట', 'మిర్చి', 'పత్తి'],
-  drainage: ['drainage', 'మురుగు', 'కాలువ', 'డ్రైనేజీ', 'చెత్త', 'పారిశుధ్యం', 'sanitation'],
-  sanitation: ['drainage', 'మురుగు', 'కాలువ', 'డ్రైనేజీ', 'చెత్త', 'పారిశుధ్యం', 'sanitation'],
-  power: ['power', 'electricity', 'current', 'కరెంట్', 'విద్యుత్', 'ట్రాన్స్‌ఫార్మర్'],
-  electricity: ['power', 'electricity', 'current', 'కరెంట్', 'విద్యుత్', 'ట్రాన్స్‌ఫార్మర్'],
-  current: ['power', 'electricity', 'current', 'కరెంట్', 'విద్యుత్', 'ట్రాన్స్‌ఫార్మర్'],
+  farmer: [
+    'farmer',
+    'agriculture',
+    'crop',
+    'రైతు',
+    'వ్యవసాయం',
+    'పంట',
+    'మిర్చి',
+    'పత్తి',
+  ],
+  agriculture: [
+    'farmer',
+    'agriculture',
+    'crop',
+    'రైతు',
+    'వ్యవసాయం',
+    'పంట',
+    'మిర్చి',
+    'పత్తి',
+  ],
+  drainage: [
+    'drainage',
+    'మురుగు',
+    'కాలువ',
+    'డ్రైనేజీ',
+    'చెత్త',
+    'పారిశుధ్యం',
+    'sanitation',
+  ],
+  sanitation: [
+    'drainage',
+    'మురుగు',
+    'కాలువ',
+    'డ్రైనేజీ',
+    'చెత్త',
+    'పారిశుధ్యం',
+    'sanitation',
+  ],
+  power: [
+    'power',
+    'electricity',
+    'current',
+    'కరెంట్',
+    'విద్యుత్',
+    'ట్రాన్స్‌ఫార్మర్',
+  ],
+  electricity: [
+    'power',
+    'electricity',
+    'current',
+    'కరెంట్',
+    'విద్యుత్',
+    'ట్రాన్స్‌ఫార్మర్',
+  ],
+  current: [
+    'power',
+    'electricity',
+    'current',
+    'కరెంట్',
+    'విద్యుత్',
+    'ట్రాన్స్‌ఫార్మర్',
+  ],
   bus: ['bus', 'rtc', 'apsrtc', 'బస్సు', 'ఆర్టీసీ', 'పల్లెవెలుగు'],
   dosa: ['dosa', 'tiffin', 'టిఫిన్', 'దోశ', 'హోటల్'],
   chirala: ['chirala', 'చీరాల', 'bus', 'పల్లెవెలుగు'],
@@ -116,7 +330,8 @@ export class RagService {
     // 1. If Python Retrieval Engine is active and not workspace-restricted, query it first
     const isRestrictedPrincipal =
       Boolean(principal) &&
-      (!principal!.isProtectedOwner && !principal!.isSuperAdmin);
+      !principal!.isProtectedOwner &&
+      !principal!.isSuperAdmin;
     const pythonHealth = isRestrictedPrincipal
       ? { available: false }
       : await this.checkPythonEngineHealth();
@@ -141,7 +356,14 @@ export class RagService {
           };
           if (payload.sources && payload.sources.length > 0) {
             const facts = await this.loadFacts(principal);
-            return this.present(dto.question, payload.answer, payload.sources, facts, 'python-rag', payload.query_id);
+            return this.present(
+              dto.question,
+              payload.answer,
+              payload.sources,
+              facts,
+              'python-rag',
+              payload.query_id,
+            );
           }
         }
       } catch (err) {
@@ -168,7 +390,8 @@ export class RagService {
     return [
       {
         document_id: 'palnadu-constituency-db',
-        document_name: 'Palnadu Parliamentary Constituency Master Intelligence & News DB',
+        document_name:
+          'Palnadu Parliamentary Constituency Master Intelligence & News DB',
         original_filename: 'palnadu_master.db',
         chunk_count: 50,
         created_at: new Date().toISOString(),
@@ -183,7 +406,7 @@ export class RagService {
     isShort: boolean;
   } {
     const cleanQuery = rawQuery.trim().toLowerCase();
-    
+
     // Split into tokens, preserving small words (length >= 2, or Telugu >= 1)
     const rawTokens = cleanQuery
       .split(/[\s,.;:!?/\\(){}[\]"'`~@#$%^&*+=<>|]+/)
@@ -197,7 +420,12 @@ export class RagService {
       });
 
     const meaningful = rawTokens.filter((token) => !STOP_WORDS.has(token));
-    const tokens = meaningful.length > 0 ? meaningful : rawTokens.length > 0 ? rawTokens : [cleanQuery];
+    const tokens =
+      meaningful.length > 0
+        ? meaningful
+        : rawTokens.length > 0
+          ? rawTokens
+          : [cleanQuery];
     const expandedSet = new Set<string>(tokens);
 
     for (const token of tokens) {
@@ -207,7 +435,10 @@ export class RagService {
         }
       }
       for (const [key, synList] of Object.entries(SYNONYMS)) {
-        if (token.length >= 3 && (key.startsWith(token) || token.startsWith(key))) {
+        if (
+          token.length >= 3 &&
+          (key.startsWith(token) || token.startsWith(key))
+        ) {
           for (const syn of synList) expandedSet.add(syn.toLowerCase());
         }
       }
@@ -254,9 +485,13 @@ export class RagService {
     question: string,
     principal?: AuthenticatedPrincipal,
   ): Promise<RagResponse> {
-    const { cleanQuery, tokens, expanded, isShort } = this.extractSearchTokens(question);
+    const { cleanQuery, tokens, expanded, isShort } =
+      this.extractSearchTokens(question);
     const page = matchAssistantPage(question);
-    const candidateMap = new Map<string, { doc: Record<string, unknown>; collection: string; score: number }>();
+    const candidateMap = new Map<
+      string,
+      { doc: Record<string, unknown>; collection: string; score: number }
+    >();
     let facts: AssistantFacts | null = null;
 
     try {
@@ -269,7 +504,11 @@ export class RagService {
         ...tokens.filter((term) => term.length >= 3 || SHORT_CODES.has(term)),
       ].slice(0, 5);
       for (const term of searchTerms) {
-        const rows = await this.db.query<{ doc_id: string; collection: string; doc: Record<string, unknown> }>(
+        const rows = await this.db.query<{
+          doc_id: string;
+          collection: string;
+          doc: Record<string, unknown>;
+        }>(
           `SELECT doc_id, collection, doc 
            FROM mediasphere.documents 
            WHERE collection IN ('articles', 'jv_records') 
@@ -278,12 +517,20 @@ export class RagService {
           [`%${term.replace(/[%_\\]/g, '')}%`],
         );
         for (const r of rows) {
-          if (!this.isDocAuthorizedForPrincipal(r.collection, r.doc, principal)) {
+          if (
+            !this.isDocAuthorizedForPrincipal(r.collection, r.doc, principal)
+          ) {
             continue;
           }
-          const docId = String(r.doc_id || r.doc?.id || r.doc?._id || randomUUID());
+          const docId = String(
+            r.doc_id || r.doc?.id || r.doc?._id || randomUUID(),
+          );
           if (!candidateMap.has(docId)) {
-            candidateMap.set(docId, { doc: r.doc, collection: r.collection, score: 35 });
+            candidateMap.set(docId, {
+              doc: r.doc,
+              collection: r.collection,
+              score: 35,
+            });
           } else {
             const cur = candidateMap.get(docId)!;
             cur.score += 20;
@@ -292,7 +539,11 @@ export class RagService {
       }
 
       if (page && page.sections.length) {
-        const rows = await this.db.query<{ doc_id: string; collection: string; doc: Record<string, unknown> }>(
+        const rows = await this.db.query<{
+          doc_id: string;
+          collection: string;
+          doc: Record<string, unknown>;
+        }>(
           `SELECT doc_id, collection, doc
            FROM mediasphere.documents
            WHERE collection = 'jv_records'
@@ -301,7 +552,13 @@ export class RagService {
           [page.sections],
         );
         for (const row of rows) {
-          if (!this.isDocAuthorizedForPrincipal(row.collection, row.doc, principal)) {
+          if (
+            !this.isDocAuthorizedForPrincipal(
+              row.collection,
+              row.doc,
+              principal,
+            )
+          ) {
             continue;
           }
           this.remember(candidateMap, row.doc_id, row.collection, row.doc, 45);
@@ -309,26 +566,53 @@ export class RagService {
       }
 
       // Step 2: Recent articles and records, kept only when they contain a search term and pass IAM
-      const needles = expanded.filter((term) => term.length >= 3 || SHORT_CODES.has(term));
+      const needles = expanded.filter(
+        (term) => term.length >= 3 || SHORT_CODES.has(term),
+      );
       if (!principal || hasPermission(principal, 'news.view')) {
-        const recentArticles = await this.db.articles().find({}).limit(150).toArray();
+        const recentArticles = await this.db
+          .articles()
+          .find({})
+          .limit(150)
+          .toArray();
         for (const article of recentArticles) {
           if (!this.docHits(article, needles)) continue;
-          this.remember(candidateMap, String(article.id || article._id || ''), 'articles', article, 0);
+          this.remember(
+            candidateMap,
+            String(article.id || article._id || ''),
+            'articles',
+            article,
+            0,
+          );
         }
       }
-      const recentRecords = await this.db.collection('jv_records').find({}).limit(150).toArray();
+      const recentRecords = await this.db
+        .collection('jv_records')
+        .find({})
+        .limit(150)
+        .toArray();
       for (const record of recentRecords) {
-        if (!this.isDocAuthorizedForPrincipal('jv_records', record, principal)) continue;
+        if (!this.isDocAuthorizedForPrincipal('jv_records', record, principal))
+          continue;
         if (!this.docHits(record, needles)) continue;
-        this.remember(candidateMap, String(record.id || record._id || ''), 'jv_records', record, 0);
+        this.remember(
+          candidateMap,
+          String(record.id || record._id || ''),
+          'jv_records',
+          record,
+          0,
+        );
       }
     } catch (err) {
       this.logger.warn(`Could not load records for native RAG: ${err}`);
     }
 
     // Step 3: Granular multi-factor field relevance scoring
-    const scoredList: Array<{ doc: Record<string, unknown>; collection: string; finalScore: number }> = [];
+    const scoredList: Array<{
+      doc: Record<string, unknown>;
+      collection: string;
+      finalScore: number;
+    }> = [];
 
     for (const [, item] of candidateMap.entries()) {
       const doc = item.doc;
@@ -336,10 +620,33 @@ export class RagService {
 
       const title = String(doc.title || doc.fullName || '').toLowerCase();
       const summary = String(doc.summary || doc.detail || '').toLowerCase();
-      const content = String(doc.content || doc.raw_content || doc.actionToBeTaken || doc.actionTaken || '').toLowerCase();
-      const place = String(doc.assembly_segment || doc.assemblyConstituency || doc.village || doc.mandal || doc.division || '').toLowerCase();
-      const category = String(doc.category || doc.sub_category || (Array.isArray(doc.categories) ? doc.categories.join(' ') : '')).toLowerCase();
-      const officerOrDept = String(doc.assignedOfficer || doc.followUpDepartment || doc.referenceName || doc.authority || '').toLowerCase();
+      const content = String(
+        doc.content ||
+          doc.raw_content ||
+          doc.actionToBeTaken ||
+          doc.actionTaken ||
+          '',
+      ).toLowerCase();
+      const place = String(
+        doc.assembly_segment ||
+          doc.assemblyConstituency ||
+          doc.village ||
+          doc.mandal ||
+          doc.division ||
+          '',
+      ).toLowerCase();
+      const category = String(
+        doc.category ||
+          doc.sub_category ||
+          (Array.isArray(doc.categories) ? doc.categories.join(' ') : ''),
+      ).toLowerCase();
+      const officerOrDept = String(
+        doc.assignedOfficer ||
+          doc.followUpDepartment ||
+          doc.referenceName ||
+          doc.authority ||
+          '',
+      ).toLowerCase();
       const remarks = String(doc.progressRemarks || '').toLowerCase();
 
       let score = item.score;
@@ -393,7 +700,11 @@ export class RagService {
       }
 
       if (score > 0) {
-        scoredList.push({ doc, collection: item.collection, finalScore: score });
+        scoredList.push({
+          doc,
+          collection: item.collection,
+          finalScore: score,
+        });
       }
     }
 
@@ -412,27 +723,39 @@ export class RagService {
 
       let excerpt = '';
       if (isArt) {
-        excerpt = String(doc.summary || doc.content || doc.snippet || '').slice(0, 650);
+        excerpt = String(doc.summary || doc.content || doc.snippet || '').slice(
+          0,
+          650,
+        );
       } else {
         excerpt = [
           `Record: ${String(doc.title || doc.fullName || '')}`,
           doc.status ? `Status: ${doc.status}` : '',
           doc.followUpDepartment ? `Department: ${doc.followUpDepartment}` : '',
-          [doc.village, doc.mandal, doc.assemblyConstituency].filter(Boolean).join(', ')
+          [doc.village, doc.mandal, doc.assemblyConstituency]
+            .filter(Boolean)
+            .join(', ')
             ? `Location: ${[doc.village, doc.mandal, doc.assemblyConstituency].filter(Boolean).join(', ')}`
             : '',
           doc.detail ? `Details: ${doc.detail}` : '',
-          doc.actionToBeTaken || doc.actionTaken ? `Action: ${doc.actionToBeTaken || doc.actionTaken}` : '',
+          doc.actionToBeTaken || doc.actionTaken
+            ? `Action: ${doc.actionToBeTaken || doc.actionTaken}`
+            : '',
           doc.progressRemarks ? `Remarks: ${doc.progressRemarks}` : '',
         ]
           .filter(Boolean)
           .join('. ');
       }
 
-      const matchRatio = Math.min(0.99, Math.max(0.60, 0.50 + (item.finalScore / 180) * 0.49));
+      const matchRatio = Math.min(
+        0.99,
+        Math.max(0.6, 0.5 + (item.finalScore / 180) * 0.49),
+      );
 
       sources.push({
-        document_id: String(doc.id || doc._id || doc.doc_id || randomBytes(4).toString('hex')),
+        document_id: String(
+          doc.id || doc._id || doc.doc_id || randomBytes(4).toString('hex'),
+        ),
         document_name: name,
         chunk_id: `chunk_${idx + 1}`,
         chunk_index: idx + 1,
@@ -459,7 +782,13 @@ export class RagService {
       greeting: assistantGreeting(),
       summary: buildAssistantSummary(question, sources, facts, navigation),
       answer,
-      navigation: navigation ? { path: navigation.path, label: navigation.label, auto: navigation.auto } : null,
+      navigation: navigation
+        ? {
+            path: navigation.path,
+            label: navigation.label,
+            auto: navigation.auto,
+          }
+        : null,
       sources,
       has_context: sources.length > 0,
       engine,
@@ -472,7 +801,12 @@ export class RagService {
     try {
       const facts = emptyFacts();
       if (!principal) {
-        const rows = await this.db.query<{ collection: string; section: string; status: string; count: number }>(
+        const rows = await this.db.query<{
+          collection: string;
+          section: string;
+          status: string;
+          count: number;
+        }>(
           `SELECT collection,
                   COALESCE(doc->>'section', '') AS section,
                   COALESCE(doc->>'status', '') AS status,
@@ -481,7 +815,14 @@ export class RagService {
            WHERE collection IN ('articles', 'jv_records')
            GROUP BY 1, 2, 3`,
         );
-        for (const row of rows) addFact(facts, row.collection, row.section, row.status, Number(row.count) || 0);
+        for (const row of rows)
+          addFact(
+            facts,
+            row.collection,
+            row.section,
+            row.status,
+            Number(row.count) || 0,
+          );
         return facts;
       }
 
@@ -497,10 +838,7 @@ export class RagService {
         }
       }
 
-      const recRows = await this.db
-        .collection('jv_records')
-        .find({})
-        .toArray();
+      const recRows = await this.db.collection('jv_records').find({}).toArray();
       for (const rec of recRows) {
         if (!this.isDocAuthorizedForPrincipal('jv_records', rec, principal)) {
           continue;
@@ -521,7 +859,10 @@ export class RagService {
   }
 
   private remember(
-    candidateMap: Map<string, { doc: Record<string, unknown>; collection: string; score: number }>,
+    candidateMap: Map<
+      string,
+      { doc: Record<string, unknown>; collection: string; score: number }
+    >,
     docId: string,
     collection: string,
     doc: Record<string, unknown>,
@@ -564,7 +905,10 @@ export class RagService {
       return (
         `Found ${sources.length} matching constituency records for "${question}":\n\n` +
         sources
-          .map((s, i) => `${i + 1}. **${s.document_name}** (${(s.score * 100).toFixed(0)}% match):\n${s.content.slice(0, 200)}...`)
+          .map(
+            (s, i) =>
+              `${i + 1}. **${s.document_name}** (${(s.score * 100).toFixed(0)}% match):\n${s.content.slice(0, 200)}...`,
+          )
           .join('\n\n')
       );
     }
@@ -603,20 +947,23 @@ export class RagService {
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 12000);
-      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${keys[0]}`,
-          'Content-Type': 'application/json',
+      const res = await fetch(
+        'https://api.groq.com/openai/v1/chat/completions',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${keys[0]}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile',
+            temperature: 0.15,
+            max_tokens: 650,
+            messages: [{ role: 'user', content: prompt }],
+          }),
+          signal: controller.signal,
         },
-        body: JSON.stringify({
-          model: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile',
-          temperature: 0.15,
-          max_tokens: 650,
-          messages: [{ role: 'user', content: prompt }],
-        }),
-        signal: controller.signal,
-      });
+      );
       clearTimeout(timer);
       if (res.ok) {
         const body = (await res.json()) as {
@@ -631,7 +978,9 @@ export class RagService {
 
     return (
       `Verified intelligence for "${question}" (${sources.length} sources matched):\n\n` +
-      sources.map((s) => `• **${s.document_name}**: ${s.content.slice(0, 180)}...`).join('\n')
+      sources
+        .map((s) => `• **${s.document_name}**: ${s.content.slice(0, 180)}...`)
+        .join('\n')
     );
   }
 }

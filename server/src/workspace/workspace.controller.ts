@@ -140,6 +140,25 @@ export class WorkspaceController {
   @Get('summary')
   async summary(@Headers('authorization') authorization?: string) {
     const principal = await this.workspace.authenticate(bearer(authorization));
+    if (
+      !hasAnyPermission(principal, [
+        'dashboard.view',
+        'grievances.view',
+        'projects.view',
+        'news.view',
+        'constituency.view',
+        'campaigns.view',
+        'events.view',
+        'schedule.view',
+        'analytics.view',
+        'iam.overview.view',
+        'iam.users.view',
+      ])
+    ) {
+      throw new ForbiddenException(
+        'Your role does not have access to the main MP workspace summary.',
+      );
+    }
     return this.workspace.summary(principal);
   }
 

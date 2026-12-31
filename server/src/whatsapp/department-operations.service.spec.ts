@@ -338,7 +338,9 @@ describe('DepartmentOperationsService', () => {
       });
       await service.handleEvent(stale, deptPhone, mockFetch, env);
       expect(mockWorkspace.saveProgress).not.toHaveBeenCalled();
-      expect(sentBodies[1].text.body).toContain('not a grievance on the website');
+      expect(sentBodies[1].text.body).toContain(
+        'not a grievance on the website',
+      );
       const offered = sentBodies[2].interactive.action.sections[0].rows.map(
         (row: { id: string }) => row.id,
       );
@@ -366,10 +368,7 @@ describe('DepartmentOperationsService', () => {
           }),
         }),
       };
-      service = new DepartmentOperationsService(
-        mockWorkspace,
-        db as never,
-      );
+      service = new DepartmentOperationsService(mockWorkspace, db as never);
       const event = createMockEvent({
         sender: deptPhone,
         text: 'In progress',

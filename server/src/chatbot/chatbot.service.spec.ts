@@ -881,13 +881,10 @@ describe('ChatbotService', () => {
       env: env(),
       fetchImpl: capture(sent),
     });
-    await bot.handle(
-      payload('Department Menu', 'wamid.menu', '918885230708'),
-      {
-        env: env(),
-        fetchImpl: capture(sent),
-      },
-    );
+    await bot.handle(payload('Department Menu', 'wamid.menu', '918885230708'), {
+      env: env(),
+      fetchImpl: capture(sent),
+    });
     await bot.handle(
       payload('Update Progress', 'wamid.progress', '918885230708'),
       {

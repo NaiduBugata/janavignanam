@@ -14,7 +14,11 @@ import {
   IAM_ANY_PERMISSION_KEY,
   IAM_REQUIRED_PERMISSIONS_KEY,
 } from './iam.decorators';
-import { hasAnyPermission, hasPermission, type AuthenticatedPrincipal } from './iam.policy';
+import {
+  hasAnyPermission,
+  hasPermission,
+  type AuthenticatedPrincipal,
+} from './iam.policy';
 import { IamService } from './iam.service';
 
 export interface IamAuthenticatedRequest extends Request {
@@ -26,7 +30,9 @@ export function extractBearerToken(
   authorization?: string | string[],
   queryToken?: string,
 ): string {
-  const rawAuth = Array.isArray(authorization) ? authorization[0] : authorization;
+  const rawAuth = Array.isArray(authorization)
+    ? authorization[0]
+    : authorization;
   const match = /^Bearer\s+(.+)$/i.exec(rawAuth || '');
   if (match) return match[1].trim();
   if (queryToken && queryToken.trim()) return queryToken.trim();
@@ -64,16 +70,18 @@ export class IamAuthGuard implements CanActivate {
       typeof req.query?.token === 'string' ? req.query.token : undefined;
     const token = extractBearerToken(req.headers.authorization, queryToken);
     if (!this.iam) {
-      throw new UnauthorizedException('IAM authentication service unavailable.');
+      throw new UnauthorizedException(
+        'IAM authentication service unavailable.',
+      );
     }
     const principal = await this.iam.authenticateToken(token);
     req.iamPrincipal = principal;
 
     const requiredAll =
-      this.reflector.getAllAndOverride<string[]>(
-        IAM_REQUIRED_PERMISSIONS_KEY,
-        [context.getHandler(), context.getClass()],
-      ) || [];
+      this.reflector.getAllAndOverride<string[]>(IAM_REQUIRED_PERMISSIONS_KEY, [
+        context.getHandler(),
+        context.getClass(),
+      ]) || [];
     const requiredAny =
       this.reflector.getAllAndOverride<string[]>(IAM_ANY_PERMISSION_KEY, [
         context.getHandler(),
@@ -92,9 +100,7 @@ export class IamAuthGuard implements CanActivate {
           outcome: 'denied',
           updatedValues: { requiredPermission: perm, method: req.method },
         });
-        throw new ForbiddenException(
-          `Missing required permission (${perm}).`,
-        );
+        throw new ForbiddenException(`Missing required permission (${perm}).`);
       }
     }
 
@@ -107,7 +113,10 @@ export class IamAuthGuard implements CanActivate {
         workspaceId: principal.workspaceId,
         action: 'authorization.denied',
         outcome: 'denied',
-        updatedValues: { requiredAnyPermission: requiredAny, method: req.method },
+        updatedValues: {
+          requiredAnyPermission: requiredAny,
+          method: req.method,
+        },
       });
       throw new ForbiddenException(
         'You do not have permission to perform this action.',
