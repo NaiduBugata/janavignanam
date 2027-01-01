@@ -157,6 +157,7 @@ function makePrincipal(
     mustChangePassword: false,
     onboardingCompleted: true,
     accessExpiresAt: null,
+    temporaryPasswordExpiresAt: null,
     permissionVersion: 1,
     rolePermissions: [...ALL_MP_OPERATIONAL_PERMISSIONS],
     permissionGrants: [],
@@ -301,7 +302,7 @@ describe('Consolidated MP Office Platform Verification', () => {
     const db = createMockDb();
     const service = new OfficeDataService(
       db as unknown as DatabaseService,
-      new OfficeDataExtractorService(),
+      new OfficeDataExtractorService(new ConfigService({})),
     );
     // Bypass PostgreSQL DDL in unit test while keeping importToExistingModule active
     (service as unknown as { ready: boolean }).ready = true;
@@ -455,6 +456,7 @@ describe('Consolidated MP Office Platform Verification', () => {
         constituencies: ['Narasaraopet'],
         mandals: [],
         villages: [],
+        recordIds: [],
       },
     });
 
