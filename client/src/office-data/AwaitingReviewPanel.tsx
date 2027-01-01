@@ -199,9 +199,38 @@ export function AwaitingReviewPanel({
     doc: OfficeDocumentItem,
     action: "confirm" | "leave_uncategorized" | "archive",
   ) => {
-    setSavingSingle(true);
     setError("");
     setNotice("");
+    if (action === "confirm") {
+      if (editLocMode === "unassigned") {
+        setError(
+          "Please select Entire Parliamentary Constituency or assign an Assembly Constituency, Mandal, and Village before approving.",
+        );
+        return;
+      }
+      if (editLocMode === "assigned") {
+        const ac = (editGeo.assemblyConstituency || "").trim();
+        const mandal = (editGeo.mandalOrMunicipality || "").trim();
+        const village = (editGeo.villageOrGp || editGeo.wardOrSecretariat || "").trim();
+        if (!ac) {
+          setError("Please select an assembly constituency.");
+          return;
+        }
+        if (ac !== "Entire Parliamentary Constituency" && !mandal) {
+          setError("Please select a mandal or municipality.");
+          return;
+        }
+        if (
+          ac !== "Entire Parliamentary Constituency" &&
+          mandal !== "Entire Assembly Constituency" &&
+          !village
+        ) {
+          setError("Please select a village or applicable geographical scope.");
+          return;
+        }
+      }
+    }
+    setSavingSingle(true);
     try {
       const groupsToLink = (doc.detectedGroups || [])
         .filter((g) => selectedGroups.has(g.groupId))

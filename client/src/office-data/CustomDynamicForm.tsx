@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react";
 import { CheckCircle2, Save } from "lucide-react";
-import { GeoCascadeFilter } from "./GeoCascadeFilter";
+import {
+  ALL_VILLAGES_VALUE,
+  ENTIRE_AC_VALUE,
+  ENTIRE_PC_VALUE,
+  GeoCascadeFilter,
+  validateMandatoryGeoSelection,
+} from "./GeoCascadeFilter";
 import { officeDataApi } from "./officeDataApi";
 import {
   emptyGeoFilter,
@@ -157,6 +163,7 @@ export function CustomDynamicForm({
   const [selectedId, setSelectedId] = useState(activeTemplates[0]?.id || "");
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [geo, setGeo] = useState<GeoFilterValue>({ ...emptyGeoFilter });
+  const [geoError, setGeoError] = useState<string | null>(null);
   const [isConfidential, setIsConfidential] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -183,18 +190,39 @@ export function CustomDynamicForm({
     if (!template) return;
     setError("");
     setNotice("");
+    setGeoError(null);
+
+    const geoMsg = validateMandatoryGeoSelection(geo);
+    if (geoMsg) {
+      setGeoError(geoMsg);
+      setError(geoMsg);
+      return;
+    }
+
+    const geographicalScope =
+      geo.assemblyConstituency === ENTIRE_PC_VALUE
+        ? ENTIRE_PC_VALUE
+        : geo.mandalOrMunicipality === ENTIRE_AC_VALUE
+          ? `${geo.assemblyConstituency} (${ENTIRE_AC_VALUE})`
+          : geo.villageOrGp === ALL_VILLAGES_VALUE
+            ? `${geo.assemblyConstituency} / ${geo.mandalOrMunicipality} (${ALL_VILLAGES_VALUE})`
+            : undefined;
+
     setSaving(true);
     try {
       const res = await officeDataApi.createCustomRecord(token, {
         templateId: template.id,
         values,
-        state: geo.state || undefined,
+        state: catalog.geography.fixedScope?.state || "Andhra Pradesh",
         district: geo.district || undefined,
-        parliamentaryConstituency: geo.parliamentaryConstituency || undefined,
+        parliamentaryConstituency:
+          catalog.geography.fixedScope?.parliamentaryConstituency || "Narasaraopet",
         assemblyConstituency: geo.assemblyConstituency || undefined,
         mandalOrMunicipality: geo.mandalOrMunicipality || undefined,
         villageOrGp: geo.villageOrGp || undefined,
         wardOrSecretariat: geo.wardOrSecretariat || undefined,
+        geographicalScope,
+        strictGeo: true,
         isConfidential,
       });
       setValues({});
@@ -248,8 +276,12 @@ export function CustomDynamicForm({
           <GeoCascadeFilter
             geography={catalog.geography}
             value={geo}
-            onChange={setGeo}
+            onChange={(nextGeo) => {
+              setGeo(nextGeo);
+              setGeoError(null);
+            }}
             mode="select"
+            validationError={geoError}
           />
 
           <CustomDynamicFormFields

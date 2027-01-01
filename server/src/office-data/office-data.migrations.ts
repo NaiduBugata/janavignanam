@@ -668,6 +668,27 @@ export const OFFICE_DATA_MIGRATIONS: readonly OfficeDataMigration[] = [
        )`,
     ],
   },
+  {
+    version: '20270101_005',
+    name: 'add_geographical_identifiers_and_discrepancy',
+    statements: [
+      `ALTER TABLE mediasphere.office_data_source_documents
+        ADD COLUMN IF NOT EXISTS geo_identifiers jsonb NOT NULL DEFAULT '{}'::jsonb,
+        ADD COLUMN IF NOT EXISTS geo_discrepancy jsonb`,
+      `ALTER TABLE mediasphere.office_data_custom_records
+        ADD COLUMN IF NOT EXISTS geo_identifiers jsonb NOT NULL DEFAULT '{}'::jsonb`,
+      `ALTER TABLE mediasphere.office_data_location_profiles
+        ADD COLUMN IF NOT EXISTS geo_identifiers jsonb NOT NULL DEFAULT '{}'::jsonb`,
+      `ALTER TABLE mediasphere.office_data_people_directory
+        ADD COLUMN IF NOT EXISTS geo_identifiers jsonb NOT NULL DEFAULT '{}'::jsonb`,
+      `ALTER TABLE mediasphere.office_data_welfare_financials
+        ADD COLUMN IF NOT EXISTS geo_identifiers jsonb NOT NULL DEFAULT '{}'::jsonb`,
+      `ALTER TABLE mediasphere.office_data_development_projects
+        ADD COLUMN IF NOT EXISTS geo_identifiers jsonb NOT NULL DEFAULT '{}'::jsonb`,
+      `ALTER TABLE mediasphere.office_data_activities
+        ADD COLUMN IF NOT EXISTS geo_identifiers jsonb NOT NULL DEFAULT '{}'::jsonb`,
+    ],
+  },
 ];
 
 export async function runOfficeDataMigrations(

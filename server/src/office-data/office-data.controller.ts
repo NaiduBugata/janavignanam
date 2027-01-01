@@ -529,6 +529,7 @@ export class OfficeDataController {
       description?: string;
       confidentiality?: string;
       autoClassify?: boolean | string;
+      strictGeo?: boolean | string;
     },
   ) {
     return this.officeData.flexibleUploadDocuments(
@@ -653,6 +654,7 @@ export class OfficeDataController {
       extractedText?: string | null;
       processingStatus?: string;
       changeSummary?: string;
+      strictGeo?: boolean | string;
     },
   ) {
     return this.officeData.updateFlexibleDocument(
@@ -984,6 +986,7 @@ export class OfficeDataController {
       wardOrSecretariat?: string;
       sourceDocumentId?: string;
       isConfidential?: boolean;
+      strictGeo?: boolean;
     },
   ) {
     return this.officeData.createCustomRecord(req.iamPrincipal!, body);

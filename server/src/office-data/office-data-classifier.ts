@@ -1,6 +1,8 @@
 import {
+  detectExternalParliamentaryConstituency,
   getDefaultLocationHierarchy,
   normalizePlaceKey,
+  samePlaceName,
   WORKSPACE_FIXED_GEOGRAPHY,
   type WorkspaceLocationHierarchy,
 } from '../iam/iam-locations';
@@ -401,6 +403,57 @@ function getCategoryLabel(
   const sec = OFFICE_DATA_SECTIONS.find((s) => s.id === sectionId);
   const cat = sec?.categories.find((c) => c.id === categoryId);
   return cat?.label || categoryId.replace(/_/g, ' ');
+}
+
+export interface GeoDiscrepancyInfo {
+  hasDiscrepancy: boolean;
+  reason: string;
+  selectedLocation: string;
+  detectedExternalPc?: string | null;
+  detectedAssemblyConstituency?: string | null;
+  detectedMandal?: string | null;
+}
+
+export function evaluateGeoDiscrepancy(params: {
+  text: string;
+  selectedAssemblyConstituency: string | null;
+  selectedMandal: string | null;
+  detectedLocation: SuggestedLocation;
+}): GeoDiscrepancyInfo | null {
+  const externalPc = detectExternalParliamentaryConstituency(params.text);
+  const selectedLabel =
+    [params.selectedAssemblyConstituency, params.selectedMandal]
+      .filter(Boolean)
+      .join(' / ') || 'Entire Parliamentary Constituency';
+
+  if (externalPc) {
+    return {
+      hasDiscrepancy: true,
+      reason: `Document mentions external constituency/district "${externalPc}" outside Narasaraopet Parliamentary Constituency.`,
+      selectedLocation: selectedLabel,
+      detectedExternalPc: externalPc,
+      detectedAssemblyConstituency:
+        params.detectedLocation.assemblyConstituency,
+      detectedMandal: params.detectedLocation.mandalOrMunicipality,
+    };
+  }
+
+  const detectedAc = params.detectedLocation.assemblyConstituency;
+  if (
+    detectedAc &&
+    params.selectedAssemblyConstituency &&
+    !samePlaceName(detectedAc, params.selectedAssemblyConstituency)
+  ) {
+    return {
+      hasDiscrepancy: true,
+      reason: `Selected "${params.selectedAssemblyConstituency}", but document content references "${detectedAc}". Flagged for Admin review.`,
+      selectedLocation: selectedLabel,
+      detectedAssemblyConstituency: detectedAc,
+      detectedMandal: params.detectedLocation.mandalOrMunicipality,
+    };
+  }
+
+  return null;
 }
 
 export function extractReportingPeriod(text: string): string | null {

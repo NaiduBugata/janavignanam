@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, CheckCircle2, FilePlus2, Plus, Save, X } from "lucide-react";
-import { GeoCascadeFilter } from "./GeoCascadeFilter";
+import {
+  ALL_VILLAGES_VALUE,
+  ENTIRE_AC_VALUE,
+  ENTIRE_PC_VALUE,
+  GeoCascadeFilter,
+  validateMandatoryGeoSelection,
+} from "./GeoCascadeFilter";
 import { officeDataApi } from "./officeDataApi";
 import {
   emptyGeoFilter,
@@ -250,6 +256,7 @@ export function DynamicManualForm({
   const [villageDraft, setVillageDraft] = useState("");
   const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
   const [dirty, setDirty] = useState(false);
+  const [geoError, setGeoError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -305,22 +312,76 @@ export function DynamicManualForm({
   ) => {
     setError("");
     setNotice("");
+    setGeoError(null);
+
+    const geoSelection = {
+      ...emptyGeoFilter,
+      state: geography.fixedScope?.state || "Andhra Pradesh",
+      parliamentaryConstituency:
+        geography.fixedScope?.parliamentaryConstituency || "Narasaraopet",
+      assemblyConstituency: String(values.assemblyConstituency || ""),
+      mandalOrMunicipality: String(values.mandalOrMunicipality || ""),
+      villageOrGp: String(values.villageOrGp || ""),
+      wardOrSecretariat: String(values.wardOrSecretariat || ""),
+    };
+    const geoValidationMsg = validateMandatoryGeoSelection(geoSelection);
+    if (geoValidationMsg) {
+      setGeoError(geoValidationMsg);
+      setError(geoValidationMsg);
+      return;
+    }
+
     setSaving(true);
     try {
+      const geographicalScopeLabel =
+        geoSelection.assemblyConstituency === ENTIRE_PC_VALUE
+          ? ENTIRE_PC_VALUE
+          : geoSelection.mandalOrMunicipality === ENTIRE_AC_VALUE
+            ? `${geoSelection.assemblyConstituency} (${ENTIRE_AC_VALUE})`
+            : geoSelection.villageOrGp === ALL_VILLAGES_VALUE
+              ? `${geoSelection.assemblyConstituency} / ${geoSelection.mandalOrMunicipality} (${ALL_VILLAGES_VALUE})`
+              : undefined;
+
       let sourceDocumentId: string | undefined;
       if (attachmentFile) {
         const fd = new FormData();
         fd.append("file", attachmentFile);
         fd.append("documentCategory", "supporting_document");
         fd.append("title", `Supporting doc for ${category.label}`);
-        if (values.assemblyConstituency) {
-          fd.append("assemblyConstituency", String(values.assemblyConstituency));
+        fd.append("strictGeo", "true");
+        fd.append("state", geoSelection.state);
+        fd.append(
+          "parliamentaryConstituency",
+          geoSelection.parliamentaryConstituency,
+        );
+        fd.append("assemblyConstituency", geoSelection.assemblyConstituency);
+        if (geoSelection.mandalOrMunicipality) {
+          fd.append("mandalOrMunicipality", geoSelection.mandalOrMunicipality);
+        }
+        if (geoSelection.villageOrGp) {
+          fd.append("villageOrGp", geoSelection.villageOrGp);
+        }
+        if (geoSelection.wardOrSecretariat) {
+          fd.append("wardOrSecretariat", geoSelection.wardOrSecretariat);
+        }
+        if (geographicalScopeLabel) {
+          fd.append("geographicalScope", geographicalScopeLabel);
         }
         const uploaded = await officeDataApi.uploadDocument(token, fd);
         sourceDocumentId = uploaded.documentId;
       }
 
-      const payload: Record<string, unknown> = { ...values };
+      const payload: Record<string, unknown> = {
+        ...values,
+        strictGeo: true,
+        state: geoSelection.state,
+        parliamentaryConstituency: geoSelection.parliamentaryConstituency,
+        assemblyConstituency: geoSelection.assemblyConstituency,
+        mandalOrMunicipality: geoSelection.mandalOrMunicipality,
+        villageOrGp: geoSelection.villageOrGp,
+        wardOrSecretariat: geoSelection.wardOrSecretariat,
+        ...(geographicalScopeLabel ? { geographicalScope: geographicalScopeLabel } : {}),
+      };
       if (section.id === "development_projects" && coveredVillages.length > 0) {
         payload.coveredVillages = coveredVillages;
       }
@@ -617,18 +678,19 @@ export function DynamicManualForm({
       <GeoCascadeFilter
         geography={geography}
         mode="select"
-        showVillage={
-          section.id !== "representatives_officials" ||
-          !HIGHER_LEVEL_ROLES.has(category.id)
-        }
+        validationError={geoError}
         value={{
           ...emptyGeoFilter,
+          state: geography.fixedScope?.state || "Andhra Pradesh",
+          parliamentaryConstituency:
+            geography.fixedScope?.parliamentaryConstituency || "Narasaraopet",
           assemblyConstituency: String(values.assemblyConstituency || ""),
           mandalOrMunicipality: String(values.mandalOrMunicipality || ""),
           villageOrGp: String(values.villageOrGp || ""),
           wardOrSecretariat: String(values.wardOrSecretariat || ""),
         }}
         onChange={(nextGeo) => {
+          setGeoError(null);
           setDirty(true);
           setValues((prev) => ({
             ...prev,

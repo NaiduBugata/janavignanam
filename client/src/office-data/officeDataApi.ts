@@ -382,6 +382,7 @@ export const officeDataApi = {
       extractedText?: string | null;
       processingStatus?: string;
       changeSummary?: string;
+      strictGeo?: boolean;
     },
   ) =>
     api<DocumentPreviewResponse>(
@@ -583,6 +584,7 @@ export const officeDataApi = {
       wardOrSecretariat?: string;
       sourceDocumentId?: string;
       isConfidential?: boolean;
+      strictGeo?: boolean;
     },
   ) =>
     api<{

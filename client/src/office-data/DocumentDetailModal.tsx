@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   Download,
@@ -13,7 +13,13 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { GeoCascadeFilter } from "./GeoCascadeFilter";
+import {
+  ALL_VILLAGES_VALUE,
+  ENTIRE_AC_VALUE,
+  ENTIRE_PC_VALUE,
+  GeoCascadeFilter,
+  validateMandatoryGeoSelection,
+} from "./GeoCascadeFilter";
 import {
   downloadAuthedFile,
   fetchAuthedBlobUrl,
@@ -82,6 +88,7 @@ export function DocumentDetailModal({
   const [issuingDepartment, setIssuingDepartment] = useState("");
   const [issuingAuthority, setIssuingAuthority] = useState("");
   const [geo, setGeo] = useState<GeoFilterValue>({ ...emptyGeoFilter });
+  const [geoError, setGeoError] = useState<string | null>(null);
   const [geographicalScope, setGeographicalScope] = useState("");
   const [reportingPeriodStart, setReportingPeriodStart] = useState("");
   const [reportingPeriodEnd, setReportingPeriodEnd] = useState("");
@@ -103,7 +110,12 @@ export function DocumentDetailModal({
   const [deleteReason, setDeleteReason] = useState("");
   const [deleting, setDeleting] = useState(false);
 
-  const hydrateFromDetail = (data: DocumentPreviewResponse) => {
+  const fixedState =
+    catalog.geography.fixedScope?.state || "Andhra Pradesh";
+  const fixedPc =
+    catalog.geography.fixedScope?.parliamentaryConstituency || "Narasaraopet";
+
+  const hydrateFromDetail = useCallback((data: DocumentPreviewResponse) => {
     setDetail(data);
     const d = data.document;
     setTitle(d.title || "");
@@ -113,14 +125,17 @@ export function DocumentDetailModal({
     setIssuingDepartment(d.issuingDepartment || "");
     setIssuingAuthority(d.issuingAuthority || "");
     setGeo({
-      state: d.state || "",
+      state: d.state || fixedState,
       district: d.district || "",
-      parliamentaryConstituency: d.parliamentaryConstituency || "",
-      assemblyConstituency: d.assemblyConstituency || "",
+      parliamentaryConstituency: d.parliamentaryConstituency || fixedPc,
+      assemblyConstituency:
+        d.assemblyConstituency ||
+        (d.locationAssignmentStatus === "parliamentary_wide" ? ENTIRE_PC_VALUE : ""),
       mandalOrMunicipality: d.mandalOrMunicipality || "",
       villageOrGp: d.villageOrGp || "",
       wardOrSecretariat: d.wardOrSecretariat || "",
     });
+    setGeoError(null);
     setGeographicalScope(d.geographicalScope || "");
     setReportingPeriodStart(d.reportingPeriodStart || "");
     setReportingPeriodEnd(d.reportingPeriodEnd || "");
@@ -129,7 +144,7 @@ export function DocumentDetailModal({
     setExtractedText(d.extractedText || "");
     setProcessingStatus(d.processingStatus || "uploaded");
     setSheetIdx(0);
-  };
+  }, [fixedPc, fixedState]);
 
   useEffect(() => {
     let cancelled = false;
@@ -153,7 +168,7 @@ export function DocumentDetailModal({
     return () => {
       cancelled = true;
     };
-  }, [token, documentId]);
+  }, [token, documentId, hydrateFromDetail]);
 
   // Load inline authenticated PDF/image preview blob when needed
   const previewFileType = (detail?.document.fileType || "").toLowerCase();
@@ -195,9 +210,26 @@ export function DocumentDetailModal({
 
   const handleSaveUpdate = async () => {
     if (!detail) return;
-    setSaving(true);
     setError("");
     setNotice("");
+    setGeoError(null);
+    const geoMsg = validateMandatoryGeoSelection(geo);
+    if (geoMsg) {
+      setGeoError(geoMsg);
+      setError(geoMsg);
+      return;
+    }
+
+    const derivedScope =
+      geo.assemblyConstituency === ENTIRE_PC_VALUE
+        ? ENTIRE_PC_VALUE
+        : geo.mandalOrMunicipality === ENTIRE_AC_VALUE
+          ? `${geo.assemblyConstituency} (${ENTIRE_AC_VALUE})`
+          : geo.villageOrGp === ALL_VILLAGES_VALUE
+            ? `${geo.assemblyConstituency} / ${geo.mandalOrMunicipality} (${ALL_VILLAGES_VALUE})`
+            : geographicalScope.trim() || null;
+
+    setSaving(true);
     try {
       const updated = await officeDataApi.updateDocument(token, documentId, {
         title: title.trim() || detail.document.title,
@@ -206,14 +238,16 @@ export function DocumentDetailModal({
           targetCategory || activeSectionDef.categories[0]?.id || undefined,
         issuingDepartment: issuingDepartment.trim() || null,
         issuingAuthority: issuingAuthority.trim() || null,
-        state: geo.state || null,
+        state: catalog.geography.fixedScope?.state || "Andhra Pradesh",
         district: geo.district || null,
-        parliamentaryConstituency: geo.parliamentaryConstituency || null,
+        parliamentaryConstituency:
+          catalog.geography.fixedScope?.parliamentaryConstituency || "Narasaraopet",
         assemblyConstituency: geo.assemblyConstituency || null,
         mandalOrMunicipality: geo.mandalOrMunicipality || null,
         villageOrGp: geo.villageOrGp || null,
         wardOrSecretariat: geo.wardOrSecretariat || null,
-        geographicalScope: geographicalScope.trim() || null,
+        geographicalScope: derivedScope,
+        strictGeo: true,
         reportingPeriodStart: reportingPeriodStart || null,
         reportingPeriodEnd: reportingPeriodEnd || null,
         documentSummary: documentSummary.trim() || null,
@@ -532,6 +566,13 @@ export function DocumentDetailModal({
                     <div className="rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-700">
                       <span className="font-semibold text-slate-900">Description / Remarks: </span>
                       {doc.documentSummary}
+                    </div>
+                  )}
+
+                  {doc.geoDiscrepancy?.hasDiscrepancy && (
+                    <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-300">
+                      <span className="font-semibold">Location Discrepancy Flagged for Admin Review: </span>
+                      {doc.geoDiscrepancy.reason}
                     </div>
                   )}
 
@@ -921,8 +962,12 @@ export function DocumentDetailModal({
                     <GeoCascadeFilter
                       geography={catalog.geography}
                       value={geo}
-                      onChange={setGeo}
+                      onChange={(nextGeo) => {
+                        setGeo(nextGeo);
+                        setGeoError(null);
+                      }}
                       mode="select"
+                      validationError={geoError}
                     />
                     <input
                       type="text"

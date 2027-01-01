@@ -89,6 +89,18 @@ function createOfficeSqlMock() {
     const s = sql.replace(/\s+/g, ' ').trim();
     if (s.startsWith('CREATE ') || s.startsWith('ALTER ')) return [];
 
+    const geoOnlyUpdate =
+      /^UPDATE mediasphere\.(office_data_[a-z_]+) SET geo_identifiers = \$2::jsonb WHERE id = \$1/.exec(
+        s,
+      );
+    if (geoOnlyUpdate) {
+      const targetRow = table(geoOnlyUpdate[1]).find((r) => r.id === params[0]);
+      if (targetRow) {
+        targetRow.geo_identifiers = JSON.parse(String(params[1] || '{}'));
+      }
+      return [];
+    }
+
     if (s.includes('FROM mediasphere.office_data_migrations')) {
       return table('office_data_migrations');
     }
@@ -205,6 +217,25 @@ function createOfficeSqlMock() {
           uploaded_by: params[34],
           uploaded_by_user_id: params[35],
           metadata: JSON.parse(String(params[36] || '{}')),
+          classification_status: params[37] || null,
+          suggested_section: params[38] || null,
+          suggested_category: params[39] || null,
+          suggested_subcategory: params[40] || null,
+          suggested_target_module: params[41] || null,
+          suggested_location: params[42]
+            ? JSON.parse(String(params[42]))
+            : null,
+          suggested_reporting_period: params[43] || null,
+          suggested_source_authority: params[44] || null,
+          classification_confidence: params[45] ?? null,
+          classification_reason: params[46] || null,
+          detected_groups: params[47] ? JSON.parse(String(params[47])) : [],
+          classification_history: params[48]
+            ? JSON.parse(String(params[48]))
+            : [],
+          location_assignment_status: params[49] || null,
+          geo_identifiers: params[50] ? JSON.parse(String(params[50])) : null,
+          geo_discrepancy: params[51] ? JSON.parse(String(params[51])) : null,
           created_at: new Date(),
           updated_at: new Date(),
           uploaded_at: new Date(),
@@ -260,6 +291,34 @@ function createOfficeSqlMock() {
           updated_at: new Date(),
           uploaded_at: new Date(),
         });
+      }
+      return [];
+    }
+
+    if (s.startsWith('UPDATE mediasphere.office_data_source_documents')) {
+      const row = table('office_data_source_documents').find(
+        (d) => d.workspace_id === params[0] && d.id === params[1],
+      );
+      if (row) {
+        if (s.includes('SET target_section = $3')) {
+          row.target_section = params[2];
+          row.target_category = params[3];
+          row.title = params[4] || row.title;
+          row.state = params[7];
+          row.district = params[8];
+          row.parliamentary_constituency = params[9];
+          row.assembly_constituency = params[10];
+          row.mandal_or_municipality = params[11];
+          row.village_or_gp = params[12];
+          row.geographical_scope = params[13];
+          row.location_assignment_status = params[14];
+          row.classification_status = params[15];
+          row.classification_history = JSON.parse(String(params[16] || '[]'));
+          row.document_version = params[17];
+          row.geo_identifiers = JSON.parse(String(params[18] || '{}'));
+          if (params[15] === 'categorized') row.geo_discrepancy = null;
+        }
+        row.updated_at = new Date();
       }
       return [];
     }
@@ -637,6 +696,9 @@ function createOfficeSqlMock() {
     const tblMatch = /FROM mediasphere\.(office_data_[a-z_]+)/.exec(s);
     if (tblMatch) {
       const tblName = tblMatch[1];
+      if (s.includes('WHERE id = $1') && !s.includes('workspace_id =')) {
+        return table(tblName).filter((r) => r.id === params[0]);
+      }
       let list = table(tblName).filter((r) => r.workspace_id === params[0]);
       if (s.includes('is_archived = false')) {
         list = list.filter((r) => !r.is_archived);
@@ -1367,5 +1429,213 @@ describe('OfficeData Integration, IAM Scoping, Conflicts & Extraction', () => {
       .set('Authorization', 'Bearer tok-admin-alpha')
       .expect(200);
     expect(typeof adminOverview.body.awaitingReviewCount).toBe('number');
+  });
+
+  it('enforces mandatory cascading geo validation, broader scopes, geoIdentifiers persistence, and location discrepancy flagging', async () => {
+    // 1. Reject missing Assembly Constituency on normal manual entry & normal upload
+    const noAcRec = await request(app.getHttpServer() as App)
+      .post('/api/office-data/records')
+      .set('Authorization', 'Bearer tok-mp-alpha')
+      .send({
+        section: 'welfare_financial',
+        category: 'state_welfare_scheme',
+        submitForVerification: true,
+        data: {
+          schemeName: 'Missing AC Work',
+          financialYear: '2025-26',
+          strictGeo: true,
+        },
+      })
+      .expect(400);
+    expect(String(noAcRec.body.message)).toContain(
+      'Please select an assembly constituency.',
+    );
+
+    // 2. Reject specific AC without Mandal when strictGeo=true
+    const noMandalRec = await request(app.getHttpServer() as App)
+      .post('/api/office-data/records')
+      .set('Authorization', 'Bearer tok-mp-alpha')
+      .send({
+        section: 'welfare_financial',
+        category: 'state_welfare_scheme',
+        submitForVerification: true,
+        data: {
+          schemeName: 'Missing Mandal Work',
+          financialYear: '2025-26',
+          assemblyConstituency: 'Vinukonda',
+          strictGeo: true,
+        },
+      })
+      .expect(400);
+    expect(String(noMandalRec.body.message)).toContain(
+      'Please select a mandal or municipality.',
+    );
+
+    // 3. Reject specific Mandal without Village when strictGeo=true
+    const noVillageRec = await request(app.getHttpServer() as App)
+      .post('/api/office-data/records')
+      .set('Authorization', 'Bearer tok-mp-alpha')
+      .send({
+        section: 'welfare_financial',
+        category: 'state_welfare_scheme',
+        submitForVerification: true,
+        data: {
+          schemeName: 'Missing Village Work',
+          financialYear: '2025-26',
+          assemblyConstituency: 'Vinukonda',
+          mandalOrMunicipality: 'Nuzendla',
+          strictGeo: true,
+        },
+      })
+      .expect(400);
+    expect(String(noVillageRec.body.message)).toContain(
+      'Please select a village or applicable geographical scope.',
+    );
+
+    // 4. Reject external Parliamentary Constituency & State
+    await request(app.getHttpServer() as App)
+      .post('/api/office-data/records')
+      .set('Authorization', 'Bearer tok-mp-alpha')
+      .send({
+        section: 'welfare_financial',
+        category: 'state_welfare_scheme',
+        submitForVerification: true,
+        data: {
+          schemeName: 'External PC Work',
+          financialYear: '2025-26',
+          parliamentaryConstituency: 'Guntur',
+          assemblyConstituency: 'Vinukonda',
+          mandalOrMunicipality: 'Entire Assembly Constituency',
+          strictGeo: true,
+        },
+      })
+      .expect(400);
+
+    // 5. Accept explicit Entire Assembly Constituency & All Villages within Mandal with geoIdentifiers
+    const entireAcRec = await request(app.getHttpServer() as App)
+      .post('/api/office-data/records')
+      .set('Authorization', 'Bearer tok-mp-alpha')
+      .send({
+        section: 'welfare_financial',
+        category: 'state_welfare_scheme',
+        submitForVerification: true,
+        data: {
+          schemeName: 'Gurazala Assembly Scheme',
+          financialYear: '2025-26',
+          assemblyConstituency: 'Gurazala',
+          mandalOrMunicipality: 'Entire Assembly Constituency',
+          strictGeo: true,
+        },
+      })
+      .expect(201);
+    expect(entireAcRec.body.record.assemblyConstituency).toBe('Gurazala');
+    expect(entireAcRec.body.record.mandalOrMunicipality).toBeNull();
+    expect(entireAcRec.body.record.geoIdentifiers?.stateId).toBe('state:AP');
+    expect(
+      entireAcRec.body.record.geoIdentifiers?.parliamentaryConstituencyId,
+    ).toBe('pc:narasaraopet');
+    expect(entireAcRec.body.record.geoIdentifiers?.assemblyConstituencyId).toBe(
+      'ac:gurazala',
+    );
+    expect(entireAcRec.body.record.geoIdentifiers?.mandalId).toBeNull();
+    expect(entireAcRec.body.record.geoIdentifiers?.villageId).toBeNull();
+
+    const allVillagesRec = await request(app.getHttpServer() as App)
+      .post('/api/office-data/records')
+      .set('Authorization', 'Bearer tok-mp-alpha')
+      .send({
+        section: 'welfare_financial',
+        category: 'state_welfare_scheme',
+        submitForVerification: true,
+        data: {
+          schemeName: 'Karempudi Mandal Scheme',
+          financialYear: '2025-26',
+          assemblyConstituency: 'Macherla',
+          mandalOrMunicipality: 'Karempudi',
+          villageOrGp: 'All Villages within selected Mandal',
+          strictGeo: true,
+        },
+      })
+      .expect(201);
+    expect(allVillagesRec.body.record.assemblyConstituency).toBe('Macherla');
+    expect(allVillagesRec.body.record.mandalOrMunicipality).toBe('Karempudi');
+    expect(allVillagesRec.body.record.villageOrGp).toBeNull();
+    expect(allVillagesRec.body.record.geoIdentifiers?.mandalId).toBe(
+      'mdl:macherla_karempudi',
+    );
+    expect(allVillagesRec.body.record.geoIdentifiers?.villageId).toBeNull();
+
+    // 6. Strict file upload rejects missing AC, flags external PC mismatch for Admin review
+    const wb = new ExcelJS.Workbook();
+    const sheet = wb.addWorksheet('MismatchSheet');
+    sheet.addRow(['Parliamentary Constituency', 'Assembly', 'Notes']);
+    sheet.addRow([
+      'Guntur Parliamentary Constituency',
+      'Macherla',
+      'External PC data inside Narasaraopet upload',
+    ]);
+    const xlsxBuf = Buffer.from(await wb.xlsx.writeBuffer());
+
+    await request(app.getHttpServer() as App)
+      .post('/api/office-data/documents/flexible-upload')
+      .set('Authorization', 'Bearer tok-mp-alpha')
+      .field('section', 'official_documents')
+      .field('category', 'government_order')
+      .field('title', 'Strict No AC Upload')
+      .field('strictGeo', 'true')
+      .attach('files', xlsxBuf, 'no_ac.xlsx')
+      .expect(400);
+
+    const discrepancyUpload = await request(app.getHttpServer() as App)
+      .post('/api/office-data/documents/flexible-upload')
+      .set('Authorization', 'Bearer tok-mp-alpha')
+      .field('section', 'official_documents')
+      .field('category', 'government_order')
+      .field('title', 'Vinukonda Order With External Content')
+      .field('strictGeo', 'true')
+      .field('assemblyConstituency', 'Vinukonda')
+      .field('mandalOrMunicipality', 'Nuzendla')
+      .field('villageOrGp', 'All Villages')
+      .attach('files', xlsxBuf, 'discrepancy_order.xlsx')
+      .expect(201);
+
+    const discDoc = discrepancyUpload.body.documents[0];
+    expect(discDoc.classificationStatus).toBe('review_required');
+    expect(discDoc.geoDiscrepancy?.hasDiscrepancy).toBe(true);
+    expect(String(discDoc.geoDiscrepancy?.reason || '')).toContain('Guntur');
+
+    // 7. Admin bulk intake cannot confirm classification without valid geographical scope
+    const intakeUpload = await request(app.getHttpServer() as App)
+      .post('/api/office-data/documents/flexible-upload')
+      .set('Authorization', 'Bearer tok-admin-alpha')
+      .field('autoUpload', 'true')
+      .attach('files', xlsxBuf, 'unassigned_intake.xlsx')
+      .expect(201);
+    const intakeDocId = intakeUpload.body.documents[0].documentId as string;
+
+    await request(app.getHttpServer() as App)
+      .post(`/api/office-data/documents/${intakeDocId}/review`)
+      .set('Authorization', 'Bearer tok-admin-alpha')
+      .send({
+        action: 'confirm',
+        targetSection: 'official_documents',
+        targetCategory: 'government_order',
+        locationAssignmentStatus: 'unassigned',
+      })
+      .expect(400);
+
+    const confirmedIntake = await request(app.getHttpServer() as App)
+      .post(`/api/office-data/documents/${intakeDocId}/review`)
+      .set('Authorization', 'Bearer tok-admin-alpha')
+      .send({
+        action: 'confirm',
+        targetSection: 'official_documents',
+        targetCategory: 'government_order',
+        locationAssignmentStatus: 'parliamentary_wide',
+      })
+      .expect(201);
+    expect(
+      confirmedIntake.body.document.geoIdentifiers?.parliamentaryConstituencyId,
+    ).toBe('pc:narasaraopet');
   });
 });

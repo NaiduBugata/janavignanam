@@ -13,7 +13,13 @@ import {
   Upload,
   XCircle,
 } from "lucide-react";
-import { GeoCascadeFilter } from "./GeoCascadeFilter";
+import {
+  ALL_VILLAGES_VALUE,
+  ENTIRE_AC_VALUE,
+  ENTIRE_PC_VALUE,
+  GeoCascadeFilter,
+  validateMandatoryGeoSelection,
+} from "./GeoCascadeFilter";
 import { downloadAuthedFile, officeDataApi } from "./officeDataApi";
 import {
   emptyGeoFilter,
@@ -90,6 +96,7 @@ export function FlexibleUploadPanel({
 
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
+  const [geoError, setGeoError] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [duplicateWarnings, setDuplicateWarnings] = useState<string[]>([]);
 
@@ -169,20 +176,30 @@ export function FlexibleUploadPanel({
       fd.append("titles", JSON.stringify([resolvedTitle]));
       if (department.trim()) fd.append("department", department.trim());
       if (sourceAuthority.trim()) fd.append("sourceAuthority", sourceAuthority.trim());
-      if (geo.state) fd.append("state", geo.state);
+      fd.append("strictGeo", "true");
+      fd.append(
+        "state",
+        catalog.geography.fixedScope?.state || "Andhra Pradesh",
+      );
+      fd.append(
+        "parliamentaryConstituency",
+        catalog.geography.fixedScope?.parliamentaryConstituency || "Narasaraopet",
+      );
       if (geo.district) fd.append("district", geo.district);
-      if (geo.parliamentaryConstituency) {
-        fd.append("parliamentaryConstituency", geo.parliamentaryConstituency);
-      }
-      if (geo.assemblyConstituency) {
-        fd.append("assemblyConstituency", geo.assemblyConstituency);
-      }
+      fd.append("assemblyConstituency", geo.assemblyConstituency);
       if (geo.mandalOrMunicipality) {
         fd.append("mandalOrMunicipality", geo.mandalOrMunicipality);
       }
       if (geo.villageOrGp) fd.append("villageOrGp", geo.villageOrGp);
       if (geo.wardOrSecretariat) {
         fd.append("wardOrSecretariat", geo.wardOrSecretariat);
+      }
+      if (geo.assemblyConstituency === ENTIRE_PC_VALUE) {
+        fd.append("geographicalScope", ENTIRE_PC_VALUE);
+      } else if (geo.mandalOrMunicipality === ENTIRE_AC_VALUE) {
+        fd.append("geographicalScope", ENTIRE_AC_VALUE);
+      } else if (geo.villageOrGp === ALL_VILLAGES_VALUE) {
+        fd.append("geographicalScope", "All Villages within selected Mandal");
       }
       if (reportingPeriodStart) fd.append("reportingPeriodStart", reportingPeriodStart);
       if (reportingPeriodEnd) fd.append("reportingPeriodEnd", reportingPeriodEnd);
@@ -208,6 +225,13 @@ export function FlexibleUploadPanel({
   };
 
   const handleUpload = async () => {
+    const geoValidation = validateMandatoryGeoSelection(geo);
+    if (geoValidation) {
+      setGeoError(geoValidation);
+      setError(geoValidation);
+      return;
+    }
+    setGeoError(null);
     if (!queuedFiles.length) {
       setError("Drop or browse at least one supported document to upload.");
       return;
@@ -367,8 +391,12 @@ export function FlexibleUploadPanel({
         <GeoCascadeFilter
           geography={catalog.geography}
           value={geo}
-          onChange={setGeo}
+          onChange={(nextGeo) => {
+            setGeo(nextGeo);
+            setGeoError(null);
+          }}
           mode="select"
+          validationError={geoError}
         />
 
         <div>

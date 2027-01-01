@@ -9,10 +9,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { randomBytes, randomUUID } from 'node:crypto';
-import {
-  normalizeContactPhone,
-  parseBirthday,
-} from '../birthdays/birthdays';
+import { normalizeContactPhone, parseBirthday } from '../birthdays/birthdays';
 import { DatabaseService } from '../database/database.service';
 import { defaultStages } from '../workspace/progress-report';
 import {
@@ -47,9 +44,13 @@ import {
   type OfficeSectionId,
   type VerificationStatus,
 } from './office-data.catalog';
-import { OfficeDataExtractorService, type ExtractedCandidateRecord } from './office-data.extractor';
+import {
+  OfficeDataExtractorService,
+  type ExtractedCandidateRecord,
+} from './office-data.extractor';
 import {
   classifyUploadedDocument,
+  evaluateGeoDiscrepancy,
   type ClassificationStatus,
   type DetectedDocumentGroup,
   type LocationAssignmentStatus,
@@ -164,7 +165,9 @@ function toCamelRecord(
     assemblyConstituency: row.assembly_constituency ?? null,
     mandalOrMunicipality: row.mandal_or_municipality ?? null,
     villageOrGp: row.village_or_gp ?? null,
-    verificationStatus: String(row.verification_status || 'pending_verification'),
+    verificationStatus: String(
+      row.verification_status || 'pending_verification',
+    ),
     recordStatus: String(row.record_status || 'active'),
     isConfidential: Boolean(row.is_confidential),
     isArchived: Boolean(row.is_archived),
@@ -176,7 +179,14 @@ function toCamelRecord(
     verifiedAt: tsStr(row.verified_at),
     createdAt: tsStr(row.created_at),
     updatedAt: tsStr(row.updated_at),
-    attributes: (row.attributes ?? row.metadata ?? {}) as Record<string, unknown>,
+    geoIdentifiers:
+      row.geo_identifiers && typeof row.geo_identifiers === 'object'
+        ? row.geo_identifiers
+        : undefined,
+    attributes: (row.attributes ?? row.metadata ?? {}) as Record<
+      string,
+      unknown
+    >,
   };
 
   switch (entityTable) {
@@ -378,7 +388,8 @@ function toCamelRecord(
         confidentiality: row.confidentiality ?? 'internal',
         uploadedBy: row.uploaded_by ?? null,
         uploadedAt: tsStr(row.uploaded_at),
-        targetSection: row.target_section ?? row.section ?? 'official_documents',
+        targetSection:
+          row.target_section ?? row.section ?? 'official_documents',
         targetCategory: row.target_category ?? row.document_category ?? null,
         reportingPeriodStart: dateStr(row.reporting_period_start),
         reportingPeriodEnd: dateStr(row.reporting_period_end),
@@ -411,6 +422,14 @@ function toCamelRecord(
           : [],
         locationAssignmentStatus: (row.location_assignment_status ??
           'assigned') as LocationAssignmentStatus,
+        geoIdentifiers:
+          row.geo_identifiers && typeof row.geo_identifiers === 'object'
+            ? row.geo_identifiers
+            : {},
+        geoDiscrepancy:
+          row.geo_discrepancy && typeof row.geo_discrepancy === 'object'
+            ? row.geo_discrepancy
+            : null,
       };
   }
 }
@@ -520,9 +539,14 @@ export class OfficeDataService implements OnModuleInit {
         [principal.workspaceId, ...scope.params],
       );
       for (const r of geoRows) {
-        if (r.state && String(r.state).trim()) statesSet.add(String(r.state).trim());
-        if (r.district && String(r.district).trim()) districtsSet.add(String(r.district).trim());
-        if (r.parliamentary_constituency && String(r.parliamentary_constituency).trim()) {
+        if (r.state && String(r.state).trim())
+          statesSet.add(String(r.state).trim());
+        if (r.district && String(r.district).trim())
+          districtsSet.add(String(r.district).trim());
+        if (
+          r.parliamentary_constituency &&
+          String(r.parliamentary_constituency).trim()
+        ) {
           pcsSet.add(String(r.parliamentary_constituency).trim());
         }
       }
@@ -552,7 +576,8 @@ export class OfficeDataService implements OnModuleInit {
       principal.departmentScope.mode === 'selected'
         ? rawDepartments.filter((d) =>
             principal.departmentScope.departments.some(
-              (allowed) => allowed.trim().toLowerCase() === d.trim().toLowerCase(),
+              (allowed) =>
+                allowed.trim().toLowerCase() === d.trim().toLowerCase(),
             ),
           )
         : rawDepartments;
@@ -573,7 +598,9 @@ export class OfficeDataService implements OnModuleInit {
         fixedScope: WORKSPACE_FIXED_GEOGRAPHY,
         states: [...statesSet].sort((a, b) => a.localeCompare(b)),
         districts: [...districtsSet].sort((a, b) => a.localeCompare(b)),
-        parliamentaryConstituencies: [...pcsSet].sort((a, b) => a.localeCompare(b)),
+        parliamentaryConstituencies: [...pcsSet].sort((a, b) =>
+          a.localeCompare(b),
+        ),
         constituencies: visibleConstituencies,
       },
     };
@@ -586,16 +613,31 @@ export class OfficeDataService implements OnModuleInit {
       section: OfficeSectionId;
       table: EntityTable;
     }> = [
-      { section: 'constituency_location', table: 'office_data_location_profiles' },
-      { section: 'constituency_location', table: 'office_data_election_records' },
-      { section: 'representatives_officials', table: 'office_data_people_directory' },
+      {
+        section: 'constituency_location',
+        table: 'office_data_location_profiles',
+      },
+      {
+        section: 'constituency_location',
+        table: 'office_data_election_records',
+      },
+      {
+        section: 'representatives_officials',
+        table: 'office_data_people_directory',
+      },
       { section: 'welfare_financial', table: 'office_data_welfare_financials' },
-      { section: 'development_projects', table: 'office_data_development_projects' },
+      {
+        section: 'development_projects',
+        table: 'office_data_development_projects',
+      },
       { section: 'mp_activities', table: 'office_data_activities' },
       { section: 'official_documents', table: 'office_data_source_documents' },
     ];
 
-    const counts: Record<string, { total: number; verified: number; pending: number; conflicts: number }> = {};
+    const counts: Record<
+      string,
+      { total: number; verified: number; pending: number; conflicts: number }
+    > = {};
     for (const sec of OFFICE_DATA_SECTIONS) {
       counts[sec.id] = { total: 0, verified: 0, pending: 0, conflicts: 0 };
     }
@@ -619,9 +661,12 @@ export class OfficeDataService implements OnModuleInit {
       for (const r of rows) {
         const n = Number(r.cnt) || 0;
         counts[item.section].total += n;
-        if (r.verification_status === 'verified') counts[item.section].verified += n;
-        if (r.verification_status === 'pending_verification') counts[item.section].pending += n;
-        if (r.verification_status === 'conflict_detected') counts[item.section].conflicts += n;
+        if (r.verification_status === 'verified')
+          counts[item.section].verified += n;
+        if (r.verification_status === 'pending_verification')
+          counts[item.section].pending += n;
+        if (r.verification_status === 'conflict_detected')
+          counts[item.section].conflicts += n;
       }
     }
 
@@ -809,7 +854,9 @@ export class OfficeDataService implements OnModuleInit {
       tables.length > 1
         ? allRows
             .sort((a, b) =>
-              String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')),
+              String(b.updatedAt || '').localeCompare(
+                String(a.updatedAt || ''),
+              ),
             )
             .slice(offset, offset + limit)
         : allRows;
@@ -1178,17 +1225,19 @@ export class OfficeDataService implements OnModuleInit {
           state: data.state as string | undefined,
           district: data.district as string | undefined,
           parliamentaryConstituency: data.parliamentaryConstituency as
-            | string
-            | undefined,
+            string | undefined,
           assemblyConstituency: data.assemblyConstituency as string | undefined,
           mandalOrMunicipality: data.mandalOrMunicipality as string | undefined,
           villageOrGp: data.villageOrGp as string | undefined,
           wardOrSecretariat: (data.wardOrSecretariat ?? data.ward) as
-            | string
-            | undefined,
+            string | undefined,
           geographicalScope: data.geographicalScope as string | undefined,
         },
         hierarchy,
+        {
+          requireExplicitScope: true,
+          requireStrictCascade: Boolean(data.strictGeo),
+        },
       );
       const confLevel = (CONFIDENTIALITY_LEVELS as readonly string[]).includes(
         String(data.confidentiality || ''),
@@ -1321,14 +1370,22 @@ export class OfficeDataService implements OnModuleInit {
       {
         state: body.data?.state as string | undefined,
         district: body.data?.district as string | undefined,
-        parliamentaryConstituency: body.data?.parliamentaryConstituency as string | undefined,
-        assemblyConstituency: body.data?.assemblyConstituency as string | undefined,
-        mandalOrMunicipality: body.data?.mandalOrMunicipality as string | undefined,
+        parliamentaryConstituency: body.data?.parliamentaryConstituency as
+          string | undefined,
+        assemblyConstituency: body.data?.assemblyConstituency as
+          string | undefined,
+        mandalOrMunicipality: body.data?.mandalOrMunicipality as
+          string | undefined,
         villageOrGp: body.data?.villageOrGp as string | undefined,
-        wardOrSecretariat: (body.data?.wardOrSecretariat ?? body.data?.ward) as string | undefined,
+        wardOrSecretariat: (body.data?.wardOrSecretariat ?? body.data?.ward) as
+          string | undefined,
         geographicalScope: body.data?.geographicalScope as string | undefined,
       },
       hierarchy,
+      {
+        requireExplicitScope: true,
+        requireStrictCascade: Boolean(body.data?.strictGeo),
+      },
     );
     const validated = normalizeAndValidateRecord({
       sectionId: body.section,
@@ -1407,6 +1464,13 @@ export class OfficeDataService implements OnModuleInit {
       principal,
     });
 
+    await this.db
+      .query(
+        `UPDATE mediasphere.${category.entityTable} SET geo_identifiers = $2::jsonb WHERE id = $1`,
+        [recordId, JSON.stringify(resolvedGeo.geoIdentifiers)],
+      )
+      .catch(() => {});
+
     await this.recordSourceTrace({
       workspaceId: principal.workspaceId,
       entityTable: category.entityTable,
@@ -1472,13 +1536,24 @@ export class OfficeDataService implements OnModuleInit {
       });
     }
 
-    await this.recordAudit(principal, 'record.create', category.entityTable, recordId, {
-      section: body.section,
-      category: category.id,
-      verificationStatus: effectiveVerificationStatus,
-    });
+    await this.recordAudit(
+      principal,
+      'record.create',
+      category.entityTable,
+      recordId,
+      {
+        section: body.section,
+        category: category.id,
+        verificationStatus: effectiveVerificationStatus,
+      },
+    );
 
-    return this.getRecordDetails(principal, body.section, recordId, category.id);
+    return this.getRecordDetails(
+      principal,
+      body.section,
+      recordId,
+      category.id,
+    );
   }
 
   async getRecordDetails(
@@ -1637,9 +1712,15 @@ export class OfficeDataService implements OnModuleInit {
         changeSummary: body.changeSummary || 'Updated document metadata',
         principal,
       });
-      await this.recordAudit(principal, 'document.update', entityTable, recordId, {
-        version: nextVersion,
-      });
+      await this.recordAudit(
+        principal,
+        'document.update',
+        entityTable,
+        recordId,
+        {
+          version: nextVersion,
+        },
+      );
       return this.getRecordDetails(principal, section, recordId, categoryId);
     }
 
@@ -1649,12 +1730,17 @@ export class OfficeDataService implements OnModuleInit {
       {
         state: rawMergedInput.state as string | undefined,
         district: rawMergedInput.district as string | undefined,
-        parliamentaryConstituency: rawMergedInput.parliamentaryConstituency as string | undefined,
-        assemblyConstituency: rawMergedInput.assemblyConstituency as string | undefined,
-        mandalOrMunicipality: rawMergedInput.mandalOrMunicipality as string | undefined,
+        parliamentaryConstituency: rawMergedInput.parliamentaryConstituency as
+          string | undefined,
+        assemblyConstituency: rawMergedInput.assemblyConstituency as
+          string | undefined,
+        mandalOrMunicipality: rawMergedInput.mandalOrMunicipality as
+          string | undefined,
         villageOrGp: rawMergedInput.villageOrGp as string | undefined,
-        wardOrSecretariat: (rawMergedInput.wardOrSecretariat ?? rawMergedInput.ward) as string | undefined,
-        geographicalScope: rawMergedInput.geographicalScope as string | undefined,
+        wardOrSecretariat: (rawMergedInput.wardOrSecretariat ??
+          rawMergedInput.ward) as string | undefined,
+        geographicalScope: rawMergedInput.geographicalScope as
+          string | undefined,
       },
       hierarchy,
     );
@@ -1673,7 +1759,8 @@ export class OfficeDataService implements OnModuleInit {
           ? { wardOrSecretariat: resolvedGeo.wardOrSecretariat }
           : {}),
       },
-      isDraft: current.verificationStatus === 'draft' && !body.submitForVerification,
+      isDraft:
+        current.verificationStatus === 'draft' && !body.submitForVerification,
       preserveExistingInrNumbers: true,
     });
     if (validated.errors.length > 0) {
@@ -1798,9 +1885,15 @@ export class OfficeDataService implements OnModuleInit {
       principal,
     });
 
-    await this.recordAudit(principal, `record.${body.action}`, entityTable, recordId, {
-      notes: body.notes,
-    });
+    await this.recordAudit(
+      principal,
+      `record.${body.action}`,
+      entityTable,
+      recordId,
+      {
+        notes: body.notes,
+      },
+    );
 
     return this.getRecordDetails(principal, section, recordId, body.category);
   }
@@ -1892,10 +1985,7 @@ export class OfficeDataService implements OnModuleInit {
     return this.getRecordDetails(principal, section, recordId, body.category);
   }
 
-  async listConflicts(
-    principal: AuthenticatedPrincipal,
-    status = 'open',
-  ) {
+  async listConflicts(principal: AuthenticatedPrincipal, status = 'open') {
     await this.ensureReady();
     const rows = await this.db.query(
       `SELECT * FROM mediasphere.office_data_conflicts
@@ -1948,7 +2038,10 @@ export class OfficeDataService implements OnModuleInit {
     const section = String(existingCamel.section) as OfficeSectionId;
     const categoryId = String(existingCamel.category);
 
-    const incoming = (conflict.incoming_values || {}) as Record<string, unknown>;
+    const incoming = (conflict.incoming_values || {}) as Record<
+      string,
+      unknown
+    >;
     const updatedPayload =
       body.choice === 'keep_existing'
         ? existingCamel
@@ -2016,11 +2109,17 @@ export class OfficeDataService implements OnModuleInit {
       principal,
     });
 
-    await this.recordAudit(principal, 'conflict.resolve', entityTable, recordId, {
-      conflictId,
-      choice: body.choice,
-      reason: body.reason.trim(),
-    });
+    await this.recordAudit(
+      principal,
+      'conflict.resolve',
+      entityTable,
+      recordId,
+      {
+        conflictId,
+        choice: body.choice,
+        reason: body.reason.trim(),
+      },
+    );
 
     return this.getRecordDetails(principal, section, recordId, categoryId);
   }
@@ -2040,7 +2139,9 @@ export class OfficeDataService implements OnModuleInit {
   ) {
     await this.ensureReady();
     if (!file || !file.buffer?.length) {
-      throw new BadRequestException('Select an Excel (.xlsx/.xls) or CSV file.');
+      throw new BadRequestException(
+        'Select an Excel (.xlsx/.xls) or CSV file.',
+      );
     }
     const category = getCategoryOrThrow(params.section, params.category);
     const validatedFile = validateSpreadsheetUpload(
@@ -2069,13 +2170,13 @@ export class OfficeDataService implements OnModuleInit {
         district: params.defaultLocation?.district as string | undefined,
         parliamentaryConstituency: params.defaultLocation
           ?.parliamentaryConstituency as string | undefined,
-        assemblyConstituency: params.defaultLocation
-          ?.assemblyConstituency as string | undefined,
-        mandalOrMunicipality: params.defaultLocation
-          ?.mandalOrMunicipality as string | undefined,
+        assemblyConstituency: params.defaultLocation?.assemblyConstituency as
+          string | undefined,
+        mandalOrMunicipality: params.defaultLocation?.mandalOrMunicipality as
+          string | undefined,
         villageOrGp: params.defaultLocation?.villageOrGp as string | undefined,
-        wardOrSecretariat: params.defaultLocation
-          ?.wardOrSecretariat as string | undefined,
+        wardOrSecretariat: params.defaultLocation?.wardOrSecretariat as
+          string | undefined,
       },
       hierarchy,
     );
@@ -2165,12 +2266,18 @@ export class OfficeDataService implements OnModuleInit {
       ],
     );
 
-    await this.recordAudit(principal, 'batch.stage', 'office_data_upload_batches', batchId, {
-      filename: safeName,
-      section: params.section,
-      category: category.id,
-      totalRows: staged.rows.length,
-    });
+    await this.recordAudit(
+      principal,
+      'batch.stage',
+      'office_data_upload_batches',
+      batchId,
+      {
+        filename: safeName,
+        section: params.section,
+        category: category.id,
+        totalRows: staged.rows.length,
+      },
+    );
 
     return {
       batchId,
@@ -2380,7 +2487,8 @@ export class OfficeDataService implements OnModuleInit {
 
       summary.total++;
       if (!excluded) {
-        if (status === 'valid' || status === 'unmapped_location') summary.valid++;
+        if (status === 'valid' || status === 'unmapped_location')
+          summary.valid++;
         if (status === 'invalid') summary.invalid++;
         if (status === 'duplicate') summary.duplicate++;
         if (status === 'conflict') summary.conflict++;
@@ -2594,13 +2702,19 @@ export class OfficeDataService implements OnModuleInit {
       ],
     );
 
-    await this.recordAudit(principal, 'batch.commit', 'office_data_upload_batches', batchId, {
-      status,
-      imported,
-      duplicates,
-      conflicts,
-      failed: failedRows.length,
-    });
+    await this.recordAudit(
+      principal,
+      'batch.commit',
+      'office_data_upload_batches',
+      batchId,
+      {
+        status,
+        imported,
+        duplicates,
+        conflicts,
+        failed: failedRows.length,
+      },
+    );
 
     return {
       batchId,
@@ -2722,7 +2836,12 @@ export class OfficeDataService implements OnModuleInit {
       : 'internal';
     const isConf = confLevel === 'confidential' || confLevel === 'restricted';
     const hierarchy = await this.getHierarchy(principal.workspaceId);
-    const resolvedGeo = resolveAndValidateWorkspaceGeography(body, hierarchy);
+    const resolvedGeo = resolveAndValidateWorkspaceGeography(body, hierarchy, {
+      requireExplicitScope: true,
+      requireStrictCascade: Boolean(
+        (body as { strictGeo?: boolean }).strictGeo,
+      ),
+    });
 
     this.assertPrincipalCanAccessRecord(principal, {
       id: 'new-doc',
@@ -2877,7 +2996,12 @@ export class OfficeDataService implements OnModuleInit {
       documentId,
     );
     const doc = docDetails.record;
-    const created: Array<{ section: string; category: string; id: string; status: string }> = [];
+    const created: Array<{
+      section: string;
+      category: string;
+      id: string;
+      status: string;
+    }> = [];
     const errors: Array<{ index: number; error: string }> = [];
 
     for (let i = 0; i < (body.candidates || []).length; i++) {
@@ -2904,7 +3028,8 @@ export class OfficeDataService implements OnModuleInit {
       } catch (err) {
         errors.push({
           index: i,
-          error: err instanceof Error ? err.message : 'Failed to save candidate',
+          error:
+            err instanceof Error ? err.message : 'Failed to save candidate',
         });
       }
     }
@@ -2940,7 +3065,8 @@ export class OfficeDataService implements OnModuleInit {
       recordId: body.recordId,
       sourceType: String(docDetails.record.fileType || 'document'),
       sourceAuthority:
-        body.sourceAuthority || String(docDetails.record.issuingAuthority || ''),
+        body.sourceAuthority ||
+        String(docDetails.record.issuingAuthority || ''),
       sourceDocumentId: documentId,
       uploadBatchId: null,
       originalFilename: String(docDetails.record.originalFilename || ''),
@@ -3080,14 +3206,7 @@ export class OfficeDataService implements OnModuleInit {
   }
 
   private async runFlexibleExtractionForFile(params: {
-    fileType:
-      | 'xlsx'
-      | 'xls'
-      | 'csv'
-      | 'pdf'
-      | 'docx'
-      | 'doc'
-      | 'image';
+    fileType: 'xlsx' | 'xls' | 'csv' | 'pdf' | 'docx' | 'doc' | 'image';
     mimeType: string;
     filename: string;
     buffer: Buffer;
@@ -3097,9 +3216,7 @@ export class OfficeDataService implements OnModuleInit {
     extractedText: string;
     extractionStatus: 'completed' | 'partial' | 'failed';
     processingStatus:
-      | 'extraction_completed'
-      | 'review_required'
-      | 'extraction_failed';
+      'extraction_completed' | 'review_required' | 'extraction_failed';
     extractionConfidence: number;
     extractionError?: string;
     documentMetadata: Record<string, string | undefined>;
@@ -3192,6 +3309,7 @@ export class OfficeDataService implements OnModuleInit {
       description?: string;
       confidentiality?: string;
       autoClassify?: boolean | string;
+      strictGeo?: boolean | string;
     },
   ) {
     await this.ensureReady();
@@ -3206,6 +3324,7 @@ export class OfficeDataService implements OnModuleInit {
       body.autoClassify === true ||
       body.autoClassify === 'true' ||
       !body.section;
+    const strictCascade = body.strictGeo === true || body.strictGeo === 'true';
     const sectionId: OfficeSectionId = body.section || 'official_documents';
     getSectionOrThrow(sectionId);
     const categoryDef = body.category
@@ -3220,11 +3339,18 @@ export class OfficeDataService implements OnModuleInit {
     const isConf = confLevel === 'confidential' || confLevel === 'restricted';
 
     const hierarchy = await this.getHierarchy(principal.workspaceId);
-    const resolvedGeo = resolveAndValidateWorkspaceGeography(body, hierarchy);
+    const resolvedGeo = resolveAndValidateWorkspaceGeography(body, hierarchy, {
+      requireExplicitScope: !isAutoUpload,
+      requireStrictCascade: !isAutoUpload && strictCascade,
+    });
     const explicitParliamentaryWide =
-      String(body.geographicalScope || '').trim().toLowerCase() ===
+      String(body.geographicalScope || '')
+        .trim()
+        .toLowerCase() ===
         WORKSPACE_FIXED_GEOGRAPHY.entireConstituencyLabel.toLowerCase() ||
-      String(body.assemblyConstituency || '').trim().toLowerCase() ===
+      String(body.assemblyConstituency || '')
+        .trim()
+        .toLowerCase() ===
         WORKSPACE_FIXED_GEOGRAPHY.entireConstituencyLabel.toLowerCase();
     const initialLocationStatus: LocationAssignmentStatus =
       resolvedGeo.assemblyConstituency ||
@@ -3294,6 +3420,9 @@ export class OfficeDataService implements OnModuleInit {
       classificationReason: string;
       isMixedDocument: boolean;
       detectedGroups: DetectedDocumentGroup[];
+      locationAssignmentStatus: LocationAssignmentStatus;
+      geoIdentifiers: Record<string, unknown>;
+      geoDiscrepancy?: Record<string, unknown>;
       duplicateChecksumWarning: {
         id: string;
         title: string;
@@ -3325,7 +3454,8 @@ export class OfficeDataService implements OnModuleInit {
         [principal.workspaceId, checksum],
       );
 
-      const defaultTitleFromFilename = safeName.replace(/\.[^.]+$/, '') || safeName;
+      const defaultTitleFromFilename =
+        safeName.replace(/\.[^.]+$/, '') || safeName;
       const requestedTitle =
         perFileTitles[i] ||
         (list.length === 1 && body.title ? body.title.trim() : '') ||
@@ -3362,10 +3492,27 @@ export class OfficeDataService implements OnModuleInit {
         ? classification.suggestedCategory || 'supporting_document'
         : categoryDef.id;
       const docCategoryForTable =
-        storedSection === 'official_documents' ? storedCategory : 'supporting_document';
+        storedSection === 'official_documents'
+          ? storedCategory
+          : 'supporting_document';
       const meta = extracted.documentMetadata || {};
       const docTitle = (requestedTitle || meta.title || safeName).slice(0, 240);
       const docId = randomUUID();
+
+      const geoDiscrepancy = !isAutoUpload
+        ? evaluateGeoDiscrepancy({
+            text: `${docTitle}\n${safeName}\n${extracted.extractedText || ''}`,
+            selectedAssemblyConstituency: resolvedGeo.assemblyConstituency,
+            selectedMandal: resolvedGeo.mandalOrMunicipality,
+            detectedLocation: classification.suggestedLocation,
+          })
+        : null;
+      const effectiveClassificationStatus: ClassificationStatus = geoDiscrepancy
+        ? 'review_required'
+        : classification.classificationStatus;
+      const effectiveReason = geoDiscrepancy
+        ? geoDiscrepancy.reason
+        : classification.reason;
 
       await this.db.query(
         `INSERT INTO mediasphere.office_data_source_documents (
@@ -3382,13 +3529,15 @@ export class OfficeDataService implements OnModuleInit {
           classification_status, suggested_section, suggested_category, suggested_subcategory,
           suggested_target_module, suggested_location, suggested_reporting_period,
           suggested_source_authority, classification_confidence, classification_reason,
-          detected_groups, classification_history, location_assignment_status
+          detected_groups, classification_history, location_assignment_status,
+          geo_identifiers, geo_discrepancy
         ) VALUES (
           $1,$2,'official_documents',$3,$4,$5,$6,$7,$8,$9,$10::date,
           $11,$12,$13,$14,$15,$16,$17,$18,$19::date,$20::date,
           $21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,1,$32,$33,
           'pending_verification',false,$34,$35,$36,$37::jsonb,
-          $38,$39,$40,$41,$42,$43::jsonb,$44,$45,$46,$47,$48::jsonb,$49::jsonb,$50
+          $38,$39,$40,$41,$42,$43::jsonb,$44,$45,$46,$47,$48::jsonb,$49::jsonb,$50,
+          $51::jsonb,$52::jsonb
         )`,
         [
           docId,
@@ -3433,7 +3582,7 @@ export class OfficeDataService implements OnModuleInit {
           principal.email,
           principal.id,
           JSON.stringify(extracted.metadata),
-          classification.classificationStatus,
+          effectiveClassificationStatus,
           classification.suggestedSection,
           classification.suggestedCategory,
           classification.suggestedSubcategory,
@@ -3442,12 +3591,12 @@ export class OfficeDataService implements OnModuleInit {
           classification.suggestedReportingPeriod,
           classification.suggestedSourceAuthority,
           classification.confidence,
-          classification.reason,
+          effectiveReason,
           JSON.stringify(classification.detectedGroups),
           JSON.stringify([
             {
               action: 'uploaded',
-              classificationStatus: classification.classificationStatus,
+              classificationStatus: effectiveClassificationStatus,
               section: storedSection,
               category: storedCategory,
               by: principal.email,
@@ -3455,6 +3604,8 @@ export class OfficeDataService implements OnModuleInit {
             },
           ]),
           initialLocationStatus,
+          JSON.stringify(resolvedGeo.geoIdentifiers),
+          geoDiscrepancy ? JSON.stringify(geoDiscrepancy) : null,
         ],
       );
 
@@ -3533,16 +3684,27 @@ export class OfficeDataService implements OnModuleInit {
         processingStatus: extracted.processingStatus,
         extractionStatus: extracted.extractionStatus,
         extractionError: extracted.extractionError,
-        classificationStatus: classification.classificationStatus,
+        classificationStatus: effectiveClassificationStatus,
         suggestedSection: classification.suggestedSection,
         suggestedCategory: classification.suggestedCategory,
         suggestedSubcategory: classification.suggestedSubcategory,
         suggestedTargetModule: classification.suggestedTargetModule,
-        suggestedLocation: classification.suggestedLocation as unknown as Record<string, unknown>,
+        suggestedLocation:
+          classification.suggestedLocation as unknown as Record<
+            string,
+            unknown
+          >,
         classificationConfidence: classification.confidence,
-        classificationReason: classification.reason,
+        classificationReason: effectiveReason,
         isMixedDocument: classification.isMixedDocument,
         detectedGroups: classification.detectedGroups,
+        locationAssignmentStatus: initialLocationStatus,
+        geoIdentifiers: resolvedGeo.geoIdentifiers as unknown as Record<
+          string,
+          unknown
+        >,
+        geoDiscrepancy: (geoDiscrepancy || undefined) as unknown as
+          Record<string, unknown> | undefined,
         duplicateChecksumWarning: existingDuplicate[0] || null,
         worksheetCount:
           typeof extracted.metadata.worksheetCount === 'number'
@@ -3591,12 +3753,9 @@ export class OfficeDataService implements OnModuleInit {
     await this.ensureReady();
     const canRestore = this.canRestoreDocuments(principal);
     const canConf = hasPermission(principal, 'office_data.confidential');
-    const allowAllWs =
-      principal.isSuperAdmin && query.workspaceId === 'all';
+    const allowAllWs = principal.isSuperAdmin && query.workspaceId === 'all';
     const targetWs =
-      principal.isSuperAdmin &&
-      query.workspaceId &&
-      query.workspaceId !== 'all'
+      principal.isSuperAdmin && query.workspaceId && query.workspaceId !== 'all'
         ? query.workspaceId.trim()
         : principal.workspaceId;
 
@@ -3688,7 +3847,9 @@ export class OfficeDataService implements OnModuleInit {
           `COALESCE(classification_status, 'categorized') IN ('uncategorized', 'category_suggested', 'review_required')`,
         );
       } else {
-        parts.push(`COALESCE(classification_status, 'categorized') = $${idx++}`);
+        parts.push(
+          `COALESCE(classification_status, 'categorized') = $${idx++}`,
+        );
         params.push(query.classificationStatus);
       }
     }
@@ -3799,7 +3960,7 @@ export class OfficeDataService implements OnModuleInit {
               classification_status, suggested_section, suggested_category, suggested_subcategory,
               suggested_target_module, suggested_location, suggested_reporting_period,
               suggested_source_authority, classification_confidence, classification_reason,
-              detected_groups, location_assignment_status,
+              detected_groups, location_assignment_status, geo_identifiers, geo_discrepancy,
               LEFT(COALESCE(extracted_text, ''), 600) AS extracted_preview
        FROM mediasphere.office_data_source_documents
        WHERE ${whereSql}
@@ -3844,10 +4005,8 @@ export class OfficeDataService implements OnModuleInit {
     const record = toCamelRecord(row, 'office_data_source_documents');
     const docWs = String(row.workspace_id);
     const fileType = String(row.file_type || '').toLowerCase();
-    const meta = ((row.metadata || {}) as Record<string, unknown>);
-    let worksheets: FlexibleWorksheetPreview[] = Array.isArray(
-      meta.worksheets,
-    )
+    const meta = (row.metadata || {}) as Record<string, unknown>;
+    let worksheets: FlexibleWorksheetPreview[] = Array.isArray(meta.worksheets)
       ? (meta.worksheets as FlexibleWorksheetPreview[])
       : [];
 
@@ -3894,13 +4053,15 @@ export class OfficeDataService implements OnModuleInit {
       [docWs, documentId],
     );
 
-    const links = await this.db.query(
-      `SELECT id, section, category, target_module, record_id, worksheet_name, page_number, notes, created_by, created_at
+    const links = await this.db
+      .query(
+        `SELECT id, section, category, target_module, record_id, worksheet_name, page_number, notes, created_by, created_at
        FROM mediasphere.office_data_document_links
        WHERE workspace_id = $1 AND document_id = $2
        ORDER BY created_at DESC`,
-      [docWs, documentId],
-    ).catch(() => []);
+        [docWs, documentId],
+      )
+      .catch(() => []);
 
     return {
       document: record,
@@ -3938,10 +4099,14 @@ export class OfficeDataService implements OnModuleInit {
       extractedText?: string | null;
       processingStatus?: string;
       changeSummary?: string;
+      strictGeo?: boolean | string;
     },
   ) {
     await this.ensureReady();
-    const existing = await this.findAuthorizedDocumentRow(principal, documentId);
+    const existing = await this.findAuthorizedDocumentRow(
+      principal,
+      documentId,
+    );
     if (Boolean(existing.is_deleted)) {
       throw new BadRequestException(
         'Cannot edit a deleted document. Restore it first.',
@@ -4010,6 +4175,10 @@ export class OfficeDataService implements OnModuleInit {
             : (existing.geographical_scope as string | null),
       },
       hierarchy,
+      {
+        requireExplicitScope: true,
+        requireStrictCascade: Boolean(body.strictGeo),
+      },
     );
     const nextAc = resolvedGeo.assemblyConstituency;
     const nextMandal = resolvedGeo.mandalOrMunicipality;
@@ -4103,15 +4272,17 @@ export class OfficeDataService implements OnModuleInit {
       : prevHistory;
 
     const explicitParlWide =
-      String(resolvedGeo.geographicalScope || '').trim().toLowerCase() ===
+      String(resolvedGeo.geographicalScope || '')
+        .trim()
+        .toLowerCase() ===
       WORKSPACE_FIXED_GEOGRAPHY.entireConstituencyLabel.toLowerCase();
     const nextLocStatus: LocationAssignmentStatus =
       nextAc || nextMandal || nextVillage
         ? 'assigned'
         : explicitParlWide
           ? 'parliamentary_wide'
-          : ((existing.location_assignment_status as LocationAssignmentStatus) ||
-              'unassigned');
+          : (existing.location_assignment_status as LocationAssignmentStatus) ||
+            'unassigned';
 
     await this.db.query(
       `UPDATE mediasphere.office_data_source_documents
@@ -4140,6 +4311,8 @@ export class OfficeDataService implements OnModuleInit {
            classification_status = 'categorized',
            classification_history = $25::jsonb,
            location_assignment_status = $26,
+           geo_identifiers = $27::jsonb,
+           geo_discrepancy = NULL,
            updated_at = now()
        WHERE workspace_id = $1 AND id = $2`,
       [
@@ -4169,6 +4342,7 @@ export class OfficeDataService implements OnModuleInit {
         nextVersion,
         JSON.stringify(nextHistory),
         nextLocStatus,
+        JSON.stringify(resolvedGeo.geoIdentifiers),
       ],
     );
 
@@ -4215,7 +4389,10 @@ export class OfficeDataService implements OnModuleInit {
     if (!file || !file.buffer?.length) {
       throw new BadRequestException('Select a replacement file to upload.');
     }
-    const existing = await this.findAuthorizedDocumentRow(principal, documentId);
+    const existing = await this.findAuthorizedDocumentRow(
+      principal,
+      documentId,
+    );
     if (Boolean(existing.is_deleted)) {
       throw new BadRequestException(
         'Cannot replace file on a deleted document. Restore it first.',
@@ -4269,7 +4446,9 @@ export class OfficeDataService implements OnModuleInit {
       existing.section ||
       'official_documents') as OfficeSectionId;
     const targetCategory = String(
-      existing.target_category || existing.document_category || 'supporting_document',
+      existing.target_category ||
+        existing.document_category ||
+        'supporting_document',
     );
     const extracted = await this.runFlexibleExtractionForFile({
       fileType: validated.fileType,
@@ -4336,7 +4515,8 @@ export class OfficeDataService implements OnModuleInit {
         processingStatus: extracted.processingStatus,
       },
       changeSummary:
-        notes?.trim() || `Replaced original file with ${safeName} (v${nextVersion})`,
+        notes?.trim() ||
+        `Replaced original file with ${safeName} (v${nextVersion})`,
       principal,
     });
 
@@ -4362,7 +4542,10 @@ export class OfficeDataService implements OnModuleInit {
     reason?: string,
   ) {
     await this.ensureReady();
-    const existing = await this.findAuthorizedDocumentRow(principal, documentId);
+    const existing = await this.findAuthorizedDocumentRow(
+      principal,
+      documentId,
+    );
     if (Boolean(existing.is_deleted)) {
       return { deleted: true, alreadyDeleted: true, documentId };
     }
@@ -4447,7 +4630,10 @@ export class OfficeDataService implements OnModuleInit {
         'Administrator permission required to restore deleted documents.',
       );
     }
-    const existing = await this.findAuthorizedDocumentRow(principal, documentId);
+    const existing = await this.findAuthorizedDocumentRow(
+      principal,
+      documentId,
+    );
     const docWs = String(existing.workspace_id);
 
     await this.db.query(
@@ -4513,7 +4699,9 @@ export class OfficeDataService implements OnModuleInit {
       [docWs, documentId, versionNumber],
     );
     if (!rows.length) {
-      throw new NotFoundException(`Document file version ${versionNumber} not found.`);
+      throw new NotFoundException(
+        `Document file version ${versionNumber} not found.`,
+      );
     }
     return {
       filename: safeFileName(rows[0].original_filename),
@@ -4721,7 +4909,10 @@ export class OfficeDataService implements OnModuleInit {
    */
   async queryVerifiedKnowledge(
     principal: AuthenticatedPrincipal,
-    query: Omit<OfficeRecordListQuery, 'verificationStatus' | 'includeArchived'>,
+    query: Omit<
+      OfficeRecordListQuery,
+      'verificationStatus' | 'includeArchived'
+    >,
   ) {
     const result = await this.listRecords(principal, {
       ...query,
@@ -4747,7 +4938,10 @@ export class OfficeDataService implements OnModuleInit {
         const hasOnlyDeletedSources =
           docLinks.length > 0 && docLinks.every((s) => s.doc_deleted === true);
         if (hasOnlyDeletedSources) return null;
-        return { ...row, sources: sources.filter((s) => s.doc_deleted !== true) };
+        return {
+          ...row,
+          sources: sources.filter((s) => s.doc_deleted !== true),
+        };
       }),
     );
 
@@ -5108,7 +5302,9 @@ export class OfficeDataService implements OnModuleInit {
             d.villageOrGp ?? null,
             d.wardOrSecretariat ?? null,
             d.geographicalCoverage ?? null,
-            JSON.stringify(Array.isArray(d.coveredVillages) ? d.coveredVillages : []),
+            JSON.stringify(
+              Array.isArray(d.coveredVillages) ? d.coveredVillages : [],
+            ),
             d.estimatedCostInr ?? null,
             d.sanctionedAmountInr ?? null,
             d.releasedAmountInr ?? null,
@@ -5203,7 +5399,9 @@ export class OfficeDataService implements OnModuleInit {
         return;
 
       case 'office_data_source_documents':
-        throw new BadRequestException('Documents must be created via document upload.');
+        throw new BadRequestException(
+          'Documents must be created via document upload.',
+        );
     }
   }
 
@@ -5459,7 +5657,9 @@ export class OfficeDataService implements OnModuleInit {
             d.villageOrGp ?? null,
             d.wardOrSecretariat ?? null,
             d.geographicalCoverage ?? null,
-            JSON.stringify(Array.isArray(d.coveredVillages) ? d.coveredVillages : []),
+            JSON.stringify(
+              Array.isArray(d.coveredVillages) ? d.coveredVillages : [],
+            ),
             d.estimatedCostInr ?? null,
             d.sanctionedAmountInr ?? null,
             d.releasedAmountInr ?? null,
@@ -5751,12 +5951,16 @@ export class OfficeDataService implements OnModuleInit {
         category: r.category ? String(r.category) : null,
         currentVersion: Number(r.current_version || 1),
         isArchived: Boolean(r.is_archived),
-        archivedAt: r.archived_at ? new Date(String(r.archived_at)).toISOString() : null,
+        archivedAt: r.archived_at
+          ? new Date(String(r.archived_at)).toISOString()
+          : null,
         createdBy: String(r.created_by),
         updatedBy: r.updated_by ? String(r.updated_by) : null,
         createdAt: new Date(String(r.created_at)).toISOString(),
         updatedAt: new Date(String(r.updated_at)).toISOString(),
-        fields: Array.isArray(r.fields) ? (r.fields as CustomTemplateFieldDef[]) : [],
+        fields: Array.isArray(r.fields)
+          ? (r.fields as CustomTemplateFieldDef[])
+          : [],
       })),
     };
   }
@@ -5787,14 +5991,17 @@ export class OfficeDataService implements OnModuleInit {
       description: String(v.description || ''),
       section: String(v.section),
       targetModule: v.target_module ? String(v.target_module) : null,
-      fields: Array.isArray(v.fields) ? (v.fields as CustomTemplateFieldDef[]) : [],
+      fields: Array.isArray(v.fields)
+        ? (v.fields as CustomTemplateFieldDef[])
+        : [],
       changeSummary: String(v.change_summary || ''),
       createdBy: String(v.created_by),
       createdAt: new Date(String(v.created_at)).toISOString(),
     }));
-    const current = versions.find(
-      (v) => v.versionNumber === Number(r.current_version || 1),
-    ) || versions[0];
+    const current =
+      versions.find(
+        (v) => v.versionNumber === Number(r.current_version || 1),
+      ) || versions[0];
     return {
       template: {
         id: String(r.id),
@@ -5847,7 +6054,9 @@ export class OfficeDataService implements OnModuleInit {
         templateId,
         principal.workspaceId,
         name.slice(0, 120),
-        String(body.description || '').trim().slice(0, 500),
+        String(body.description || '')
+          .trim()
+          .slice(0, 500),
         section,
         targetModule,
         body.category ? String(body.category).trim() : null,
@@ -5866,7 +6075,9 @@ export class OfficeDataService implements OnModuleInit {
         principal.workspaceId,
         templateId,
         name.slice(0, 120),
-        String(body.description || '').trim().slice(0, 500),
+        String(body.description || '')
+          .trim()
+          .slice(0, 500),
         section,
         targetModule,
         JSON.stringify(fields),
@@ -6070,22 +6281,30 @@ export class OfficeDataService implements OnModuleInit {
     }
     if (query.assemblyConstituency) {
       params.push(query.assemblyConstituency);
-      where.push(`lower(COALESCE(r.assembly_constituency,'')) = lower($${params.length})`);
+      where.push(
+        `lower(COALESCE(r.assembly_constituency,'')) = lower($${params.length})`,
+      );
     }
     if (query.mandalOrMunicipality) {
       params.push(query.mandalOrMunicipality);
-      where.push(`lower(COALESCE(r.mandal_or_municipality,'')) = lower($${params.length})`);
+      where.push(
+        `lower(COALESCE(r.mandal_or_municipality,'')) = lower($${params.length})`,
+      );
     }
     if (query.villageOrGp) {
       params.push(query.villageOrGp);
-      where.push(`lower(COALESCE(r.village_or_gp,'')) = lower($${params.length})`);
+      where.push(
+        `lower(COALESCE(r.village_or_gp,'')) = lower($${params.length})`,
+      );
     }
     if (!hasPermission(principal, 'office_data.confidential')) {
       where.push('r.is_confidential = false');
     }
     if (query.q) {
       params.push(`%${query.q.trim()}%`);
-      where.push(`(r.values::text ILIKE $${params.length} OR COALESCE(t.name,'') ILIKE $${params.length})`);
+      where.push(
+        `(r.values::text ILIKE $${params.length} OR COALESCE(t.name,'') ILIKE $${params.length})`,
+      );
     }
 
     const rows = await this.db.query<Record<string, unknown>>(
@@ -6123,7 +6342,9 @@ export class OfficeDataService implements OnModuleInit {
       templateVersion: Number(r.template_version || 1),
       section: String(r.section),
       targetModule: r.target_module ? String(r.target_module) : null,
-      canonicalRecordId: r.canonical_record_id ? String(r.canonical_record_id) : null,
+      canonicalRecordId: r.canonical_record_id
+        ? String(r.canonical_record_id)
+        : null,
       values: (r.values || {}) as Record<string, unknown>,
       fields: Array.isArray(r.version_fields) ? r.version_fields : [],
       state: r.state ?? null,
@@ -6133,8 +6354,12 @@ export class OfficeDataService implements OnModuleInit {
       mandalOrMunicipality: r.mandal_or_municipality ?? null,
       villageOrGp: r.village_or_gp ?? null,
       wardOrSecretariat: r.ward_or_secretariat ?? null,
-      sourceDocumentId: r.source_document_id ? String(r.source_document_id) : null,
-      verificationStatus: String(r.verification_status || 'pending_verification'),
+      sourceDocumentId: r.source_document_id
+        ? String(r.source_document_id)
+        : null,
+      verificationStatus: String(
+        r.verification_status || 'pending_verification',
+      ),
       isConfidential: Boolean(r.is_confidential),
       isArchived: Boolean(r.is_archived),
       createdBy: String(r.created_by),
@@ -6168,7 +6393,10 @@ export class OfficeDataService implements OnModuleInit {
     },
   ) {
     await this.ensureReady();
-    const { template } = await this.getCustomTemplate(principal, body.templateId);
+    const { template } = await this.getCustomTemplate(
+      principal,
+      body.templateId,
+    );
     const { values, errors } = validateCustomRecordValues(
       template.fields,
       body.values || {},
@@ -6178,16 +6406,27 @@ export class OfficeDataService implements OnModuleInit {
     }
 
     const hierarchy = await this.getHierarchy(principal.workspaceId);
-    const resolvedGeo = resolveAndValidateWorkspaceGeography(body, hierarchy);
+    const resolvedGeo = resolveAndValidateWorkspaceGeography(body, hierarchy, {
+      requireExplicitScope: true,
+      requireStrictCascade: Boolean(
+        (body as { strictGeo?: boolean }).strictGeo,
+      ),
+    });
 
     const recordId = randomUUID();
     let canonicalRecordId: string | null = null;
 
     if (
       template.targetModule &&
-      ['grievances', 'projects', 'events', 'followups', 'schedules', 'visits', 'birthdays'].includes(
-        template.targetModule,
-      )
+      [
+        'grievances',
+        'projects',
+        'events',
+        'followups',
+        'schedules',
+        'visits',
+        'birthdays',
+      ].includes(template.targetModule)
     ) {
       const mapped: Record<string, unknown> = {
         state: resolvedGeo.state,
@@ -6223,7 +6462,11 @@ export class OfficeDataService implements OnModuleInit {
           customValues: values,
         },
       });
-      if (imported.failed.length > 0 && imported.imported === 0 && imported.duplicates === 0) {
+      if (
+        imported.failed.length > 0 &&
+        imported.imported === 0 &&
+        imported.duplicates === 0
+      ) {
         throw new BadRequestException(imported.failed[0].reason);
       }
       canonicalRecordId = imported.createdIds[0] || null;
@@ -6234,8 +6477,8 @@ export class OfficeDataService implements OnModuleInit {
         id, workspace_id, template_id, template_version, section, target_module,
         canonical_record_id, values, state, district, parliamentary_constituency,
         assembly_constituency, mandal_or_municipality, village_or_gp, ward_or_secretariat,
-        source_document_id, is_confidential, created_by, created_by_user_id, updated_by
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$18)`,
+        geo_identifiers, source_document_id, is_confidential, created_by, created_by_user_id, updated_by
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18,$19,$20,$19)`,
       [
         recordId,
         principal.workspaceId,
@@ -6252,6 +6495,7 @@ export class OfficeDataService implements OnModuleInit {
         resolvedGeo.mandalOrMunicipality,
         resolvedGeo.villageOrGp,
         resolvedGeo.wardOrSecretariat,
+        JSON.stringify(resolvedGeo.geoIdentifiers),
         body.sourceDocumentId || null,
         Boolean(body.isConfidential),
         principal.email,
@@ -6316,7 +6560,8 @@ export class OfficeDataService implements OnModuleInit {
       {
         state: existing.state as string | null,
         district: existing.district as string | null,
-        parliamentaryConstituency: existing.parliamentary_constituency as string | null,
+        parliamentaryConstituency: existing.parliamentary_constituency as
+          string | null,
         assemblyConstituency:
           body.assemblyConstituency !== undefined
             ? body.assemblyConstituency
@@ -6450,16 +6695,29 @@ export class OfficeDataService implements OnModuleInit {
       for (let i = 0; i < rows.length; i++) {
         const row = rows[i];
         const name = pick(row, ['name', 'fullname', 'contactname']);
-        const phoneRaw = pick(row, ['phone', 'whatsapp', 'mobile', 'contactnumber', 'number']);
+        const phoneRaw = pick(row, [
+          'phone',
+          'whatsapp',
+          'mobile',
+          'contactnumber',
+          'number',
+        ]);
         if (!name || !phoneRaw) {
-          failed.push({ row: i + 1, reason: 'Name and WhatsApp/phone number are required.' });
+          failed.push({
+            row: i + 1,
+            reason: 'Name and WhatsApp/phone number are required.',
+          });
           continue;
         }
         let phone = '';
         try {
           phone = normalizeContactPhone(phoneRaw);
         } catch (err) {
-          failed.push({ row: i + 1, reason: err instanceof Error ? err.message : 'Invalid phone number.' });
+          failed.push({
+            row: i + 1,
+            reason:
+              err instanceof Error ? err.message : 'Invalid phone number.',
+          });
           continue;
         }
         if (seenPhones.has(phone)) {
@@ -6475,18 +6733,34 @@ export class OfficeDataService implements OnModuleInit {
             birthday = parsed.birthday;
             birthYear = parsed.birthYear;
           } catch (err) {
-            failed.push({ row: i + 1, reason: err instanceof Error ? err.message : 'Invalid birthday format.' });
+            failed.push({
+              row: i + 1,
+              reason:
+                err instanceof Error ? err.message : 'Invalid birthday format.',
+            });
             continue;
           }
         }
-        const lang = pick(row, ['language', 'lang']).toLowerCase().startsWith('te') ? 'te' : 'en';
+        const lang = pick(row, ['language', 'lang'])
+          .toLowerCase()
+          .startsWith('te')
+          ? 'te'
+          : 'en';
         const ins = await coll.insertOne({
           name: name.slice(0, 80),
           phone,
           birthday,
           birthYear,
-          place: pick(row, ['place', 'village', 'mandal', 'constituency']).slice(0, 120),
-          designation: pick(row, ['designation', 'role', 'title']).slice(0, 120),
+          place: pick(row, [
+            'place',
+            'village',
+            'mandal',
+            'constituency',
+          ]).slice(0, 120),
+          designation: pick(row, ['designation', 'role', 'title']).slice(
+            0,
+            120,
+          ),
           notes: pick(row, ['notes', 'remarks']).slice(0, 500),
           language: lang,
           createdAt: now,
@@ -6501,13 +6775,27 @@ export class OfficeDataService implements OnModuleInit {
         createdIds.push(String(ins.insertedId));
         imported += 1;
       }
-      await this.recordAudit(principal, 'module_import.birthdays', 'birthday_contacts', undefined, {
+      await this.recordAudit(
+        principal,
+        'module_import.birthdays',
+        'birthday_contacts',
+        undefined,
+        {
+          imported,
+          duplicates,
+          failed: failed.length,
+          sourceDocumentId: body.sourceDocumentId || null,
+        },
+      );
+      return {
+        targetModule: target,
+        total: rows.length,
         imported,
         duplicates,
-        failed: failed.length,
-        sourceDocumentId: body.sourceDocumentId || null,
-      });
-      return { targetModule: target, total: rows.length, imported, duplicates, conflicts, createdIds, failed };
+        conflicts,
+        createdIds,
+        failed,
+      };
     }
 
     const coll = this.db.collection('jv_records');
@@ -6521,17 +6809,47 @@ export class OfficeDataService implements OnModuleInit {
 
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
-      const title = pick(row, ['title', 'projectname', 'workname', 'subject', 'fullname', 'name', 'purpose']);
-      const fullName = pick(row, ['fullname', 'applicantname', 'beneficiaryname', 'name']) || title;
+      const title = pick(row, [
+        'title',
+        'projectname',
+        'workname',
+        'subject',
+        'fullname',
+        'name',
+        'purpose',
+      ]);
+      const fullName =
+        pick(row, ['fullname', 'applicantname', 'beneficiaryname', 'name']) ||
+        title;
       const village = pick(row, ['village', 'villageorgp', 'place']);
       const mandal = pick(row, ['mandal', 'mandalormunicipality']);
-      const assemblyConstituency = pick(row, ['assemblyconstituency', 'assembly', 'constituency']);
-      const srNumber = pick(row, ['srnumber', 'serial', 'sno', 'workid', 'officialworkid']);
-      const detail = pick(row, ['detail', 'issuedetail', 'description', 'remarks', 'actiontobetaken']);
+      const assemblyConstituency = pick(row, [
+        'assemblyconstituency',
+        'assembly',
+        'constituency',
+      ]);
+      const srNumber = pick(row, [
+        'srnumber',
+        'serial',
+        'sno',
+        'workid',
+        'officialworkid',
+      ]);
+      const detail = pick(row, [
+        'detail',
+        'issuedetail',
+        'description',
+        'remarks',
+        'actiontobetaken',
+      ]);
       const place = pick(row, ['place', 'venue']) || village || mandal;
-      const visitDate = normalizeOfficeDate(pick(row, ['visitdate', 'date', 'dateofvisit', 'sanctiondate'])).value || now.slice(0, 10);
+      const visitDate =
+        normalizeOfficeDate(
+          pick(row, ['visitdate', 'date', 'dateofvisit', 'sanctiondate']),
+        ).value || now.slice(0, 10);
       const visitTime = pick(row, ['visittime', 'time']);
-      const status = pick(row, ['resolutionstatus', 'projectstatus', 'status']) || 'Pending';
+      const status =
+        pick(row, ['resolutionstatus', 'projectstatus', 'status']) || 'Pending';
 
       if (!title && !fullName) {
         failed.push({ row: i + 1, reason: 'Title or name is required.' });
@@ -6542,9 +6860,15 @@ export class OfficeDataService implements OnModuleInit {
         const dup = wsExisting.find(
           (r) =>
             (srNumber && String(r.srNumber || '').trim() === srNumber) ||
-            (String(r.fullName || '').trim().toLowerCase() === fullName.toLowerCase() &&
-              String(r.village || '').trim().toLowerCase() === village.toLowerCase() &&
-              String(r.title || '').trim().toLowerCase() === (title || fullName).toLowerCase()),
+            (String(r.fullName || '')
+              .trim()
+              .toLowerCase() === fullName.toLowerCase() &&
+              String(r.village || '')
+                .trim()
+                .toLowerCase() === village.toLowerCase() &&
+              String(r.title || '')
+                .trim()
+                .toLowerCase() === (title || fullName).toLowerCase()),
         );
         if (dup) {
           duplicates += 1;
@@ -6553,13 +6877,26 @@ export class OfficeDataService implements OnModuleInit {
       } else if (target === 'projects') {
         const dup = wsExisting.find(
           (r) =>
-            String(r.title || '').trim().toLowerCase() === (title || fullName).toLowerCase() &&
-            String(r.village || '').trim().toLowerCase() === village.toLowerCase(),
+            String(r.title || '')
+              .trim()
+              .toLowerCase() === (title || fullName).toLowerCase() &&
+            String(r.village || '')
+              .trim()
+              .toLowerCase() === village.toLowerCase(),
         );
         if (dup) {
-          const incomingAmount = pick(row, ['sanctionedamount', 'sanctionedamountinr', 'amount', 'estimatedcost']);
+          const incomingAmount = pick(row, [
+            'sanctionedamount',
+            'sanctionedamountinr',
+            'amount',
+            'estimatedcost',
+          ]);
           const existingAmount = String(dup.sanctionedAmount || '');
-          if (incomingAmount && existingAmount && incomingAmount !== existingAmount) {
+          if (
+            incomingAmount &&
+            existingAmount &&
+            incomingAmount !== existingAmount
+          ) {
             conflicts += 1;
             failed.push({
               row: i + 1,
@@ -6574,8 +6911,12 @@ export class OfficeDataService implements OnModuleInit {
         const dup = wsExisting.find(
           (r) =>
             String(r.visitDate || '').slice(0, 10) === visitDate &&
-            String(r.place || '').trim().toLowerCase() === place.toLowerCase() &&
-            String(r.title || '').trim().toLowerCase() === (title || fullName).toLowerCase(),
+            String(r.place || '')
+              .trim()
+              .toLowerCase() === place.toLowerCase() &&
+            String(r.title || '')
+              .trim()
+              .toLowerCase() === (title || fullName).toLowerCase(),
         );
         if (dup) {
           duplicates += 1;
@@ -6583,7 +6924,13 @@ export class OfficeDataService implements OnModuleInit {
         }
       }
 
-      const categoryVal = pick(row, ['category', 'categories', 'benefitkind', 'scheme', 'schemename']);
+      const categoryVal = pick(row, [
+        'category',
+        'categories',
+        'benefitkind',
+        'scheme',
+        'schemename',
+      ]);
       const doc: Record<string, unknown> = {
         section: target,
         workspaceId: principal.workspaceId,
@@ -6595,22 +6942,50 @@ export class OfficeDataService implements OnModuleInit {
         createdByUserId: principal.id,
         fullName: fullName.slice(0, 120),
         srNumber: srNumber.slice(0, 40),
-        contactNumber: pick(row, ['contactnumber', 'phone', 'mobile']).slice(0, 20),
+        contactNumber: pick(row, ['contactnumber', 'phone', 'mobile']).slice(
+          0,
+          20,
+        ),
         address: pick(row, ['address']).slice(0, 300),
         email: pick(row, ['email']).slice(0, 120),
         village: village.slice(0, 80),
         mandal: mandal.slice(0, 80),
-        division: (pick(row, ['division', 'district']) || WORKSPACE_FIXED_GEOGRAPHY.district).slice(0, 80),
+        division: (
+          pick(row, ['division', 'district']) ||
+          WORKSPACE_FIXED_GEOGRAPHY.district
+        ).slice(0, 80),
         state: WORKSPACE_FIXED_GEOGRAPHY.state,
-        parliamentaryConstituency: WORKSPACE_FIXED_GEOGRAPHY.parliamentaryConstituency,
+        parliamentaryConstituency:
+          WORKSPACE_FIXED_GEOGRAPHY.parliamentaryConstituency,
         assemblyConstituency: assemblyConstituency.slice(0, 80),
-        followUpDepartment: pick(row, ['department', 'followupdepartment', 'responsibledepartment']).slice(0, 120),
-        assignedOfficer: pick(row, ['assignedofficer', 'executingagency', 'officer']).slice(0, 120),
-        assignedOfficerPhone: pick(row, ['assignedofficerphone', 'officerphone']).slice(0, 40),
-        sanctionedAmount: pick(row, ['sanctionedamount', 'sanctionedamountinr', 'amount']),
+        followUpDepartment: pick(row, [
+          'department',
+          'followupdepartment',
+          'responsibledepartment',
+        ]).slice(0, 120),
+        assignedOfficer: pick(row, [
+          'assignedofficer',
+          'executingagency',
+          'officer',
+        ]).slice(0, 120),
+        assignedOfficerPhone: pick(row, [
+          'assignedofficerphone',
+          'officerphone',
+        ]).slice(0, 40),
+        sanctionedAmount: pick(row, [
+          'sanctionedamount',
+          'sanctionedamountinr',
+          'amount',
+        ]),
         expenditure: pick(row, ['expenditure', 'expenditureinr', 'spent']),
-        fundingSource: pick(row, ['fundingauthority', 'fundingsource', 'scheme']),
-        deadline: normalizeOfficeDate(pick(row, ['deadline', 'expectedcompletiondate'])).value || '',
+        fundingSource: pick(row, [
+          'fundingauthority',
+          'fundingsource',
+          'scheme',
+        ]),
+        deadline:
+          normalizeOfficeDate(pick(row, ['deadline', 'expectedcompletiondate']))
+            .value || '',
         place: place.slice(0, 120),
         visitDate,
         visitTime: visitTime.slice(0, 40),
@@ -6635,13 +7010,19 @@ export class OfficeDataService implements OnModuleInit {
       imported += 1;
     }
 
-    await this.recordAudit(principal, `module_import.${target}`, 'jv_records', undefined, {
-      imported,
-      duplicates,
-      conflicts,
-      failed: failed.length,
-      sourceDocumentId: body.sourceDocumentId || null,
-    });
+    await this.recordAudit(
+      principal,
+      `module_import.${target}`,
+      'jv_records',
+      undefined,
+      {
+        imported,
+        duplicates,
+        conflicts,
+        failed: failed.length,
+        sourceDocumentId: body.sourceDocumentId || null,
+      },
+    );
 
     return {
       targetModule: target,
@@ -6666,54 +7047,76 @@ export class OfficeDataService implements OnModuleInit {
       docCount,
       customTplCount,
     ] = await Promise.all([
-      this.db.query<{ cnt: number }>(
-        `SELECT count(*)::int AS cnt FROM mediasphere.office_data_location_profiles WHERE workspace_id=$1 AND is_archived=false`,
-        [ws],
-      ).catch(() => [{ cnt: 0 }]),
-      this.db.query<{ cnt: number }>(
-        `SELECT count(*)::int AS cnt FROM mediasphere.office_data_people_directory WHERE workspace_id=$1 AND is_archived=false`,
-        [ws],
-      ).catch(() => [{ cnt: 0 }]),
-      this.db.query<{
-        cnt: number;
-        beneficiaries: string;
-        sanctioned: string;
-        released: string;
-        expenditure: string;
-      }>(
-        `SELECT count(*)::int AS cnt,
+      this.db
+        .query<{ cnt: number }>(
+          `SELECT count(*)::int AS cnt FROM mediasphere.office_data_location_profiles WHERE workspace_id=$1 AND is_archived=false`,
+          [ws],
+        )
+        .catch(() => [{ cnt: 0 }]),
+      this.db
+        .query<{ cnt: number }>(
+          `SELECT count(*)::int AS cnt FROM mediasphere.office_data_people_directory WHERE workspace_id=$1 AND is_archived=false`,
+          [ws],
+        )
+        .catch(() => [{ cnt: 0 }]),
+      this.db
+        .query<{
+          cnt: number;
+          beneficiaries: string;
+          sanctioned: string;
+          released: string;
+          expenditure: string;
+        }>(
+          `SELECT count(*)::int AS cnt,
                 COALESCE(SUM(aggregate_beneficiary_count), 0)::text AS beneficiaries,
                 COALESCE(SUM(sanctioned_amount_inr), 0)::text AS sanctioned,
                 COALESCE(SUM(released_amount_inr), 0)::text AS released,
                 COALESCE(SUM(expenditure_amount_inr), 0)::text AS expenditure
          FROM mediasphere.office_data_welfare_financials
          WHERE workspace_id=$1 AND is_archived=false`,
-        [ws],
-      ).catch(() => [{ cnt: 0, beneficiaries: '0', sanctioned: '0', released: '0', expenditure: '0' }]),
-      this.db.query<{
-        cnt: number;
-        sanctioned: string;
-        expenditure: string;
-      }>(
-        `SELECT count(*)::int AS cnt,
+          [ws],
+        )
+        .catch(() => [
+          {
+            cnt: 0,
+            beneficiaries: '0',
+            sanctioned: '0',
+            released: '0',
+            expenditure: '0',
+          },
+        ]),
+      this.db
+        .query<{
+          cnt: number;
+          sanctioned: string;
+          expenditure: string;
+        }>(
+          `SELECT count(*)::int AS cnt,
                 COALESCE(SUM(sanctioned_amount_inr), 0)::text AS sanctioned,
                 COALESCE(SUM(expenditure_inr), 0)::text AS expenditure
          FROM mediasphere.office_data_development_projects
          WHERE workspace_id=$1 AND is_archived=false`,
-        [ws],
-      ).catch(() => [{ cnt: 0, sanctioned: '0', expenditure: '0' }]),
-      this.db.query<{ cnt: number }>(
-        `SELECT count(*)::int AS cnt FROM mediasphere.office_data_activities WHERE workspace_id=$1 AND is_archived=false`,
-        [ws],
-      ).catch(() => [{ cnt: 0 }]),
-      this.db.query<{ cnt: number }>(
-        `SELECT count(*)::int AS cnt FROM mediasphere.office_data_source_documents WHERE workspace_id=$1 AND COALESCE(is_deleted,false)=false AND is_archived=false`,
-        [ws],
-      ).catch(() => [{ cnt: 0 }]),
-      this.db.query<{ cnt: number }>(
-        `SELECT count(*)::int AS cnt FROM mediasphere.office_data_custom_templates WHERE workspace_id=$1 AND is_archived=false`,
-        [ws],
-      ).catch(() => [{ cnt: 0 }]),
+          [ws],
+        )
+        .catch(() => [{ cnt: 0, sanctioned: '0', expenditure: '0' }]),
+      this.db
+        .query<{ cnt: number }>(
+          `SELECT count(*)::int AS cnt FROM mediasphere.office_data_activities WHERE workspace_id=$1 AND is_archived=false`,
+          [ws],
+        )
+        .catch(() => [{ cnt: 0 }]),
+      this.db
+        .query<{ cnt: number }>(
+          `SELECT count(*)::int AS cnt FROM mediasphere.office_data_source_documents WHERE workspace_id=$1 AND COALESCE(is_deleted,false)=false AND is_archived=false`,
+          [ws],
+        )
+        .catch(() => [{ cnt: 0 }]),
+      this.db
+        .query<{ cnt: number }>(
+          `SELECT count(*)::int AS cnt FROM mediasphere.office_data_custom_templates WHERE workspace_id=$1 AND is_archived=false`,
+          [ws],
+        )
+        .catch(() => [{ cnt: 0 }]),
     ]);
 
     return {
@@ -6737,7 +7140,9 @@ export class OfficeDataService implements OnModuleInit {
     await this.ensureReady();
     const ws = principal.workspaceId;
     const canConf = hasPermission(principal, 'office_data.confidential');
-    const confClause = canConf ? '' : 'AND COALESCE(is_confidential, false) = false';
+    const confClause = canConf
+      ? ''
+      : 'AND COALESCE(is_confidential, false) = false';
 
     const [docStatsRows, sectionDocRows, summary, customRecRows, tplRows] =
       await Promise.all([
@@ -6809,7 +7214,13 @@ export class OfficeDataService implements OnModuleInit {
 
     const bySection: Record<
       string,
-      { documents: number; records: number; verified: number; customRecords: number; templates: number }
+      {
+        documents: number;
+        records: number;
+        verified: number;
+        customRecords: number;
+        templates: number;
+      }
     > = {};
     for (const sec of OFFICE_DATA_SECTIONS) {
       const sSum = summary.sections[sec.id] || { total: 0, verified: 0 };
@@ -6825,7 +7236,8 @@ export class OfficeDataService implements OnModuleInit {
       if (bySection[r.sec]) bySection[r.sec].documents += Number(r.cnt) || 0;
     }
     for (const r of customRecRows) {
-      if (bySection[r.sec]) bySection[r.sec].customRecords += Number(r.cnt) || 0;
+      if (bySection[r.sec])
+        bySection[r.sec].customRecords += Number(r.cnt) || 0;
     }
     for (const r of tplRows) {
       if (bySection[r.sec]) bySection[r.sec].templates += Number(r.cnt) || 0;
@@ -6875,7 +7287,10 @@ export class OfficeDataService implements OnModuleInit {
     },
   ) {
     await this.ensureReady();
-    const existing = await this.findAuthorizedDocumentRow(principal, documentId);
+    const existing = await this.findAuthorizedDocumentRow(
+      principal,
+      documentId,
+    );
     if (Boolean(existing.is_deleted)) {
       throw new BadRequestException('Cannot review a deleted document.');
     }
@@ -6918,7 +7333,8 @@ export class OfficeDataService implements OnModuleInit {
     const nextCategory = getCategoryOrThrow(nextSection, rawCat).id;
 
     const hierarchy = await this.getHierarchy(principal.workspaceId);
-    const explicitParlWide = body.locationAssignmentStatus === 'parliamentary_wide';
+    const explicitParlWide =
+      body.locationAssignmentStatus === 'parliamentary_wide';
     const explicitUnassigned = body.locationAssignmentStatus === 'unassigned';
 
     const geoInput = explicitUnassigned
@@ -6956,7 +7372,10 @@ export class OfficeDataService implements OnModuleInit {
             : undefined,
         };
 
-    const resolvedGeo = resolveAndValidateWorkspaceGeography(geoInput, hierarchy);
+    const resolvedGeo = resolveAndValidateWorkspaceGeography(
+      geoInput,
+      hierarchy,
+    );
     const nextLocStatus: LocationAssignmentStatus = explicitUnassigned
       ? 'unassigned'
       : resolvedGeo.assemblyConstituency ||
@@ -6965,8 +7384,17 @@ export class OfficeDataService implements OnModuleInit {
         ? 'assigned'
         : explicitParlWide
           ? 'parliamentary_wide'
-          : ((existing.location_assignment_status as LocationAssignmentStatus) ||
-              'unassigned');
+          : (existing.location_assignment_status as LocationAssignmentStatus) ||
+            'unassigned';
+
+    if (
+      (action === 'confirm' || action === 'reclassify') &&
+      nextLocStatus === 'unassigned'
+    ) {
+      throw new BadRequestException(
+        'Please confirm a valid geographical scope (specific location or Entire Parliamentary Constituency) before approving.',
+      );
+    }
 
     const nextClassStatus: ClassificationStatus =
       action === 'leave_uncategorized' ? 'uncategorized' : 'categorized';
@@ -7008,6 +7436,8 @@ export class OfficeDataService implements OnModuleInit {
            classification_status = $16,
            classification_history = $17::jsonb,
            document_version = $18,
+           geo_identifiers = $19::jsonb,
+           geo_discrepancy = CASE WHEN $16 = 'categorized' THEN NULL ELSE geo_discrepancy END,
            updated_at = now()
        WHERE workspace_id = $1 AND id = $2`,
       [
@@ -7033,6 +7463,7 @@ export class OfficeDataService implements OnModuleInit {
         nextClassStatus,
         JSON.stringify(nextHistory),
         nextVersion,
+        JSON.stringify(resolvedGeo.geoIdentifiers),
       ],
     );
 
@@ -7080,10 +7511,7 @@ export class OfficeDataService implements OnModuleInit {
     body: {
       documentIds: string[];
       action:
-        | 'assign_category'
-        | 'assign_location'
-        | 'confirm_suggested'
-        | 'archive';
+        'assign_category' | 'assign_location' | 'confirm_suggested' | 'archive';
       targetSection?: OfficeSectionId;
       targetCategory?: string;
       assemblyConstituency?: string | null;

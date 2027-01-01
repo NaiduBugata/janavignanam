@@ -3,15 +3,45 @@ import { ChevronDown, MapPin, RotateCcw, Search } from "lucide-react";
 import type { GeoFilterValue, OfficeDataCatalog } from "./officeDataTypes";
 import { emptyGeoFilter } from "./officeDataTypes";
 
+export const ENTIRE_PC_VALUE = "Entire Parliamentary Constituency";
+export const ENTIRE_AC_VALUE = "Entire Assembly Constituency";
+export const ALL_VILLAGES_VALUE = "All Villages";
+
+export function validateMandatoryGeoSelection(
+  geo: GeoFilterValue,
+): string | null {
+  const ac = (geo.assemblyConstituency || "").trim();
+  if (!ac) {
+    return "Please select an assembly constituency.";
+  }
+  if (ac === ENTIRE_PC_VALUE) {
+    return null;
+  }
+  const mandal = (geo.mandalOrMunicipality || "").trim();
+  if (!mandal) {
+    return "Please select a mandal or municipality.";
+  }
+  if (mandal === ENTIRE_AC_VALUE) {
+    return null;
+  }
+  const village = (geo.villageOrGp || geo.wardOrSecretariat || "").trim();
+  if (!village) {
+    return "Please select a village or applicable geographical scope.";
+  }
+  return null;
+}
+
 interface GeoCascadeFilterProps {
   geography: OfficeDataCatalog["geography"];
   value: GeoFilterValue;
   onChange: (next: GeoFilterValue) => void;
-  /** "select" = upload/manual entry (AC defaults to Entire Parliamentary Constituency); "filter" = list/search filter (defaults to All Constituencies) */
+  /** "select" = upload/manual entry (mandatory explicit selection); "filter" = list/search filter */
   mode?: "select" | "filter";
   compact?: boolean;
   hideHeaderLabel?: boolean;
   showVillage?: boolean;
+  required?: boolean;
+  validationError?: string | null;
 }
 
 const selectCls =
@@ -24,6 +54,7 @@ function SearchableOptionSelect({
   emptyLabel,
   disabled,
   disabledPlaceholder,
+  required,
   onChange,
 }: {
   label: string;
@@ -32,6 +63,7 @@ function SearchableOptionSelect({
   emptyLabel: string;
   disabled?: boolean;
   disabledPlaceholder?: string;
+  required?: boolean;
   onChange: (val: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -62,6 +94,7 @@ function SearchableOptionSelect({
       <div>
         <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
           {label}
+          {required && <span className="ml-0.5 text-destructive">*</span>}
         </label>
         <select
           aria-label={label}
@@ -92,6 +125,7 @@ function SearchableOptionSelect({
     <div ref={containerRef} className="relative">
       <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
         {label}
+        {required && <span className="ml-0.5 text-destructive">*</span>}
       </label>
       <button
         type="button"
@@ -180,13 +214,15 @@ export function GeoCascadeFilter({
   compact = false,
   hideHeaderLabel = false,
   showVillage: propsShowVillage = true,
+  required,
+  validationError,
 }: GeoCascadeFilterProps) {
+  const isRequired = required ?? mode === "select";
   const fixedLabel =
     geography.fixedScope?.label ||
     "Narasaraopet Parliamentary Constituency, Andhra Pradesh";
   const entireLabel =
-    geography.fixedScope?.entireConstituencyLabel ||
-    "Entire Parliamentary Constituency";
+    geography.fixedScope?.entireConstituencyLabel || ENTIRE_PC_VALUE;
 
   const constituencies = useMemo(
     () => geography.constituencies || [],
@@ -196,27 +232,32 @@ export function GeoCascadeFilter({
   const normalizeKey = (v: string) =>
     v.trim().toLowerCase().replace(/sattenapalli/g, "sattenapalle");
 
-  const selectedAc = constituencies.find(
-    (c) => normalizeKey(c.name) === normalizeKey(value.assemblyConstituency),
-  );
+  const isEntirePcSelected =
+    normalizeKey(value.assemblyConstituency) === normalizeKey(entireLabel) ||
+    normalizeKey(value.assemblyConstituency) === normalizeKey(ENTIRE_PC_VALUE);
+
+  const selectedAc = isEntirePcSelected
+    ? undefined
+    : constituencies.find(
+        (c) => normalizeKey(c.name) === normalizeKey(value.assemblyConstituency),
+      );
 
   const mandals = useMemo(() => {
     if (selectedAc) return selectedAc.mandals;
-    if (mode === "filter") return constituencies.flatMap((c) => c.mandals);
+    if (mode === "filter" && !isEntirePcSelected) {
+      return constituencies.flatMap((c) => c.mandals);
+    }
     return [];
-  }, [selectedAc, mode, constituencies]);
+  }, [selectedAc, mode, isEntirePcSelected, constituencies]);
 
-  const selectedMandal = mandals.find(
-    (m) => normalizeKey(m.name) === normalizeKey(value.mandalOrMunicipality),
-  );
+  const isEntireAcSelected =
+    normalizeKey(value.mandalOrMunicipality) === normalizeKey(ENTIRE_AC_VALUE);
 
-  const lowerLevelOptions = useMemo(() => {
-    if (!selectedMandal) return [];
-    const items = selectedMandal.wards?.length
-      ? selectedMandal.wards
-      : selectedMandal.villages || [];
-    return items.map((v) => ({ value: v, label: v }));
-  }, [selectedMandal]);
+  const selectedMandal = isEntireAcSelected
+    ? undefined
+    : mandals.find(
+        (m) => normalizeKey(m.name) === normalizeKey(value.mandalOrMunicipality),
+      );
 
   const isUrban = Boolean(
     selectedMandal &&
@@ -225,17 +266,42 @@ export function GeoCascadeFilter({
         selectedMandal.wards?.length),
   );
 
-  const mandalOptions = useMemo(
-    () =>
-      mandals.map((m) => ({
-        value: m.name,
-        label:
-          m.kind === "municipality" || m.kind === "nagar_panchayat"
-            ? `${m.name}`
-            : `${m.name} Mandal`,
-      })),
-    [mandals],
-  );
+  const lowerLevelOptions = useMemo(() => {
+    if (!selectedMandal) return [];
+    const items = selectedMandal.wards?.length
+      ? selectedMandal.wards
+      : selectedMandal.villages || [];
+    const mapped = items.map((v) => ({ value: v, label: v }));
+    if (mode === "select") {
+      return [
+        {
+          value: ALL_VILLAGES_VALUE,
+          label: isUrban
+            ? "All Wards within selected Municipality"
+            : "All Villages within selected Mandal",
+        },
+        ...mapped,
+      ];
+    }
+    return mapped;
+  }, [selectedMandal, mode, isUrban]);
+
+  const mandalOptions = useMemo(() => {
+    const mapped = mandals.map((m) => ({
+      value: m.name,
+      label:
+        m.kind === "municipality" || m.kind === "nagar_panchayat"
+          ? `${m.name}`
+          : `${m.name} Mandal`,
+    }));
+    if (mode === "select" && selectedAc) {
+      return [
+        { value: ENTIRE_AC_VALUE, label: "Entire Assembly Constituency" },
+        ...mapped,
+      ];
+    }
+    return mapped;
+  }, [mandals, mode, selectedAc]);
 
   const hasSelection = Boolean(
     value.assemblyConstituency ||
@@ -246,6 +312,9 @@ export function GeoCascadeFilter({
   const resetCascade = () =>
     onChange({
       ...emptyGeoFilter,
+      state: geography.fixedScope?.state || "Andhra Pradesh",
+      parliamentaryConstituency:
+        geography.fixedScope?.parliamentaryConstituency || "Narasaraopet",
       assemblyConstituency: "",
       mandalOrMunicipality: "",
       villageOrGp: "",
@@ -253,7 +322,13 @@ export function GeoCascadeFilter({
     });
 
   return (
-    <div className="space-y-2.5 rounded-lg border border-border bg-muted/20 p-3">
+    <div
+      className={`space-y-2.5 rounded-lg border p-3 ${
+        validationError
+          ? "border-destructive/60 bg-destructive/5"
+          : "border-border bg-muted/20"
+      }`}
+    >
       {!hideHeaderLabel && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -288,6 +363,7 @@ export function GeoCascadeFilter({
         <div>
           <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
             Assembly Constituency
+            {isRequired && <span className="ml-0.5 text-destructive">*</span>}
           </label>
           <select
             aria-label="Assembly Constituency"
@@ -296,6 +372,9 @@ export function GeoCascadeFilter({
               const nextAc = e.target.value;
               onChange({
                 ...emptyGeoFilter,
+                state: geography.fixedScope?.state || "Andhra Pradesh",
+                parliamentaryConstituency:
+                  geography.fixedScope?.parliamentaryConstituency || "Narasaraopet",
                 assemblyConstituency: nextAc,
                 mandalOrMunicipality: "",
                 villageOrGp: "",
@@ -310,7 +389,10 @@ export function GeoCascadeFilter({
                 <option value={entireLabel}>{entireLabel}</option>
               </>
             ) : (
-              <option value="">{entireLabel}</option>
+              <>
+                <option value="">Select Assembly Constituency</option>
+                <option value={ENTIRE_PC_VALUE}>{entireLabel}</option>
+              </>
             )}
             {constituencies.map((c) => (
               <option key={c.name} value={c.name}>
@@ -323,19 +405,27 @@ export function GeoCascadeFilter({
         {/* 2. Mandal / Municipality */}
         <SearchableOptionSelect
           label="Mandal / Municipality"
+          required={isRequired}
           value={value.mandalOrMunicipality}
           options={mandalOptions}
-          emptyLabel="All Mandals"
+          emptyLabel={
+            mode === "select" ? "Select Mandal / Municipality" : "All Mandals"
+          }
           disabled={mode === "select" && !selectedAc}
           disabledPlaceholder={
-            !value.assemblyConstituency || value.assemblyConstituency === entireLabel
-              ? "Select Assembly first"
-              : "All Mandals"
+            isEntirePcSelected
+              ? "Covered under Entire Parliamentary Constituency"
+              : !value.assemblyConstituency
+                ? "Select Assembly Constituency first"
+                : "Select Mandal / Municipality"
           }
           onChange={(nextMandal) => {
             const match = mandals.find((m) => m.name === nextMandal);
             onChange({
               ...emptyGeoFilter,
+              state: geography.fixedScope?.state || "Andhra Pradesh",
+              parliamentaryConstituency:
+                geography.fixedScope?.parliamentaryConstituency || "Narasaraopet",
               assemblyConstituency:
                 value.assemblyConstituency || match?.constituency || "",
               mandalOrMunicipality: nextMandal,
@@ -348,28 +438,50 @@ export function GeoCascadeFilter({
         {/* 3. Village / Gram Panchayat / Ward */}
         {propsShowVillage && (
           <SearchableOptionSelect
-            label={isUrban ? "Ward" : "Village / Gram Panchayat"}
+            label="Village / Gram Panchayat / Ward"
+            required={isRequired}
             value={value.villageOrGp}
             options={lowerLevelOptions}
-            emptyLabel={isUrban ? "All Wards" : "All Villages"}
-            disabled={!selectedMandal || lowerLevelOptions.length === 0}
-            disabledPlaceholder={
-              !selectedMandal
-                ? "Select Mandal / Municipality first"
+            emptyLabel={
+              mode === "select"
+                ? isUrban
+                  ? "Select Ward"
+                  : "Select Village / Gram Panchayat"
                 : isUrban
                   ? "All Wards"
                   : "All Villages"
             }
+            disabled={!selectedMandal || lowerLevelOptions.length === 0}
+            disabledPlaceholder={
+              isEntirePcSelected
+                ? "Covered under Entire Parliamentary Constituency"
+                : isEntireAcSelected
+                  ? "Covered under Entire Assembly Constituency"
+                  : !selectedMandal
+                    ? "Select Mandal / Municipality first"
+                    : isUrban
+                      ? "Select Ward"
+                      : "Select Village / Gram Panchayat"
+            }
             onChange={(nextVillage) => {
               onChange({
                 ...value,
+                state: geography.fixedScope?.state || "Andhra Pradesh",
+                parliamentaryConstituency:
+                  geography.fixedScope?.parliamentaryConstituency || "Narasaraopet",
                 villageOrGp: nextVillage,
-                wardOrSecretariat: isUrban ? nextVillage : "",
+                wardOrSecretariat: isUrban && nextVillage !== ALL_VILLAGES_VALUE ? nextVillage : "",
               });
             }}
           />
         )}
       </div>
+
+      {validationError && (
+        <p role="alert" className="text-xs font-medium text-destructive">
+          {validationError}
+        </p>
+      )}
     </div>
   );
 }

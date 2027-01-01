@@ -536,6 +536,14 @@ export interface OfficeDocumentItem {
   detectedGroups?: DetectedDocumentGroup[];
   classificationHistory?: Array<Record<string, unknown>>;
   locationAssignmentStatus?: LocationAssignmentStatus;
+  geoIdentifiers?: Record<string, string | null>;
+  geoDiscrepancy?: {
+    hasDiscrepancy?: boolean;
+    reason?: string;
+    selectedLocation?: string;
+    detectedExternalPc?: string | null;
+    detectedAssemblyConstituency?: string | null;
+  } | null;
   uploadedBy: string;
   uploadedAt: string;
   updatedAt: string;

@@ -33,13 +33,22 @@ import { CustomRecordsPanel } from "./CustomRecordsPanel";
 import { CustomTemplateBuilder } from "./CustomTemplateBuilder";
 import { DynamicManualForm } from "./DynamicManualForm";
 import { FlexibleUploadPanel } from "./FlexibleUploadPanel";
+import {
+  ALL_VILLAGES_VALUE,
+  ENTIRE_AC_VALUE,
+  ENTIRE_PC_VALUE,
+  GeoCascadeFilter,
+  validateMandatoryGeoSelection,
+} from "./GeoCascadeFilter";
 import { officeDataApi } from "./officeDataApi";
-import type {
-  CustomTemplateItem,
-  ExistingImportModule,
-  ModuleImportResult,
-  OfficeDataCatalog,
-  OfficeSectionId,
+import {
+  emptyGeoFilter,
+  type CustomTemplateItem,
+  type ExistingImportModule,
+  type GeoFilterValue,
+  type ModuleImportResult,
+  type OfficeDataCatalog,
+  type OfficeSectionId,
 } from "./officeDataTypes";
 import { StoredRecordsPanel } from "./StoredRecordsPanel";
 import { UploadedDocumentsPanel } from "./UploadedDocumentsPanel";
@@ -413,6 +422,7 @@ export function CentralizedUploadsPage({ token }: { token: string }) {
           ) : activeSubtab === "existing_modules" ? (
             <ExistingModuleManualEntry
               token={token}
+              geography={catalog.geography}
               module={selectedModule}
               onSaved={bumpRefresh}
             />
@@ -519,13 +529,24 @@ function ExistingModuleUploadWorkspace({
   const [importBusy, setImportBusy] = useState(false);
   const [importMsg, setImportMsg] = useState("");
   const [importErr, setImportErr] = useState("");
+  const [geo, setGeo] = useState<GeoFilterValue>({ ...emptyGeoFilter });
+  const [geoErr, setGeoErr] = useState<string | null>(null);
   const [docIdForExtract, setDocIdForExtract] = useState("");
   const [extractResult, setExtractResult] = useState<ModuleImportResult | null>(null);
 
   const handleDirectModuleFileImport = async (file: File) => {
     setImportErr("");
     setImportMsg("");
+    setGeoErr(null);
     setExtractResult(null);
+
+    const geoMsg = validateMandatoryGeoSelection(geo);
+    if (geoMsg) {
+      setGeoErr(geoMsg);
+      setImportErr(geoMsg);
+      return;
+    }
+
     setImportBusy(true);
     try {
       if (module === "birthdays") {
@@ -545,11 +566,40 @@ function ExistingModuleUploadWorkspace({
         return;
       }
 
+      const geographicalScope =
+        geo.assemblyConstituency === ENTIRE_PC_VALUE
+          ? ENTIRE_PC_VALUE
+          : geo.mandalOrMunicipality === ENTIRE_AC_VALUE
+            ? `${geo.assemblyConstituency} (${ENTIRE_AC_VALUE})`
+            : geo.villageOrGp === ALL_VILLAGES_VALUE
+              ? `${geo.assemblyConstituency} / ${geo.mandalOrMunicipality} (${ALL_VILLAGES_VALUE})`
+              : undefined;
+
       // 1. Store original document safely in office_data_source_documents
       const fd = new FormData();
       fd.append("files", file);
       fd.append("section", officeSection.id);
       fd.append("category", categoryId);
+      fd.append("strictGeo", "true");
+      fd.append("state", catalog.geography.fixedScope?.state || "Andhra Pradesh");
+      fd.append(
+        "parliamentaryConstituency",
+        catalog.geography.fixedScope?.parliamentaryConstituency || "Narasaraopet",
+      );
+      fd.append("assemblyConstituency", geo.assemblyConstituency);
+      if (geo.mandalOrMunicipality) {
+        fd.append("mandalOrMunicipality", geo.mandalOrMunicipality);
+      }
+      if (geo.villageOrGp) {
+        fd.append("villageOrGp", geo.villageOrGp);
+      }
+      if (geo.wardOrSecretariat) {
+        fd.append("wardOrSecretariat", geo.wardOrSecretariat);
+      }
+      if (geographicalScope) {
+        fd.append("geographicalScope", geographicalScope);
+      }
+
       const uploaded = await officeDataApi.flexibleUploadDocuments(token, fd);
       const firstDoc = uploaded.documents?.[0];
       if (!firstDoc) throw new Error("Document storage failed.");
@@ -563,11 +613,21 @@ function ExistingModuleUploadWorkspace({
       const rows: Array<Record<string, unknown>> = [];
       for (const ws of preview.worksheets || []) {
         for (const row of ws.rows || []) {
-          rows.push(row.values);
+          rows.push({
+            assemblyConstituency: geo.assemblyConstituency,
+            mandal: geo.mandalOrMunicipality,
+            village: geo.villageOrGp,
+            ...row.values,
+          });
         }
       }
       for (const cand of preview.candidates || []) {
-        rows.push(cand.fields);
+        rows.push({
+          assemblyConstituency: geo.assemblyConstituency,
+          mandal: geo.mandalOrMunicipality,
+          village: geo.villageOrGp,
+          ...cand.fields,
+        });
       }
 
       if (!rows.length) {
@@ -627,6 +687,18 @@ function ExistingModuleUploadWorkspace({
             </div>
           )}
         </div>
+
+        <GeoCascadeFilter
+          geography={catalog.geography}
+          value={geo}
+          onChange={(nextGeo) => {
+            setGeo(nextGeo);
+            setGeoErr(null);
+            setImportErr("");
+          }}
+          mode="select"
+          validationError={geoErr}
+        />
 
         <div className="flex flex-wrap items-center gap-3 rounded-lg border border-dashed bg-muted/20 p-4">
           <input
@@ -712,14 +784,19 @@ function ExistingModuleUploadWorkspace({
 
 function ExistingModuleManualEntry({
   token,
+  geography,
   module,
   onSaved,
 }: {
   token: string;
+  geography: OfficeDataCatalog["geography"];
   module: ExistingImportModule;
   onSaved: () => void;
 }) {
   const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [geo, setGeo] = useState<GeoFilterValue>({ ...emptyGeoFilter });
+  const [geoErr, setGeoErr] = useState<string | null>(null);
   const [bdayForm, setBdayForm] = useState({
     name: "",
     phone: "",
@@ -730,14 +807,57 @@ function ExistingModuleManualEntry({
   });
   const [savingBday, setSavingBday] = useState(false);
 
+  const locationSummary = [
+    geo.villageOrGp && geo.villageOrGp !== ALL_VILLAGES_VALUE
+      ? geo.villageOrGp
+      : "",
+    geo.mandalOrMunicipality && geo.mandalOrMunicipality !== ENTIRE_AC_VALUE
+      ? geo.mandalOrMunicipality
+      : "",
+    geo.assemblyConstituency,
+  ]
+    .filter(Boolean)
+    .join(", ");
+
   const submitCanonical = async (
     targetSection: string,
     body: Record<string, string | string[]>,
   ) => {
+    setError("");
+    setGeoErr(null);
+    const geoMsg = validateMandatoryGeoSelection(geo);
+    if (geoMsg) {
+      setGeoErr(geoMsg);
+      setError(geoMsg);
+      throw new Error(geoMsg);
+    }
+
+    const strField = (v: unknown) =>
+      typeof v === "string" && v.trim() ? v.trim() : undefined;
+
     await api("/api/workspace/records", {
       method: "POST",
       token,
-      body: { section: targetSection, ...body },
+      body: {
+        section: targetSection,
+        ...body,
+        state: geography.fixedScope?.state || "Andhra Pradesh",
+        parliamentaryConstituency:
+          geography.fixedScope?.parliamentaryConstituency || "Narasaraopet",
+        assemblyConstituency:
+          strField(body.assemblyConstituency) || geo.assemblyConstituency,
+        mandal:
+          strField(body.mandal) ||
+          (geo.mandalOrMunicipality && geo.mandalOrMunicipality !== ENTIRE_AC_VALUE
+            ? geo.mandalOrMunicipality
+            : undefined),
+        village:
+          strField(body.village) ||
+          (geo.villageOrGp && geo.villageOrGp !== ALL_VILLAGES_VALUE
+            ? geo.villageOrGp
+            : undefined),
+        place: strField(body.place) || locationSummary,
+      },
     });
     setNotice(`Saved record directly to ${targetSection}.`);
     onSaved();
@@ -748,9 +868,20 @@ function ExistingModuleManualEntry({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          setSavingBday(true);
           setNotice("");
-          void addBirthday(bdayForm)
+          setError("");
+          setGeoErr(null);
+          const geoMsg = validateMandatoryGeoSelection(geo);
+          if (geoMsg) {
+            setGeoErr(geoMsg);
+            setError(geoMsg);
+            return;
+          }
+          setSavingBday(true);
+          void addBirthday({
+            ...bdayForm,
+            place: bdayForm.place.trim() || locationSummary,
+          })
             .then(() => {
               setBdayForm({
                 name: "",
@@ -763,52 +894,76 @@ function ExistingModuleManualEntry({
               setNotice("Birthday contact saved to canonical Birthday Wishes.");
               onSaved();
             })
+            .catch((err) =>
+              setError(
+                err instanceof Error ? err.message : "Failed to save contact.",
+              ),
+            )
             .finally(() => setSavingBday(false));
         }}
-        className="grid gap-3 rounded-xl border bg-card p-5 md:grid-cols-3"
+        className="space-y-4 rounded-xl border bg-card p-5"
       >
-        <input
-          required
-          placeholder="Name *"
-          value={bdayForm.name}
-          onChange={(e) => setBdayForm((p) => ({ ...p, name: e.target.value }))}
-          className="h-9 rounded-lg border bg-background px-3 text-xs"
+        <GeoCascadeFilter
+          geography={geography}
+          value={geo}
+          onChange={(nextGeo) => {
+            setGeo(nextGeo);
+            setGeoErr(null);
+            setError("");
+          }}
+          mode="select"
+          validationError={geoErr}
         />
-        <input
-          required
-          placeholder="WhatsApp number *"
-          value={bdayForm.phone}
-          onChange={(e) => setBdayForm((p) => ({ ...p, phone: e.target.value }))}
-          className="h-9 rounded-lg border bg-background px-3 text-xs"
-        />
-        <input
-          placeholder="Birthday (DD-MM-YYYY or DD-MM)"
-          value={bdayForm.birthday}
-          onChange={(e) => setBdayForm((p) => ({ ...p, birthday: e.target.value }))}
-          className="h-9 rounded-lg border bg-background px-3 text-xs"
-        />
-        <input
-          placeholder="Place"
-          value={bdayForm.place}
-          onChange={(e) => setBdayForm((p) => ({ ...p, place: e.target.value }))}
-          className="h-9 rounded-lg border bg-background px-3 text-xs"
-        />
-        <input
-          placeholder="Designation"
-          value={bdayForm.designation}
-          onChange={(e) => setBdayForm((p) => ({ ...p, designation: e.target.value }))}
-          className="h-9 rounded-lg border bg-background px-3 text-xs"
-        />
-        <select
-          value={bdayForm.language}
-          onChange={(e) => setBdayForm((p) => ({ ...p, language: e.target.value }))}
-          className="h-9 rounded-lg border bg-background px-3 text-xs"
-        >
-          <option value="en">English</option>
-          <option value="te">Telugu</option>
-        </select>
-        <div className="md:col-span-3 flex items-center justify-between">
-          {notice ? <span className="text-xs text-emerald-400">{notice}</span> : <span />}
+        <div className="grid gap-3 md:grid-cols-3">
+          <input
+            required
+            placeholder="Name *"
+            value={bdayForm.name}
+            onChange={(e) => setBdayForm((p) => ({ ...p, name: e.target.value }))}
+            className="h-9 rounded-lg border bg-background px-3 text-xs"
+          />
+          <input
+            required
+            placeholder="WhatsApp number *"
+            value={bdayForm.phone}
+            onChange={(e) => setBdayForm((p) => ({ ...p, phone: e.target.value }))}
+            className="h-9 rounded-lg border bg-background px-3 text-xs"
+          />
+          <input
+            placeholder="Birthday (DD-MM-YYYY or DD-MM)"
+            value={bdayForm.birthday}
+            onChange={(e) => setBdayForm((p) => ({ ...p, birthday: e.target.value }))}
+            className="h-9 rounded-lg border bg-background px-3 text-xs"
+          />
+          <input
+            placeholder="Place (optional override)"
+            value={bdayForm.place}
+            onChange={(e) => setBdayForm((p) => ({ ...p, place: e.target.value }))}
+            className="h-9 rounded-lg border bg-background px-3 text-xs"
+          />
+          <input
+            placeholder="Designation"
+            value={bdayForm.designation}
+            onChange={(e) => setBdayForm((p) => ({ ...p, designation: e.target.value }))}
+            className="h-9 rounded-lg border bg-background px-3 text-xs"
+          />
+          <select
+            value={bdayForm.language}
+            onChange={(e) => setBdayForm((p) => ({ ...p, language: e.target.value }))}
+            className="h-9 rounded-lg border bg-background px-3 text-xs"
+          >
+            <option value="en">English</option>
+            <option value="te">Telugu</option>
+          </select>
+        </div>
+        <div className="flex items-center justify-between">
+          {error ? (
+            <span className="text-xs text-destructive">{error}</span>
+          ) : notice ? (
+            <span className="text-xs text-emerald-400">{notice}</span>
+          ) : (
+            <span />
+          )}
           <button
             type="submit"
             disabled={savingBday}
@@ -823,6 +978,22 @@ function ExistingModuleManualEntry({
 
   return (
     <div className="space-y-3">
+      <GeoCascadeFilter
+        geography={geography}
+        value={geo}
+        onChange={(nextGeo) => {
+          setGeo(nextGeo);
+          setGeoErr(null);
+          setError("");
+        }}
+        mode="select"
+        validationError={geoErr}
+      />
+      {error && (
+        <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          {error}
+        </div>
+      )}
       {notice && (
         <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-400">
           {notice}
