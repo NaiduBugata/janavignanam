@@ -253,7 +253,10 @@ export class IamService implements OnModuleInit {
       const isLegacyOwner = !rawRole && !rawWs && !u.iamManaged;
       if (isLegacyOwner) continue;
       if (!RETIRED_ROLE_IDS.has(rawRole)) continue;
-      if (String(u.status || '').toLowerCase() === 'inactive' && u.retiredRole) {
+      if (
+        String(u.status || '').toLowerCase() === 'inactive' &&
+        u.retiredRole
+      ) {
         continue;
       }
 
@@ -313,6 +316,9 @@ export class IamService implements OnModuleInit {
     );
     await this.db.query(
       `CREATE INDEX IF NOT EXISTS idx_mediasphere_docs_email ON mediasphere.documents (collection, lower(COALESCE(doc->>'email', '')))`,
+    );
+    await this.db.query(
+      `CREATE INDEX IF NOT EXISTS idx_mediasphere_docs_username ON mediasphere.documents (collection, lower(COALESCE(doc->>'username', '')))`,
     );
     await this.db.query(
       `CREATE INDEX IF NOT EXISTS idx_mediasphere_docs_audit_ts ON mediasphere.documents (collection, (doc->>'timestamp') DESC) WHERE collection = 'jv_iam_audit_logs'`,
@@ -740,11 +746,18 @@ export class IamService implements OnModuleInit {
     this.checkRateLimit(`login:${normalized}`, 15);
     await this.ready();
 
-    const doc = await this.db
+    let doc = await this.db
       .collection(USERS_COLL)
       .findOne({ email: normalized });
+    if (!doc) {
+      doc = await this.db
+        .collection(USERS_COLL)
+        .findOne({ username: normalized });
+    }
     if (!doc || !verifyPassword(password, String(doc.passwordHash || ''))) {
-      throw new UnauthorizedException('Email or password is incorrect');
+      throw new UnauthorizedException(
+        'Username, email, or password is incorrect',
+      );
     }
 
     const ws =
@@ -878,6 +891,11 @@ export class IamService implements OnModuleInit {
       .collection(USERS_COLL)
       .findOne({ email: normalized });
     if (!doc) {
+      doc = await this.db
+        .collection(USERS_COLL)
+        .findOne({ username: normalized });
+    }
+    if (!doc) {
       const adminDoc = {
         _id: 'admin_platform_env',
         email: normalized,
@@ -895,9 +913,16 @@ export class IamService implements OnModuleInit {
       await this.db.collection(USERS_COLL).insertOne(adminDoc);
       doc = adminDoc;
     } else {
+      if (!doc.isEnvAdmin && doc.passwordHash) {
+        throw new UnauthorizedException(
+          'Username, email, or password is incorrect',
+        );
+      }
       const roleNorm = normalizeRoleId(doc.role);
       if (roleNorm !== 'superadmin') {
-        throw new UnauthorizedException('Email or password is incorrect');
+        throw new UnauthorizedException(
+          'Username, email, or password is incorrect',
+        );
       }
       if (doc.status === 'suspended' || doc.status === 'inactive') {
         throw new UnauthorizedException('Your account is not active.');
@@ -1298,7 +1323,10 @@ export class IamService implements OnModuleInit {
       typeof userDoc.workspaceId === 'string' && userDoc.workspaceId.trim()
         ? userDoc.workspaceId.trim()
         : 'default';
-    const customRole = await this.findCustomRole(String(userDoc.role || ''), ws);
+    const customRole = await this.findCustomRole(
+      String(userDoc.role || ''),
+      ws,
+    );
     const principal = buildAuthenticatedPrincipal(userDoc, customRole);
 
     if (principal.status === 'suspended' || principal.status === 'inactive') {
@@ -2049,11 +2077,7 @@ export class IamService implements OnModuleInit {
         ).toISOString();
         const tempPassword = useWhatsAppChannel
           ? ''
-          : generateTemporaryPassword(18, [
-              dto.name,
-              email,
-              dto.mobile || '',
-            ]);
+          : generateTemporaryPassword(18, [dto.name, email, dto.mobile || '']);
         const tempExpiresAt = useWhatsAppChannel
           ? activationExpiresAt
           : new Date(nowMs + TEMP_PASSWORD_TTL_MS).toISOString();
@@ -2535,7 +2559,9 @@ export class IamService implements OnModuleInit {
     if (dto.whatsappNumber !== undefined) {
       const rawWa = String(dto.whatsappNumber || '').trim();
       if (!rawWa) {
-        throw new BadRequestException('WhatsApp Mobile Number cannot be blank.');
+        throw new BadRequestException(
+          'WhatsApp Mobile Number cannot be blank.',
+        );
       }
       const waNorm = normalizeWhatsAppNumber(rawWa);
       if (!waNorm.valid) {
@@ -3782,16 +3808,15 @@ export class IamService implements OnModuleInit {
     const system = SYSTEM_ROLE_PRESETS.filter(
       (r) => actor.isSuperAdmin || r.id !== 'superadmin',
     ).map((r) => ({
-        id: r.id,
-        name: r.name,
-        description: r.description,
-        permissions: [...r.permissions],
-        isSystem: true,
-        isProtected: r.isProtected,
-        isActive: true,
-        userCount: userCounts.get(r.id) || 0,
-      }),
-    );
+      id: r.id,
+      name: r.name,
+      description: r.description,
+      permissions: [...r.permissions],
+      isSystem: true,
+      isProtected: r.isProtected,
+      isActive: true,
+      userCount: userCounts.get(r.id) || 0,
+    }));
 
     const custom = customRoles.map((r) => ({
       ...r,

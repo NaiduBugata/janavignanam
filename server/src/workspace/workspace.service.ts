@@ -321,9 +321,14 @@ export class WorkspaceService {
     }
     await this.ready();
     const normalized = email.trim().toLowerCase();
-    const doc = await this.db.collection(USERS).findOne({ email: normalized });
+    let doc = await this.db.collection(USERS).findOne({ email: normalized });
+    if (!doc) {
+      doc = await this.db.collection(USERS).findOne({ username: normalized });
+    }
     if (!doc || !verifyPassword(password, String(doc.passwordHash || ''))) {
-      throw new UnauthorizedException('Email or password is incorrect');
+      throw new UnauthorizedException(
+        'Username, email, or password is incorrect',
+      );
     }
     const principal = buildAuthenticatedPrincipal(doc, null);
     if (principal.status !== 'active') {
@@ -1516,7 +1521,10 @@ export class WorkspaceService {
         : rows.filter((row) => !isDemoDoc(row));
       const hierarchy = getDefaultLocationHierarchy();
       const counts = {} as Record<WorkspaceSection, number>;
-      const scopedBySection = new Map<WorkspaceSection, Array<Record<string, unknown>>>();
+      const scopedBySection = new Map<
+        WorkspaceSection,
+        Array<Record<string, unknown>>
+      >();
       let open = 0;
 
       for (const s of WORKSPACE_SECTIONS) {
@@ -1769,8 +1777,7 @@ export class WorkspaceService {
           : current.constituencyTitle,
       officeLabel:
         body.officeLabel !== undefined
-          ? String(body.officeLabel).trim().slice(0, 120) ||
-            current.officeLabel
+          ? String(body.officeLabel).trim().slice(0, 120) || current.officeLabel
           : current.officeLabel,
       defaultLanguage:
         body.defaultLanguage === 'te'
@@ -1798,11 +1805,7 @@ export class WorkspaceService {
     };
     await this.db
       .collection('app_settings')
-      .updateOne(
-        { _id: next._id },
-        { $set: next },
-        { upsert: true },
-      );
+      .updateOne({ _id: next._id }, { $set: next }, { upsert: true });
     if (this.iam) {
       await this.iam.recordAudit({
         actorUserId: principal.id,
@@ -1838,7 +1841,9 @@ export class WorkspaceService {
     }>;
   }> {
     await this.ready();
-    const q = String(rawQuery || '').trim().toLowerCase();
+    const q = String(rawQuery || '')
+      .trim()
+      .toLowerCase();
     if (q.length < 2) return { query: q, results: [] };
 
     const results: Array<{
@@ -2146,14 +2151,20 @@ export class WorkspaceService {
         welfareExpenditureInr += Number(w.expenditure_amount_inr || 0);
       }
       for (const p of pRows) {
-        if (p.existing_project_ref && linkedCanonicalIds.has(p.existing_project_ref)) {
+        if (
+          p.existing_project_ref &&
+          linkedCanonicalIds.has(p.existing_project_ref)
+        ) {
           continue;
         }
         officeProjectsCount += 1;
         officeProjectsSanctionedInr += Number(p.sanctioned_amount_inr || 0);
       }
       for (const a of aRows) {
-        if (a.existing_record_ref && linkedCanonicalIds.has(a.existing_record_ref)) {
+        if (
+          a.existing_record_ref &&
+          linkedCanonicalIds.has(a.existing_record_ref)
+        ) {
           continue;
         }
         officeActivitiesCount += 1;
@@ -2163,7 +2174,12 @@ export class WorkspaceService {
 
     const constituencyMap = new Map<
       string,
-      { constituency: string; grievances: number; projects: number; events: number }
+      {
+        constituency: string;
+        grievances: number;
+        projects: number;
+        events: number;
+      }
     >();
     const bump = (
       acRaw: unknown,
@@ -2187,10 +2203,15 @@ export class WorkspaceService {
       grievances: {
         total: grievances.length,
         pending: grievances.filter(
-          (g) => !['resolved', 'completed', 'closed'].includes(String(g.status || '').toLowerCase()),
+          (g) =>
+            !['resolved', 'completed', 'closed'].includes(
+              String(g.status || '').toLowerCase(),
+            ),
         ).length,
         resolved: grievances.filter((g) =>
-          ['resolved', 'completed', 'closed'].includes(String(g.status || '').toLowerCase()),
+          ['resolved', 'completed', 'closed'].includes(
+            String(g.status || '').toLowerCase(),
+          ),
         ).length,
       },
       projects: {
@@ -2199,7 +2220,11 @@ export class WorkspaceService {
         officeDataCount: officeProjectsCount,
         sanctionedInr:
           projects.reduce(
-            (sum, p) => sum + (Number(String(p.sanctionedAmount || '').replace(/[^\d.]/g, '')) || 0),
+            (sum, p) =>
+              sum +
+              (Number(
+                String(p.sanctionedAmount || '').replace(/[^\d.]/g, ''),
+              ) || 0),
             0,
           ) + officeProjectsSanctionedInr,
       },

@@ -334,9 +334,9 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     expect(admin.effectivePermissions).toContain('iam.users.create');
     expect(admin.effectivePermissions).toContain('admin.desk.manage');
 
-    await expect(
-      iam.login('pa@example.com', 'Password123!'),
-    ).rejects.toThrow(UnauthorizedException);
+    await expect(iam.login('pa@example.com', 'Password123!')).rejects.toThrow(
+      UnauthorizedException,
+    );
     await expect(
       iam.login('mpoffice@gmail.com', 'Password123!'),
     ).rejects.toThrow(UnauthorizedException);
@@ -1037,7 +1037,9 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     const sanitized403 = sanitizeEmailErrorMessage(
       'resend_http_403: {"message":"You can only send testing emails to your own email address (owner@gmail.com). To send emails to other recipients, please verify a domain at resend.com/domains"}',
     );
-    expect(sanitized403).toContain('sender domain onboarding@resend.dev is not verified');
+    expect(sanitized403).toContain(
+      'sender domain onboarding@resend.dev is not verified',
+    );
     expect(sanitized403).not.toContain('re_');
 
     // Sandbox 403 from Resend automatically falls back to SMTP when SMTP is configured
@@ -1104,7 +1106,9 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     const { classifyEmailFailure } = await import('./iam-email');
     const aggErr = new AggregateError(
       [
-        Object.assign(new Error('connect ENETUNREACH'), { code: 'ENETUNREACH' }),
+        Object.assign(new Error('connect ENETUNREACH'), {
+          code: 'ENETUNREACH',
+        }),
         Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' }),
       ],
       '',
@@ -1256,7 +1260,9 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
           templateName: body.template?.name,
         });
         return new Response(
-          JSON.stringify({ messages: [{ id: `wamid.open.${sentWaMessages.length}` }] }),
+          JSON.stringify({
+            messages: [{ id: `wamid.open.${sentWaMessages.length}` }],
+          }),
           { status: 200 },
         );
       }
@@ -1387,7 +1393,9 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
           buttonToken: btnComp?.parameters?.[0]?.text,
         });
         return new Response(
-          JSON.stringify({ messages: [{ id: `wamid.tpl.${sentWaMessages.length}` }] }),
+          JSON.stringify({
+            messages: [{ id: `wamid.tpl.${sentWaMessages.length}` }],
+          }),
           { status: 200 },
         );
       }
@@ -1492,5 +1500,138 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     );
     expect(recovered.whatsappDelivery?.sent).toBe(true);
     expect(recovered.user.effectivePermissions).not.toContain('events.view');
+  });
+
+  it('supports username or email login, enforces first-login password change, invalidates temp password, and separates MP vs Admin roles', async () => {
+    const mockDb = createInMemoryDb();
+    const iam = new IamService(mockDb as unknown as DatabaseService);
+
+    const adminTempPw = generateTemporaryPassword(18, ['admin']);
+    const mpTempPw = generateTemporaryPassword(18, ['mpnarsaraopet']);
+
+    await mockDb.collection('jv_users').insertOne({
+      _id: 'usr-iso-admin',
+      username: 'iso_admin',
+      email: 'iso_admin',
+      name: 'Administrator',
+      role: 'superadmin',
+      workspaceId: 'default',
+      status: 'active',
+      mustChangePassword: true,
+      onboardingCompleted: false,
+      temporaryPasswordExpiresAt: null,
+      passwordHash: hashPassword(adminTempPw),
+      iamManaged: true,
+      locationScope: {
+        mode: 'workspace',
+        constituencies: [],
+        mandals: [],
+        villages: [],
+        recordIds: [],
+      },
+      departmentScope: { mode: 'all', departments: [] },
+      recordScope: 'all',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    await mockDb.collection('jv_users').insertOne({
+      _id: 'usr-iso-mp',
+      username: 'iso_mp',
+      email: 'iso_mp@example.com',
+      name: 'MP Test',
+      role: 'mp',
+      workspaceId: 'default',
+      status: 'active',
+      mustChangePassword: true,
+      onboardingCompleted: false,
+      temporaryPasswordExpiresAt: null,
+      passwordHash: hashPassword(mpTempPw),
+      iamManaged: true,
+      locationScope: {
+        mode: 'workspace',
+        constituencies: [],
+        mandals: [],
+        villages: [],
+        recordIds: [],
+      },
+      departmentScope: { mode: 'all', departments: [] },
+      recordScope: 'all',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    // 1. Admin logs in with username -> onboardingRequired=true, blocks API until password changed
+    const adminFirst = await iam.login('iso_admin', adminTempPw);
+    expect(adminFirst.onboardingRequired).toBe(true);
+    expect(adminFirst.code).toBe('PASSWORD_CHANGE_REQUIRED');
+    expect(adminFirst.user.effectivePermissions).toEqual([]);
+    await expect(iam.authenticateToken(adminFirst.token)).rejects.toThrow(
+      /must change your temporary password/i,
+    );
+
+    // Env platform fallback cannot bypass DB-managed admin account
+    await expect(iam.loginPlatformAdmin('iso_admin')).rejects.toThrow();
+
+    // 2. MP logs in with email -> onboardingRequired=true, blocks API until password changed
+    const mpFirst = await iam.login('iso_mp@example.com', mpTempPw);
+    expect(mpFirst.onboardingRequired).toBe(true);
+    expect(mpFirst.code).toBe('PASSWORD_CHANGE_REQUIRED');
+    await expect(iam.authenticateToken(mpFirst.token)).rejects.toThrow(
+      /must change your temporary password/i,
+    );
+
+    // 3. Complete password change lifecycle on isolated test accounts
+    const adminOnbPrincipal = await iam.authenticateToken(adminFirst.token, {
+      allowOnboarding: true,
+    });
+    const adminNewPw = 'AdminSecureVault#2027!';
+    const adminChanged = await iam.changePassword(adminOnbPrincipal, {
+      currentPassword: adminTempPw,
+      newPassword: adminNewPw,
+      confirmPassword: adminNewPw,
+    });
+    expect(adminChanged.changed).toBe(true);
+    expect(adminChanged.user.mustChangePassword).toBe(false);
+    expect(adminChanged.user.isSuperAdmin).toBe(true);
+    expect(adminChanged.user.effectivePermissions).toContain(
+      'iam.overview.view',
+    );
+    expect(adminChanged.user.effectivePermissions).toContain(
+      'admin.fetch.view',
+    );
+
+    // Old temp password & previous onboarding token are invalidated
+    await expect(iam.login('iso_admin', adminTempPw)).rejects.toThrow();
+    await expect(
+      iam.authenticateToken(adminFirst.token, { allowOnboarding: true }),
+    ).rejects.toThrow();
+
+    const adminRelogin = await iam.login('iso_admin', adminNewPw);
+    expect(adminRelogin.onboardingRequired).toBeUndefined();
+    expect(adminRelogin.user.role).toBe('superadmin');
+
+    const mpOnbPrincipal = await iam.authenticateToken(mpFirst.token, {
+      allowOnboarding: true,
+    });
+    const mpNewPw = 'MpNarasaraopetVault!2027';
+    const mpChanged = await iam.changePassword(mpOnbPrincipal, {
+      currentPassword: mpTempPw,
+      newPassword: mpNewPw,
+      confirmPassword: mpNewPw,
+    });
+    expect(mpChanged.user.role).toBe('mp');
+    expect(mpChanged.user.workspaceId).toBe('default');
+    expect(mpChanged.user.effectivePermissions).toContain('dashboard.view');
+    expect(mpChanged.user.effectivePermissions).toContain('office_data.view');
+    expect(mpChanged.user.effectivePermissions).toContain('birthdays.view');
+    expect(mpChanged.user.effectivePermissions).toContain('settings.view');
+    expect(mpChanged.user.effectivePermissions).not.toContain(
+      'iam.overview.view',
+    );
+    expect(mpChanged.user.effectivePermissions).not.toContain(
+      'admin.fetch.view',
+    );
+    await expect(iam.login('iso_mp@example.com', mpTempPw)).rejects.toThrow();
   });
 });

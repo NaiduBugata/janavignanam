@@ -121,10 +121,17 @@ export class RegisterDto {
 }
 
 export class LoginDto {
+  @ValidateIf((dto: LoginDto) => !dto.username)
   @Transform(({ value }) => trim(value))
   @IsString()
   @MinLength(1)
-  email: string;
+  email?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => trim(value))
+  @IsString()
+  @MinLength(1)
+  username?: string;
 
   @IsString()
   @MinLength(8)

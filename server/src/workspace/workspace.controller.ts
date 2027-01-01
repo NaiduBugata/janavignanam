@@ -79,7 +79,11 @@ export class WorkspaceController {
 
   @Post('login')
   login(@Body() body: LoginDto, @Headers('user-agent') userAgent?: string) {
-    return this.workspace.login(body.email, body.password, userAgent || '');
+    return this.workspace.login(
+      body.email || body.username || '',
+      body.password,
+      userAgent || '',
+    );
   }
 
   @Post('logout')
