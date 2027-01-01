@@ -47,7 +47,13 @@ import {
   type OfficeSectionId,
   type VerificationStatus,
 } from './office-data.catalog';
-import { OfficeDataExtractorService } from './office-data.extractor';
+import { OfficeDataExtractorService, type ExtractedCandidateRecord } from './office-data.extractor';
+import {
+  classifyUploadedDocument,
+  type ClassificationStatus,
+  type DetectedDocumentGroup,
+  type LocationAssignmentStatus,
+} from './office-data-classifier';
 import { runOfficeDataMigrations } from './office-data.migrations';
 import {
   computeRecordFingerprint,
@@ -383,6 +389,28 @@ function toCamelRecord(
         deleteReason: row.delete_reason ?? null,
         restoredAt: tsStr(row.restored_at),
         restoredBy: row.restored_by ?? null,
+        classificationStatus: (row.classification_status ??
+          'categorized') as ClassificationStatus,
+        suggestedSection: row.suggested_section ?? null,
+        suggestedCategory: row.suggested_category ?? null,
+        suggestedSubcategory: row.suggested_subcategory ?? null,
+        suggestedTargetModule: row.suggested_target_module ?? null,
+        suggestedLocation:
+          row.suggested_location && typeof row.suggested_location === 'object'
+            ? row.suggested_location
+            : null,
+        suggestedReportingPeriod: row.suggested_reporting_period ?? null,
+        suggestedSourceAuthority: row.suggested_source_authority ?? null,
+        classificationConfidence: num(row.classification_confidence),
+        classificationReason: row.classification_reason ?? null,
+        detectedGroups: Array.isArray(row.detected_groups)
+          ? row.detected_groups
+          : [],
+        classificationHistory: Array.isArray(row.classification_history)
+          ? row.classification_history
+          : [],
+        locationAssignmentStatus: (row.location_assignment_status ??
+          'assigned') as LocationAssignmentStatus,
       };
   }
 }
@@ -1138,9 +1166,153 @@ export class OfficeDataService implements OnModuleInit {
   ) {
     await this.ensureReady();
     if (body.section === 'official_documents') {
-      throw new BadRequestException(
-        'Use document upload to register files in Official Documents.',
+      const catDef = getCategoryOrThrow('official_documents', body.category);
+      const data = body.data || {};
+      const title = String(data.title || '').trim();
+      if (!title) {
+        throw new BadRequestException('Document Title is required.');
+      }
+      const hierarchy = await this.getHierarchy(principal.workspaceId);
+      const resolvedGeo = resolveAndValidateWorkspaceGeography(
+        {
+          state: data.state as string | undefined,
+          district: data.district as string | undefined,
+          parliamentaryConstituency: data.parliamentaryConstituency as
+            | string
+            | undefined,
+          assemblyConstituency: data.assemblyConstituency as string | undefined,
+          mandalOrMunicipality: data.mandalOrMunicipality as string | undefined,
+          villageOrGp: data.villageOrGp as string | undefined,
+          wardOrSecretariat: (data.wardOrSecretariat ?? data.ward) as
+            | string
+            | undefined,
+          geographicalScope: data.geographicalScope as string | undefined,
+        },
+        hierarchy,
       );
+      const confLevel = (CONFIDENTIALITY_LEVELS as readonly string[]).includes(
+        String(data.confidentiality || ''),
+      )
+        ? String(data.confidentiality)
+        : 'internal';
+      const isConf = confLevel === 'confidential' || confLevel === 'restricted';
+
+      if (body.sourceDocumentId) {
+        const updated = await this.updateFlexibleDocument(
+          principal,
+          body.sourceDocumentId,
+          {
+            title,
+            targetSection: 'official_documents',
+            targetCategory: catDef.id,
+            issuingDepartment: data.issuingDepartment
+              ? String(data.issuingDepartment)
+              : null,
+            issuingAuthority: data.issuingAuthority
+              ? String(data.issuingAuthority)
+              : null,
+            assemblyConstituency: resolvedGeo.assemblyConstituency,
+            mandalOrMunicipality: resolvedGeo.mandalOrMunicipality,
+            villageOrGp: resolvedGeo.villageOrGp,
+            geographicalScope: resolvedGeo.geographicalScope,
+            documentSummary: data.documentSummary
+              ? String(data.documentSummary)
+              : null,
+            confidentiality: confLevel,
+            changeSummary: 'Registered document metadata via Manual Entry',
+          },
+        );
+        return { record: updated.document };
+      }
+
+      const docId = randomUUID();
+      const checksum = sha256Buffer(Buffer.from(`${docId}:${title}`));
+      const locStatus: LocationAssignmentStatus =
+        resolvedGeo.assemblyConstituency ||
+        resolvedGeo.mandalOrMunicipality ||
+        resolvedGeo.villageOrGp
+          ? 'assigned'
+          : String(data.geographicalScope || '')
+                .toLowerCase()
+                .includes('parliamentary')
+            ? 'parliamentary_wide'
+            : 'unassigned';
+      const verStatus: VerificationStatus = body.submitForVerification
+        ? 'pending_verification'
+        : 'draft';
+
+      const [inserted] = await this.db.query<Record<string, unknown>>(
+        `INSERT INTO mediasphere.office_data_source_documents (
+          id, workspace_id, section, document_category, target_section, target_category,
+          title, reference_number, issuing_authority, issuing_department, document_date,
+          sender, official_recipient, subject,
+          state, district, parliamentary_constituency, assembly_constituency,
+          mandal_or_municipality, village_or_gp, ward_or_secretariat, geographical_scope,
+          related_reference, document_summary, source_url,
+          extraction_status, processing_status, classification_status, location_assignment_status,
+          original_filename, file_type, mime_type, file_size, file_checksum,
+          document_version, confidentiality, is_confidential, verification_status,
+          is_deleted, fingerprint, uploaded_by, uploaded_by_user_id, metadata
+        ) VALUES (
+          $1,$2,'official_documents',$3,'official_documents',$3,
+          $4,$5,$6,$7,$8::date,$9,$10,$11,
+          $12,$13,$14,$15,$16,$17,$18,$19,
+          $20,$21,$22,
+          'completed','uploaded','categorized',$23,
+          'manual-register','register','text/plain',0,$24,
+          1,$25,$26,$27,false,$28,$29,$30,'{}'::jsonb
+        ) RETURNING *`,
+        [
+          docId,
+          principal.workspaceId,
+          catDef.id,
+          title.slice(0, 240),
+          data.referenceNumber ? String(data.referenceNumber) : null,
+          data.issuingAuthority ? String(data.issuingAuthority) : null,
+          data.issuingDepartment ? String(data.issuingDepartment) : null,
+          data.documentDate ? String(data.documentDate) : null,
+          data.sender ? String(data.sender) : null,
+          data.officialRecipient ? String(data.officialRecipient) : null,
+          data.subject ? String(data.subject) : null,
+          resolvedGeo.state,
+          resolvedGeo.district,
+          resolvedGeo.parliamentaryConstituency,
+          resolvedGeo.assemblyConstituency,
+          resolvedGeo.mandalOrMunicipality,
+          resolvedGeo.villageOrGp,
+          resolvedGeo.wardOrSecretariat,
+          locStatus === 'unassigned' ? null : resolvedGeo.geographicalScope,
+          data.relatedReference ? String(data.relatedReference) : null,
+          data.documentSummary ? String(data.documentSummary) : null,
+          data.sourceUrl ? String(data.sourceUrl) : null,
+          locStatus,
+          checksum,
+          confLevel,
+          isConf,
+          verStatus,
+          checksum.slice(0, 32),
+          principal.email,
+          principal.id,
+        ],
+      );
+      if (data.relatedReference) {
+        await this.createDocumentLink(principal, docId, {
+          section: 'official_documents',
+          category: catDef.id,
+          recordId: String(data.relatedReference),
+          notes: 'Linked during Official Documents manual registration',
+        });
+      }
+      await this.recordAudit(
+        principal,
+        'document.manual_register',
+        'office_data_source_documents',
+        docId,
+        { title, category: catDef.id },
+      );
+      return {
+        record: toCamelRecord(inserted, 'office_data_source_documents'),
+      };
     }
     const category = getCategoryOrThrow(body.section, body.category);
     const isDraft = !body.submitForVerification;
@@ -3019,6 +3191,7 @@ export class OfficeDataService implements OnModuleInit {
       reportingPeriodEnd?: string;
       description?: string;
       confidentiality?: string;
+      autoClassify?: boolean | string;
     },
   ) {
     await this.ensureReady();
@@ -3029,6 +3202,10 @@ export class OfficeDataService implements OnModuleInit {
       );
     }
 
+    const isAutoUpload =
+      body.autoClassify === true ||
+      body.autoClassify === 'true' ||
+      !body.section;
     const sectionId: OfficeSectionId = body.section || 'official_documents';
     getSectionOrThrow(sectionId);
     const categoryDef = body.category
@@ -3044,6 +3221,19 @@ export class OfficeDataService implements OnModuleInit {
 
     const hierarchy = await this.getHierarchy(principal.workspaceId);
     const resolvedGeo = resolveAndValidateWorkspaceGeography(body, hierarchy);
+    const explicitParliamentaryWide =
+      String(body.geographicalScope || '').trim().toLowerCase() ===
+        WORKSPACE_FIXED_GEOGRAPHY.entireConstituencyLabel.toLowerCase() ||
+      String(body.assemblyConstituency || '').trim().toLowerCase() ===
+        WORKSPACE_FIXED_GEOGRAPHY.entireConstituencyLabel.toLowerCase();
+    const initialLocationStatus: LocationAssignmentStatus =
+      resolvedGeo.assemblyConstituency ||
+      resolvedGeo.mandalOrMunicipality ||
+      resolvedGeo.villageOrGp
+        ? 'assigned'
+        : explicitParliamentaryWide
+          ? 'parliamentary_wide'
+          : 'unassigned';
 
     // Validate geo & confidentiality permissions BEFORE storing any files
     this.assertPrincipalCanAccessDocument(
@@ -3094,6 +3284,16 @@ export class OfficeDataService implements OnModuleInit {
       processingStatus: string;
       extractionStatus: string;
       extractionError?: string;
+      classificationStatus: ClassificationStatus;
+      suggestedSection: OfficeSectionId | null;
+      suggestedCategory: string | null;
+      suggestedSubcategory: string | null;
+      suggestedTargetModule: string | null;
+      suggestedLocation: Record<string, unknown>;
+      classificationConfidence: number;
+      classificationReason: string;
+      isMixedDocument: boolean;
+      detectedGroups: DetectedDocumentGroup[];
       duplicateChecksumWarning: {
         id: string;
         title: string;
@@ -3136,12 +3336,33 @@ export class OfficeDataService implements OnModuleInit {
         mimeType: validated.mimeType,
         filename: safeName,
         buffer: file.buffer,
-        targetSection: sectionId,
-        targetCategory: categoryDef.id,
+        targetSection: isAutoUpload ? undefined : sectionId,
+        targetCategory: isAutoUpload ? undefined : categoryDef.id,
       });
 
+      const classification = classifyUploadedDocument({
+        filename: safeName,
+        title: requestedTitle,
+        extractedText: extracted.extractedText,
+        worksheets: Array.isArray(extracted.metadata.worksheets)
+          ? (extracted.metadata.worksheets as FlexibleWorksheetPreview[])
+          : undefined,
+        candidates: Array.isArray(extracted.metadata.candidates)
+          ? (extracted.metadata.candidates as ExtractedCandidateRecord[])
+          : undefined,
+        explicitSection: isAutoUpload ? undefined : sectionId,
+        explicitCategory: isAutoUpload ? undefined : categoryDef.id,
+        hierarchy,
+      });
+
+      const storedSection: OfficeSectionId = isAutoUpload
+        ? classification.suggestedSection || 'official_documents'
+        : sectionId;
+      const storedCategory = isAutoUpload
+        ? classification.suggestedCategory || 'supporting_document'
+        : categoryDef.id;
       const docCategoryForTable =
-        sectionId === 'official_documents' ? categoryDef.id : 'supporting_document';
+        storedSection === 'official_documents' ? storedCategory : 'supporting_document';
       const meta = extracted.documentMetadata || {};
       const docTitle = (requestedTitle || meta.title || safeName).slice(0, 240);
       const docId = randomUUID();
@@ -3157,22 +3378,30 @@ export class OfficeDataService implements OnModuleInit {
           extraction_confidence, extraction_error, original_filename, file_type, mime_type,
           file_size, file_checksum, document_version, confidentiality,
           is_confidential, verification_status, is_deleted, fingerprint,
-          uploaded_by, uploaded_by_user_id, metadata
+          uploaded_by, uploaded_by_user_id, metadata,
+          classification_status, suggested_section, suggested_category, suggested_subcategory,
+          suggested_target_module, suggested_location, suggested_reporting_period,
+          suggested_source_authority, classification_confidence, classification_reason,
+          detected_groups, classification_history, location_assignment_status
         ) VALUES (
           $1,$2,'official_documents',$3,$4,$5,$6,$7,$8,$9,$10::date,
           $11,$12,$13,$14,$15,$16,$17,$18,$19::date,$20::date,
           $21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,1,$32,$33,
-          'pending_verification',false,$34,$35,$36,$37::jsonb
+          'pending_verification',false,$34,$35,$36,$37::jsonb,
+          $38,$39,$40,$41,$42,$43::jsonb,$44,$45,$46,$47,$48::jsonb,$49::jsonb,$50
         )`,
         [
           docId,
           principal.workspaceId,
           docCategoryForTable,
-          sectionId,
-          categoryDef.id,
+          storedSection,
+          storedCategory,
           docTitle,
           meta.referenceNumber || null,
-          body.sourceAuthority || meta.issuingAuthority || null,
+          body.sourceAuthority ||
+            meta.issuingAuthority ||
+            classification.suggestedSourceAuthority ||
+            null,
           body.department || meta.issuingDepartment || null,
           meta.documentDate || null,
           resolvedGeo.state,
@@ -3182,7 +3411,9 @@ export class OfficeDataService implements OnModuleInit {
           resolvedGeo.mandalOrMunicipality,
           resolvedGeo.villageOrGp,
           resolvedGeo.wardOrSecretariat,
-          resolvedGeo.geographicalScope,
+          initialLocationStatus === 'unassigned'
+            ? null
+            : resolvedGeo.geographicalScope,
           body.reportingPeriodStart || null,
           body.reportingPeriodEnd || null,
           body.description || meta.documentSummary || null,
@@ -3202,6 +3433,28 @@ export class OfficeDataService implements OnModuleInit {
           principal.email,
           principal.id,
           JSON.stringify(extracted.metadata),
+          classification.classificationStatus,
+          classification.suggestedSection,
+          classification.suggestedCategory,
+          classification.suggestedSubcategory,
+          classification.suggestedTargetModule,
+          JSON.stringify(classification.suggestedLocation),
+          classification.suggestedReportingPeriod,
+          classification.suggestedSourceAuthority,
+          classification.confidence,
+          classification.reason,
+          JSON.stringify(classification.detectedGroups),
+          JSON.stringify([
+            {
+              action: 'uploaded',
+              classificationStatus: classification.classificationStatus,
+              section: storedSection,
+              category: storedCategory,
+              by: principal.email,
+              at: new Date().toISOString(),
+            },
+          ]),
+          initialLocationStatus,
         ],
       );
 
@@ -3221,8 +3474,8 @@ export class OfficeDataService implements OnModuleInit {
         [
           batchId,
           principal.workspaceId,
-          sectionId,
-          categoryDef.id,
+          storedSection,
+          storedCategory,
           safeName,
           validated.ext,
           file.buffer.length,
@@ -3244,8 +3497,9 @@ export class OfficeDataService implements OnModuleInit {
         versionNumber: 1,
         snapshot: {
           title: docTitle,
-          targetSection: sectionId,
-          targetCategory: categoryDef.id,
+          targetSection: storedSection,
+          targetCategory: storedCategory,
+          classificationStatus: classification.classificationStatus,
           originalFilename: safeName,
           fileType: validated.fileType,
           fileChecksum: checksum,
@@ -3263,8 +3517,9 @@ export class OfficeDataService implements OnModuleInit {
         {
           filename: safeName,
           fileType: validated.fileType,
-          targetSection: sectionId,
-          targetCategory: categoryDef.id,
+          targetSection: storedSection,
+          targetCategory: storedCategory,
+          classificationStatus: classification.classificationStatus,
           processingStatus: extracted.processingStatus,
         },
       );
@@ -3278,6 +3533,16 @@ export class OfficeDataService implements OnModuleInit {
         processingStatus: extracted.processingStatus,
         extractionStatus: extracted.extractionStatus,
         extractionError: extracted.extractionError,
+        classificationStatus: classification.classificationStatus,
+        suggestedSection: classification.suggestedSection,
+        suggestedCategory: classification.suggestedCategory,
+        suggestedSubcategory: classification.suggestedSubcategory,
+        suggestedTargetModule: classification.suggestedTargetModule,
+        suggestedLocation: classification.suggestedLocation as unknown as Record<string, unknown>,
+        classificationConfidence: classification.confidence,
+        classificationReason: classification.reason,
+        isMixedDocument: classification.isMixedDocument,
+        detectedGroups: classification.detectedGroups,
         duplicateChecksumWarning: existingDuplicate[0] || null,
         worksheetCount:
           typeof extracted.metadata.worksheetCount === 'number'
@@ -3303,6 +3568,7 @@ export class OfficeDataService implements OnModuleInit {
       category?: string;
       fileType?: string;
       processingStatus?: string;
+      classificationStatus?: string;
       q?: string;
       state?: string;
       district?: string;
@@ -3410,8 +3676,21 @@ export class OfficeDataService implements OnModuleInit {
     }
 
     if (query.section && query.section !== 'all') {
-      parts.push(`COALESCE(target_section, section) = $${idx++}`);
+      parts.push(
+        `(COALESCE(target_section, section) = $${idx} OR EXISTS (SELECT 1 FROM mediasphere.office_data_document_links l WHERE l.workspace_id = office_data_source_documents.workspace_id AND l.document_id = office_data_source_documents.id AND l.section = $${idx}))`,
+      );
       params.push(query.section);
+      idx++;
+    }
+    if (query.classificationStatus) {
+      if (query.classificationStatus === 'awaiting_review') {
+        parts.push(
+          `COALESCE(classification_status, 'categorized') IN ('uncategorized', 'category_suggested', 'review_required')`,
+        );
+      } else {
+        parts.push(`COALESCE(classification_status, 'categorized') = $${idx++}`);
+        params.push(query.classificationStatus);
+      }
     }
     if (query.category) {
       parts.push(`COALESCE(target_category, document_category) = $${idx++}`);
@@ -3517,6 +3796,10 @@ export class OfficeDataService implements OnModuleInit {
               document_version, confidentiality, is_confidential, verification_status,
               is_archived, archived_at, is_deleted, deleted_at, deleted_by, delete_reason,
               restored_at, restored_by, uploaded_by, uploaded_at, created_at, updated_at,
+              classification_status, suggested_section, suggested_category, suggested_subcategory,
+              suggested_target_module, suggested_location, suggested_reporting_period,
+              suggested_source_authority, classification_confidence, classification_reason,
+              detected_groups, location_assignment_status,
               LEFT(COALESCE(extracted_text, ''), 600) AS extracted_preview
        FROM mediasphere.office_data_source_documents
        WHERE ${whereSql}
@@ -3611,6 +3894,14 @@ export class OfficeDataService implements OnModuleInit {
       [docWs, documentId],
     );
 
+    const links = await this.db.query(
+      `SELECT id, section, category, target_module, record_id, worksheet_name, page_number, notes, created_by, created_at
+       FROM mediasphere.office_data_document_links
+       WHERE workspace_id = $1 AND document_id = $2
+       ORDER BY created_at DESC`,
+      [docWs, documentId],
+    ).catch(() => []);
+
     return {
       document: record,
       worksheets,
@@ -3619,6 +3910,7 @@ export class OfficeDataService implements OnModuleInit {
       fileVersions,
       metadataVersions,
       auditLogs,
+      links,
     };
   }
 
@@ -3786,6 +4078,41 @@ export class OfficeDataService implements OnModuleInit {
         : existing.extracted_text;
     const nextVersion = Number(existing.document_version || 1) + 1;
 
+    const categoryChanged =
+      String(existing.target_section || existing.section) !== nextSection ||
+      String(existing.target_category || existing.document_category) !==
+        nextCategory;
+    const prevHistory = Array.isArray(existing.classification_history)
+      ? existing.classification_history
+      : [];
+    const nextHistory = categoryChanged
+      ? [
+          ...prevHistory,
+          {
+            action: 'reclassified',
+            fromSection: existing.target_section || existing.section,
+            fromCategory:
+              existing.target_category || existing.document_category,
+            toSection: nextSection,
+            toCategory: nextCategory,
+            changedBy: principal.email,
+            at: new Date().toISOString(),
+            reason: body.changeSummary || 'Reclassified document category',
+          },
+        ]
+      : prevHistory;
+
+    const explicitParlWide =
+      String(resolvedGeo.geographicalScope || '').trim().toLowerCase() ===
+      WORKSPACE_FIXED_GEOGRAPHY.entireConstituencyLabel.toLowerCase();
+    const nextLocStatus: LocationAssignmentStatus =
+      nextAc || nextMandal || nextVillage
+        ? 'assigned'
+        : explicitParlWide
+          ? 'parliamentary_wide'
+          : ((existing.location_assignment_status as LocationAssignmentStatus) ||
+              'unassigned');
+
     await this.db.query(
       `UPDATE mediasphere.office_data_source_documents
        SET title = $3,
@@ -3810,6 +4137,9 @@ export class OfficeDataService implements OnModuleInit {
            extracted_text = $22,
            processing_status = $23,
            document_version = $24,
+           classification_status = 'categorized',
+           classification_history = $25::jsonb,
+           location_assignment_status = $26,
            updated_at = now()
        WHERE workspace_id = $1 AND id = $2`,
       [
@@ -3828,7 +4158,7 @@ export class OfficeDataService implements OnModuleInit {
         nextMandal,
         nextVillage,
         resolvedGeo.wardOrSecretariat,
-        resolvedGeo.geographicalScope,
+        nextLocStatus === 'unassigned' ? null : resolvedGeo.geographicalScope,
         nextStart || null,
         nextEnd || null,
         nextSummary,
@@ -3837,6 +4167,8 @@ export class OfficeDataService implements OnModuleInit {
         nextExtracted,
         nextProcStatus,
         nextVersion,
+        JSON.stringify(nextHistory),
+        nextLocStatus,
       ],
     );
 
@@ -6399,5 +6731,462 @@ export class OfficeDataService implements OnModuleInit {
       activeDocuments: Number(docCount[0]?.cnt || 0),
       customTemplates: Number(customTplCount[0]?.cnt || 0),
     };
+  }
+
+  async getUploadsOverview(principal: AuthenticatedPrincipal) {
+    await this.ensureReady();
+    const ws = principal.workspaceId;
+    const canConf = hasPermission(principal, 'office_data.confidential');
+    const confClause = canConf ? '' : 'AND COALESCE(is_confidential, false) = false';
+
+    const [docStatsRows, sectionDocRows, summary, customRecRows, tplRows] =
+      await Promise.all([
+        this.db
+          .query<{
+            cls_status: string;
+            proc_status: string;
+            cnt: string;
+          }>(
+            `SELECT COALESCE(classification_status, 'categorized') AS cls_status,
+                    COALESCE(processing_status, 'uploaded') AS proc_status,
+                    COUNT(*)::text AS cnt
+             FROM mediasphere.office_data_source_documents
+             WHERE workspace_id = $1 AND COALESCE(is_deleted, false) = false AND is_archived = false ${confClause}
+             GROUP BY 1, 2`,
+            [ws],
+          )
+          .catch(() => []),
+        this.db
+          .query<{ sec: string; cnt: string }>(
+            `SELECT COALESCE(target_section, section) AS sec, COUNT(*)::text AS cnt
+             FROM mediasphere.office_data_source_documents
+             WHERE workspace_id = $1 AND COALESCE(is_deleted, false) = false AND is_archived = false
+               AND COALESCE(classification_status, 'categorized') = 'categorized' ${confClause}
+             GROUP BY 1`,
+            [ws],
+          )
+          .catch(() => []),
+        this.getSectionSummary(principal),
+        this.db
+          .query<{ sec: string; cnt: string }>(
+            `SELECT section AS sec, COUNT(*)::text AS cnt
+             FROM mediasphere.office_data_custom_records
+             WHERE workspace_id = $1 AND is_archived = false
+             GROUP BY 1`,
+            [ws],
+          )
+          .catch(() => []),
+        this.db
+          .query<{ sec: string; cnt: string }>(
+            `SELECT section AS sec, COUNT(*)::text AS cnt
+             FROM mediasphere.office_data_custom_templates
+             WHERE workspace_id = $1 AND is_archived = false
+             GROUP BY 1`,
+            [ws],
+          )
+          .catch(() => []),
+      ]);
+
+    let awaitingReviewCount = 0;
+    let uncategorizedCount = 0;
+    let categorySuggestedCount = 0;
+    let reviewRequiredCount = 0;
+    let organizedDocumentsCount = 0;
+    let extractionFailedCount = 0;
+
+    for (const r of docStatsRows) {
+      const n = Number(r.cnt) || 0;
+      if (r.proc_status === 'extraction_failed') extractionFailedCount += n;
+      if (r.cls_status === 'categorized') {
+        organizedDocumentsCount += n;
+      } else {
+        awaitingReviewCount += n;
+        if (r.cls_status === 'uncategorized') uncategorizedCount += n;
+        if (r.cls_status === 'category_suggested') categorySuggestedCount += n;
+        if (r.cls_status === 'review_required') reviewRequiredCount += n;
+      }
+    }
+
+    const bySection: Record<
+      string,
+      { documents: number; records: number; verified: number; customRecords: number; templates: number }
+    > = {};
+    for (const sec of OFFICE_DATA_SECTIONS) {
+      const sSum = summary.sections[sec.id] || { total: 0, verified: 0 };
+      bySection[sec.id] = {
+        documents: 0,
+        records: sSum.total,
+        verified: sSum.verified,
+        customRecords: 0,
+        templates: 0,
+      };
+    }
+    for (const r of sectionDocRows) {
+      if (bySection[r.sec]) bySection[r.sec].documents += Number(r.cnt) || 0;
+    }
+    for (const r of customRecRows) {
+      if (bySection[r.sec]) bySection[r.sec].customRecords += Number(r.cnt) || 0;
+    }
+    for (const r of tplRows) {
+      if (bySection[r.sec]) bySection[r.sec].templates += Number(r.cnt) || 0;
+    }
+
+    const savedRecordsCount = Object.values(bySection).reduce(
+      (sum, item) => sum + item.records + item.customRecords,
+      0,
+    );
+
+    return {
+      awaitingReviewCount,
+      uncategorizedCount,
+      categorySuggestedCount,
+      reviewRequiredCount,
+      organizedDocumentsCount,
+      extractionFailedCount,
+      savedRecordsCount,
+      totalDocumentsCount: awaitingReviewCount + organizedDocumentsCount,
+      openConflicts: summary.openConflicts,
+      uploadBatches: summary.uploadBatches,
+      bySection,
+    };
+  }
+
+  async reviewDocument(
+    principal: AuthenticatedPrincipal,
+    documentId: string,
+    body: {
+      action?: 'confirm' | 'reclassify' | 'leave_uncategorized' | 'archive';
+      targetSection?: OfficeSectionId;
+      targetCategory?: string;
+      title?: string;
+      assemblyConstituency?: string | null;
+      mandalOrMunicipality?: string | null;
+      villageOrGp?: string | null;
+      locationAssignmentStatus?: LocationAssignmentStatus;
+      issuingDepartment?: string | null;
+      issuingAuthority?: string | null;
+      notes?: string;
+      linkGroups?: Array<{
+        section: OfficeSectionId;
+        category?: string;
+        targetModule?: string | null;
+        worksheetName?: string;
+      }>;
+    },
+  ) {
+    await this.ensureReady();
+    const existing = await this.findAuthorizedDocumentRow(principal, documentId);
+    if (Boolean(existing.is_deleted)) {
+      throw new BadRequestException('Cannot review a deleted document.');
+    }
+
+    const action = body.action || 'confirm';
+    const docWs = String(existing.workspace_id);
+
+    if (action === 'archive') {
+      await this.db.query(
+        `UPDATE mediasphere.office_data_source_documents
+         SET is_archived = true, archived_at = now(), updated_at = now()
+         WHERE workspace_id = $1 AND id = $2`,
+        [docWs, documentId],
+      );
+      await this.recordAudit(
+        principal,
+        'document.archived_in_review',
+        'office_data_source_documents',
+        documentId,
+        { notes: body.notes || null },
+      );
+      return { documentId, archived: true };
+    }
+
+    const nextSection = (body.targetSection ||
+      existing.suggested_section ||
+      existing.target_section ||
+      'official_documents') as OfficeSectionId;
+    getSectionOrThrow(nextSection);
+    const fallbackCat = getSectionOrThrow(nextSection).categories[0].id;
+    const rawCat =
+      body.targetCategory ||
+      (nextSection === existing.suggested_section
+        ? (existing.suggested_category as string | null)
+        : null) ||
+      (nextSection === existing.target_section
+        ? (existing.target_category as string | null)
+        : null) ||
+      fallbackCat;
+    const nextCategory = getCategoryOrThrow(nextSection, rawCat).id;
+
+    const hierarchy = await this.getHierarchy(principal.workspaceId);
+    const explicitParlWide = body.locationAssignmentStatus === 'parliamentary_wide';
+    const explicitUnassigned = body.locationAssignmentStatus === 'unassigned';
+
+    const geoInput = explicitUnassigned
+      ? {
+          assemblyConstituency: null,
+          mandalOrMunicipality: null,
+          villageOrGp: null,
+          geographicalScope: null,
+        }
+      : {
+          state: WORKSPACE_FIXED_GEOGRAPHY.state,
+          district: WORKSPACE_FIXED_GEOGRAPHY.district,
+          parliamentaryConstituency:
+            WORKSPACE_FIXED_GEOGRAPHY.parliamentaryConstituency,
+          assemblyConstituency:
+            body.assemblyConstituency !== undefined
+              ? body.assemblyConstituency
+              : explicitParlWide
+                ? null
+                : (existing.assembly_constituency as string | null),
+          mandalOrMunicipality:
+            body.mandalOrMunicipality !== undefined
+              ? body.mandalOrMunicipality
+              : explicitParlWide
+                ? null
+                : (existing.mandal_or_municipality as string | null),
+          villageOrGp:
+            body.villageOrGp !== undefined
+              ? body.villageOrGp
+              : explicitParlWide
+                ? null
+                : (existing.village_or_gp as string | null),
+          geographicalScope: explicitParlWide
+            ? WORKSPACE_FIXED_GEOGRAPHY.entireConstituencyLabel
+            : undefined,
+        };
+
+    const resolvedGeo = resolveAndValidateWorkspaceGeography(geoInput, hierarchy);
+    const nextLocStatus: LocationAssignmentStatus = explicitUnassigned
+      ? 'unassigned'
+      : resolvedGeo.assemblyConstituency ||
+          resolvedGeo.mandalOrMunicipality ||
+          resolvedGeo.villageOrGp
+        ? 'assigned'
+        : explicitParlWide
+          ? 'parliamentary_wide'
+          : ((existing.location_assignment_status as LocationAssignmentStatus) ||
+              'unassigned');
+
+    const nextClassStatus: ClassificationStatus =
+      action === 'leave_uncategorized' ? 'uncategorized' : 'categorized';
+    const nextVersion = Number(existing.document_version || 1) + 1;
+    const prevHistory = Array.isArray(existing.classification_history)
+      ? existing.classification_history
+      : [];
+    const nextHistory = [
+      ...prevHistory,
+      {
+        action,
+        fromSection: existing.target_section || existing.section,
+        fromCategory: existing.target_category || existing.document_category,
+        toSection: nextSection,
+        toCategory: nextCategory,
+        locationAssignmentStatus: nextLocStatus,
+        changedBy: principal.email,
+        at: new Date().toISOString(),
+        notes: body.notes || null,
+      },
+    ];
+
+    await this.db.query(
+      `UPDATE mediasphere.office_data_source_documents
+       SET target_section = $3,
+           target_category = $4,
+           document_category = CASE WHEN $3 = 'official_documents' THEN $4 ELSE COALESCE(document_category, 'supporting_document') END,
+           title = COALESCE(NULLIF($5, ''), title),
+           issuing_department = COALESCE($6, issuing_department),
+           issuing_authority = COALESCE($7, issuing_authority),
+           state = $8,
+           district = $9,
+           parliamentary_constituency = $10,
+           assembly_constituency = $11,
+           mandal_or_municipality = $12,
+           village_or_gp = $13,
+           geographical_scope = $14,
+           location_assignment_status = $15,
+           classification_status = $16,
+           classification_history = $17::jsonb,
+           document_version = $18,
+           updated_at = now()
+       WHERE workspace_id = $1 AND id = $2`,
+      [
+        docWs,
+        documentId,
+        nextSection,
+        nextCategory,
+        (body.title || '').trim(),
+        body.issuingDepartment ?? null,
+        body.issuingAuthority ?? null,
+        resolvedGeo.state,
+        resolvedGeo.district,
+        resolvedGeo.parliamentaryConstituency,
+        resolvedGeo.assemblyConstituency,
+        resolvedGeo.mandalOrMunicipality,
+        resolvedGeo.villageOrGp,
+        nextLocStatus === 'unassigned'
+          ? null
+          : nextLocStatus === 'parliamentary_wide'
+            ? WORKSPACE_FIXED_GEOGRAPHY.entireConstituencyLabel
+            : resolvedGeo.geographicalScope,
+        nextLocStatus,
+        nextClassStatus,
+        JSON.stringify(nextHistory),
+        nextVersion,
+      ],
+    );
+
+    if (Array.isArray(body.linkGroups)) {
+      for (const grp of body.linkGroups) {
+        getSectionOrThrow(grp.section);
+        await this.db.query(
+          `INSERT INTO mediasphere.office_data_document_links (
+             id, workspace_id, document_id, section, category, target_module, worksheet_name, notes, created_by
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+           ON CONFLICT DO NOTHING`,
+          [
+            randomUUID(),
+            docWs,
+            documentId,
+            grp.section,
+            grp.category || null,
+            grp.targetModule || null,
+            grp.worksheetName || null,
+            'Linked during mixed-document review',
+            principal.email,
+          ],
+        );
+      }
+    }
+
+    await this.recordAudit(
+      principal,
+      'document.reviewed',
+      'office_data_source_documents',
+      documentId,
+      {
+        action,
+        targetSection: nextSection,
+        targetCategory: nextCategory,
+        locationAssignmentStatus: nextLocStatus,
+      },
+    );
+
+    return this.getFlexibleDocumentPreview(principal, documentId);
+  }
+
+  async bulkReviewDocuments(
+    principal: AuthenticatedPrincipal,
+    body: {
+      documentIds: string[];
+      action:
+        | 'assign_category'
+        | 'assign_location'
+        | 'confirm_suggested'
+        | 'archive';
+      targetSection?: OfficeSectionId;
+      targetCategory?: string;
+      assemblyConstituency?: string | null;
+      mandalOrMunicipality?: string | null;
+      villageOrGp?: string | null;
+      locationAssignmentStatus?: LocationAssignmentStatus;
+      notes?: string;
+    },
+  ) {
+    await this.ensureReady();
+    const ids = [...new Set((body.documentIds || []).filter(Boolean))];
+    if (!ids.length) {
+      throw new BadRequestException('Select at least one document.');
+    }
+
+    const updated: string[] = [];
+    const failed: Array<{ id: string; error: string }> = [];
+
+    for (const id of ids) {
+      try {
+        if (body.action === 'archive') {
+          await this.reviewDocument(principal, id, {
+            action: 'archive',
+            notes: body.notes,
+          });
+        } else if (body.action === 'confirm_suggested') {
+          await this.reviewDocument(principal, id, {
+            action: 'confirm',
+            notes: body.notes,
+          });
+        } else if (body.action === 'assign_category') {
+          if (!body.targetSection) {
+            throw new BadRequestException('targetSection is required.');
+          }
+          await this.reviewDocument(principal, id, {
+            action: 'reclassify',
+            targetSection: body.targetSection,
+            targetCategory: body.targetCategory,
+            notes: body.notes,
+          });
+        } else if (body.action === 'assign_location') {
+          await this.reviewDocument(principal, id, {
+            action: 'confirm',
+            assemblyConstituency: body.assemblyConstituency,
+            mandalOrMunicipality: body.mandalOrMunicipality,
+            villageOrGp: body.villageOrGp,
+            locationAssignmentStatus: body.locationAssignmentStatus,
+            notes: body.notes,
+          });
+        }
+        updated.push(id);
+      } catch (err) {
+        failed.push({
+          id,
+          error: err instanceof Error ? err.message : 'Bulk action failed',
+        });
+      }
+    }
+
+    return { updatedCount: updated.length, updatedIds: updated, failed };
+  }
+
+  async createDocumentLink(
+    principal: AuthenticatedPrincipal,
+    documentId: string,
+    body: {
+      section: OfficeSectionId;
+      category?: string;
+      targetModule?: string | null;
+      recordId?: string | null;
+      worksheetName?: string | null;
+      notes?: string | null;
+    },
+  ) {
+    await this.ensureReady();
+    const doc = await this.findAuthorizedDocumentRow(principal, documentId);
+    getSectionOrThrow(body.section);
+    const id = randomUUID();
+    await this.db.query(
+      `INSERT INTO mediasphere.office_data_document_links (
+         id, workspace_id, document_id, section, category, target_module, record_id, worksheet_name, notes, created_by
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+       ON CONFLICT DO NOTHING`,
+      [
+        id,
+        String(doc.workspace_id),
+        documentId,
+        body.section,
+        body.category || null,
+        body.targetModule || null,
+        body.recordId || null,
+        body.worksheetName || null,
+        body.notes || null,
+        principal.email,
+      ],
+    );
+    await this.recordAudit(
+      principal,
+      'document.linked',
+      'office_data_source_documents',
+      documentId,
+      body,
+    );
+    return this.getFlexibleDocumentPreview(principal, documentId);
   }
 }

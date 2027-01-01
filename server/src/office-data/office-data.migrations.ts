@@ -610,6 +610,64 @@ export const OFFICE_DATA_MIGRATIONS: readonly OfficeDataMigration[] = [
        ON mediasphere.office_data_custom_records (workspace_id, template_id, section, is_archived, created_at DESC)`,
     ],
   },
+  {
+    version: '20270101_004',
+    name: 'add_intelligent_classification_and_review',
+    statements: [
+      `ALTER TABLE mediasphere.office_data_source_documents
+        ADD COLUMN IF NOT EXISTS classification_status text NOT NULL DEFAULT 'categorized',
+        ADD COLUMN IF NOT EXISTS suggested_section text,
+        ADD COLUMN IF NOT EXISTS suggested_category text,
+        ADD COLUMN IF NOT EXISTS suggested_subcategory text,
+        ADD COLUMN IF NOT EXISTS suggested_target_module text,
+        ADD COLUMN IF NOT EXISTS suggested_location jsonb NOT NULL DEFAULT '{}'::jsonb,
+        ADD COLUMN IF NOT EXISTS suggested_reporting_period text,
+        ADD COLUMN IF NOT EXISTS suggested_source_authority text,
+        ADD COLUMN IF NOT EXISTS classification_confidence numeric(5,2),
+        ADD COLUMN IF NOT EXISTS classification_reason text,
+        ADD COLUMN IF NOT EXISTS detected_groups jsonb NOT NULL DEFAULT '[]'::jsonb,
+        ADD COLUMN IF NOT EXISTS classification_history jsonb NOT NULL DEFAULT '[]'::jsonb,
+        ADD COLUMN IF NOT EXISTS location_assignment_status text NOT NULL DEFAULT 'assigned'`,
+      `UPDATE mediasphere.office_data_source_documents
+       SET location_assignment_status = CASE
+         WHEN COALESCE(assembly_constituency, '') = ''
+              AND COALESCE(mandal_or_municipality, '') = ''
+              AND COALESCE(village_or_gp, '') = ''
+              AND LOWER(COALESCE(geographical_scope, '')) LIKE '%parliamentary%'
+           THEN 'parliamentary_wide'
+         WHEN COALESCE(assembly_constituency, '') = ''
+              AND COALESCE(mandal_or_municipality, '') = ''
+              AND COALESCE(village_or_gp, '') = ''
+           THEN 'unassigned'
+         ELSE 'assigned'
+       END`,
+      `CREATE INDEX IF NOT EXISTS idx_od_docs_cls_status
+       ON mediasphere.office_data_source_documents (workspace_id, is_deleted, is_archived, classification_status, uploaded_at DESC)`,
+      `CREATE TABLE IF NOT EXISTS mediasphere.office_data_document_links (
+        id text PRIMARY KEY,
+        workspace_id text NOT NULL,
+        document_id text NOT NULL REFERENCES mediasphere.office_data_source_documents(id) ON DELETE CASCADE,
+        section text NOT NULL,
+        category text,
+        target_module text,
+        record_id text,
+        worksheet_name text,
+        page_number integer,
+        notes text,
+        created_by text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now()
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_od_doc_links_unique
+       ON mediasphere.office_data_document_links (
+         workspace_id,
+         document_id,
+         section,
+         COALESCE(target_module, ''),
+         COALESCE(record_id, ''),
+         COALESCE(worksheet_name, '')
+       )`,
+    ],
+  },
 ];
 
 export async function runOfficeDataMigrations(

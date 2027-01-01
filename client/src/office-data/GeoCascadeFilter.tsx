@@ -11,6 +11,7 @@ interface GeoCascadeFilterProps {
   mode?: "select" | "filter";
   compact?: boolean;
   hideHeaderLabel?: boolean;
+  showVillage?: boolean;
 }
 
 const selectCls =
@@ -178,6 +179,7 @@ export function GeoCascadeFilter({
   mode = "select",
   compact = false,
   hideHeaderLabel = false,
+  showVillage: propsShowVillage = true,
 }: GeoCascadeFilterProps) {
   const fixedLabel =
     geography.fixedScope?.label ||
@@ -272,7 +274,15 @@ export function GeoCascadeFilter({
       )}
 
       <div
-        className={`grid gap-2.5 ${compact ? "sm:grid-cols-3" : "md:grid-cols-3"}`}
+        className={`grid gap-2.5 ${
+          compact
+            ? propsShowVillage
+              ? "sm:grid-cols-3"
+              : "sm:grid-cols-2"
+            : propsShowVillage
+              ? "md:grid-cols-3"
+              : "md:grid-cols-2"
+        }`}
       >
         {/* 1. Assembly Constituency */}
         <div>
@@ -336,27 +346,29 @@ export function GeoCascadeFilter({
         />
 
         {/* 3. Village / Gram Panchayat / Ward */}
-        <SearchableOptionSelect
-          label={isUrban ? "Ward" : "Village / Gram Panchayat"}
-          value={value.villageOrGp}
-          options={lowerLevelOptions}
-          emptyLabel={isUrban ? "All Wards" : "All Villages"}
-          disabled={!selectedMandal || lowerLevelOptions.length === 0}
-          disabledPlaceholder={
-            !selectedMandal
-              ? "Select Mandal / Municipality first"
-              : isUrban
-                ? "All Wards"
-                : "All Villages"
-          }
-          onChange={(nextVillage) => {
-            onChange({
-              ...value,
-              villageOrGp: nextVillage,
-              wardOrSecretariat: isUrban ? nextVillage : "",
-            });
-          }}
-        />
+        {propsShowVillage && (
+          <SearchableOptionSelect
+            label={isUrban ? "Ward" : "Village / Gram Panchayat"}
+            value={value.villageOrGp}
+            options={lowerLevelOptions}
+            emptyLabel={isUrban ? "All Wards" : "All Villages"}
+            disabled={!selectedMandal || lowerLevelOptions.length === 0}
+            disabledPlaceholder={
+              !selectedMandal
+                ? "Select Mandal / Municipality first"
+                : isUrban
+                  ? "All Wards"
+                  : "All Villages"
+            }
+            onChange={(nextVillage) => {
+              onChange({
+                ...value,
+                villageOrGp: nextVillage,
+                wardOrSecretariat: isUrban ? nextVillage : "",
+              });
+            }}
+          />
+        )}
       </div>
     </div>
   );

@@ -244,6 +244,82 @@ export type DocumentProcessingStatus =
   | "imported"
   | "archived";
 
+export type ClassificationStatus =
+  | "uncategorized"
+  | "category_suggested"
+  | "review_required"
+  | "categorized";
+
+export type LocationAssignmentStatus =
+  | "unassigned"
+  | "parliamentary_wide"
+  | "assigned";
+
+export interface SuggestedLocation {
+  state: string;
+  district: string;
+  parliamentaryConstituency: string;
+  assemblyConstituency: string | null;
+  mandalOrMunicipality: string | null;
+  villageOrGp: string | null;
+  locationAssignmentStatus: LocationAssignmentStatus;
+  matchedFrom: string | null;
+}
+
+export interface DetectedDocumentGroup {
+  groupId: string;
+  sourceType: "worksheet" | "document_section" | "candidate_group";
+  worksheetName?: string;
+  pageNumber?: number;
+  title: string;
+  rowCount: number;
+  sampleHeaders: string[];
+  suggestedSection: OfficeSectionId;
+  suggestedCategory: string;
+  suggestedCategoryLabel: string;
+  suggestedSubcategory: string;
+  suggestedTargetModule: ExistingImportModule | null;
+  suggestedLocation: SuggestedLocation;
+  confidence: number;
+  reason: string;
+}
+
+export interface DocumentLinkItem {
+  id: string;
+  section: OfficeSectionId;
+  category?: string | null;
+  target_module?: string | null;
+  record_id?: string | null;
+  worksheet_name?: string | null;
+  page_number?: number | null;
+  notes?: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface UploadsOverviewStats {
+  awaitingReviewCount: number;
+  uncategorizedCount: number;
+  categorySuggestedCount: number;
+  reviewRequiredCount: number;
+  organizedDocumentsCount: number;
+  extractionFailedCount: number;
+  savedRecordsCount: number;
+  totalDocumentsCount: number;
+  openConflicts: number;
+  uploadBatches: number;
+  bySection: Record<
+    string,
+    {
+      documents: number;
+      records: number;
+      verified: number;
+      customRecords: number;
+      templates: number;
+    }
+  >;
+}
+
 export type CustomFieldType =
   | "short_text"
   | "long_text"
@@ -397,6 +473,16 @@ export interface FlexibleUploadedDocumentItem {
   processingStatus: DocumentProcessingStatus;
   extractionStatus: string;
   extractionError?: string;
+  classificationStatus?: ClassificationStatus;
+  suggestedSection?: OfficeSectionId | null;
+  suggestedCategory?: string | null;
+  suggestedSubcategory?: string | null;
+  suggestedTargetModule?: ExistingImportModule | null;
+  suggestedLocation?: SuggestedLocation | null;
+  classificationConfidence?: number;
+  classificationReason?: string;
+  isMixedDocument?: boolean;
+  detectedGroups?: DetectedDocumentGroup[];
   duplicateChecksumWarning: { id: string; title: string; uploaded_at: string } | null;
   worksheetCount?: number;
   totalRowsExtracted?: number;
@@ -437,6 +523,19 @@ export interface OfficeDocumentItem {
   extractionError?: string | null;
   confidentiality: string;
   verificationStatus: string;
+  classificationStatus?: ClassificationStatus;
+  suggestedSection?: OfficeSectionId | null;
+  suggestedCategory?: string | null;
+  suggestedSubcategory?: string | null;
+  suggestedTargetModule?: ExistingImportModule | null;
+  suggestedLocation?: SuggestedLocation | null;
+  suggestedReportingPeriod?: string | null;
+  suggestedSourceAuthority?: string | null;
+  classificationConfidence?: number | null;
+  classificationReason?: string | null;
+  detectedGroups?: DetectedDocumentGroup[];
+  classificationHistory?: Array<Record<string, unknown>>;
+  locationAssignmentStatus?: LocationAssignmentStatus;
   uploadedBy: string;
   uploadedAt: string;
   updatedAt: string;
@@ -458,6 +557,7 @@ export interface DocumentPreviewResponse {
     tables: string[][][];
   }>;
   candidates: ExtractedCandidate[];
+  links?: DocumentLinkItem[];
   fileVersions: Array<{
     id: string;
     version_number: number;
@@ -563,6 +663,36 @@ export function verificationBadgeClass(status: string): string {
       return "bg-muted text-muted-foreground border-border";
     case "draft":
       return "bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30";
+    default:
+      return "bg-muted text-muted-foreground border-border";
+  }
+}
+
+export function formatClassificationLabel(status?: ClassificationStatus | string): string {
+  switch (status) {
+    case "uncategorized":
+      return "Uncategorized";
+    case "category_suggested":
+      return "Category suggested";
+    case "review_required":
+      return "Review required";
+    case "categorized":
+      return "Categorized";
+    default:
+      return "Categorized";
+  }
+}
+
+export function classificationBadgeClass(status?: ClassificationStatus | string): string {
+  switch (status) {
+    case "categorized":
+      return "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
+    case "category_suggested":
+      return "bg-sky-500/15 text-sky-400 border-sky-500/30";
+    case "review_required":
+      return "bg-amber-500/15 text-amber-400 border-amber-500/30";
+    case "uncategorized":
+      return "bg-slate-500/15 text-slate-300 border-slate-500/30";
     default:
       return "bg-muted text-muted-foreground border-border";
   }

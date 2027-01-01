@@ -967,23 +967,38 @@ export class RagService {
     }> = [
       {
         collection: 'office_data_documents',
-        sql: `SELECT id, title, document_category, target_section, issuing_department, issuing_authority,
+        sql: `SELECT id, title, document_category, target_section, target_category,
+                     classification_status, location_assignment_status,
+                     issuing_department, issuing_authority,
                      assembly_constituency, mandal_or_municipality, village_or_gp,
                      document_summary, extracted_text, verification_status, original_filename
               FROM mediasphere.office_data_source_documents
-              WHERE workspace_id = $1 AND COALESCE(is_deleted, false) = false AND is_archived = false ${confClause}
+              WHERE workspace_id = $1 AND COALESCE(is_deleted, false) = false AND is_archived = false
+                AND COALESCE(verification_status, 'pending_verification') <> 'rejected'
+                ${confClause}
                 AND (title ILIKE $2 OR COALESCE(document_summary,'') ILIKE $2 OR COALESCE(extracted_text,'') ILIKE $2 OR COALESCE(assembly_constituency,'') ILIKE $2 OR COALESCE(mandal_or_municipality,'') ILIKE $2 OR COALESCE(village_or_gp,'') ILIKE $2)
-              ORDER BY uploaded_at DESC LIMIT 20`,
+              ORDER BY CASE WHEN verification_status = 'verified' THEN 0 WHEN classification_status = 'categorized' THEN 1 ELSE 2 END, uploaded_at DESC LIMIT 20`,
         map: (r) => ({
           id: r.id,
           title: r.title,
           status: r.verification_status || 'uploaded',
+          classificationStatus: r.classification_status || 'categorized',
+          targetSection: r.target_section || 'official_documents',
+          targetCategory: r.target_category || r.document_category || '',
           followUpDepartment: r.issuing_department || r.issuing_authority || '',
           assemblyConstituency: r.assembly_constituency || '',
           mandal: r.mandal_or_municipality || '',
           village: r.village_or_gp || '',
-          category: r.document_category || r.target_section || 'official_documents',
-          detail: r.document_summary || String(r.extracted_text || '').slice(0, 500),
+          locationAssignmentStatus: r.location_assignment_status || 'assigned',
+          category: r.target_category || r.document_category || r.target_section || 'official_documents',
+          detail: [
+            r.classification_status && r.classification_status !== 'categorized'
+              ? `[Unconfirmed / ${r.classification_status}]`
+              : '',
+            r.document_summary || String(r.extracted_text || '').slice(0, 500),
+          ]
+            .filter(Boolean)
+            .join(' '),
           content: r.extracted_text || '',
         }),
       },

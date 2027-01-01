@@ -144,21 +144,62 @@ type GlobalSearchResult = {
 
 const LISTED: ListSection[] = ["grievances", "projects", "campaigns"];
 
-const nav: { id: Section; path: string; label: string; icon: typeof LayoutDashboard }[] = [
-  { id: "overview", path: "/", label: "Command Center", icon: LayoutDashboard },
-  { id: "grievances", path: "/grievances", label: "Grievances", icon: MessageSquareWarning },
-  { id: "projects", path: "/projects", label: "Projects & Reports", icon: Building2 },
-  { id: "news", path: "/news", label: "News", icon: Newspaper },
-  { id: "people", path: "/people", label: "Constituency", icon: Users },
-  { id: "campaigns", path: "/campaigns", label: "Campaigns", icon: Send },
-  { id: "outreach", path: "/outreach", label: "Events & Follow-ups", icon: HeartHandshake },
-  { id: "schedule", path: "/schedule", label: "Schedule", icon: CalendarClock },
-  { id: "birthdays", path: "/birthdays", label: "Birthday Wishes", icon: Cake },
-  { id: "analytics", path: "/analytics", label: "Analytics", icon: BarChart3 },
-  { id: "uploads", path: "/uploads", label: "Uploads", icon: Upload },
-  { id: "settings", path: "/settings", label: "Settings", icon: Settings },
-  { id: "iam", path: "/iam", label: "Identity & Access Management", icon: ShieldCheck },
+type NavItem = { id: Section; path: string; label: string; icon: typeof LayoutDashboard };
+type NavGroup = { id: string; label: string; items: NavItem[] };
+
+const NAV_GROUPS: NavGroup[] = [
+  {
+    id: "overview-data",
+    label: "OVERVIEW & DATA",
+    items: [
+      { id: "overview", path: "/", label: "Command Center", icon: LayoutDashboard },
+      { id: "uploads", path: "/uploads", label: "Uploads", icon: Upload },
+      { id: "people", path: "/people", label: "Constituency", icon: Users },
+    ],
+  },
+  {
+    id: "constituency-operations",
+    label: "CONSTITUENCY OPERATIONS",
+    items: [
+      { id: "grievances", path: "/grievances", label: "Grievances", icon: MessageSquareWarning },
+      { id: "projects", path: "/projects", label: "Projects & Reports", icon: Building2 },
+      { id: "outreach", path: "/outreach", label: "Events & Follow-ups", icon: HeartHandshake },
+    ],
+  },
+  {
+    id: "office-management",
+    label: "OFFICE MANAGEMENT",
+    items: [
+      { id: "schedule", path: "/schedule", label: "Schedule", icon: CalendarClock },
+      { id: "birthdays", path: "/birthdays", label: "Birthday Wishes", icon: Cake },
+    ],
+  },
+  {
+    id: "monitoring-insights",
+    label: "MONITORING & INSIGHTS",
+    items: [
+      { id: "news", path: "/news", label: "News", icon: Newspaper },
+      { id: "campaigns", path: "/campaigns", label: "Campaigns", icon: Send },
+      { id: "analytics", path: "/analytics", label: "Analytics", icon: BarChart3 },
+    ],
+  },
+  {
+    id: "settings-group",
+    label: "SETTINGS",
+    items: [
+      { id: "settings", path: "/settings", label: "Settings", icon: Settings },
+    ],
+  },
+  {
+    id: "administration-group",
+    label: "ADMINISTRATION",
+    items: [
+      { id: "iam", path: "/iam", label: "Identity & Access Management", icon: ShieldCheck },
+    ],
+  },
 ];
+
+const nav: NavItem[] = NAV_GROUPS.flatMap((group) => group.items);
 
 function canViewSection(sec: Section, perms: string[] | undefined): boolean {
   switch (sec) {
@@ -192,7 +233,11 @@ function canViewSection(sec: Section, perms: string[] | undefined): boolean {
 }
 
 function sectionFromPath(pathname: string): Section {
-  const match = nav.find((item) => item.path !== "/" && pathname.startsWith(item.path));
+  const match = nav.find(
+    (item) =>
+      item.path !== "/" &&
+      (pathname === item.path || pathname.startsWith(`${item.path}/`)),
+  );
   return match?.id ?? "overview";
 }
 
@@ -295,12 +340,21 @@ function App() {
   );
 
   const permissionsLoaded = Array.isArray(session?.effectivePermissions);
-  const visibleNav = useMemo(
+  const visibleNavGroups = useMemo(
     () =>
       permissionsLoaded
-        ? nav.filter((item) => canViewSection(item.id, session?.effectivePermissions))
+        ? NAV_GROUPS.map((group) => ({
+            ...group,
+            items: group.items.filter((item) =>
+              canViewSection(item.id, session?.effectivePermissions),
+            ),
+          })).filter((group) => group.items.length > 0)
         : [],
     [permissionsLoaded, session?.effectivePermissions],
+  );
+  const visibleNav = useMemo(
+    () => visibleNavGroups.flatMap((group) => group.items),
+    [visibleNavGroups],
   );
   const sectionAllowed = permissionsLoaded && canViewSection(section, session?.effectivePermissions);
 
@@ -629,35 +683,75 @@ function App() {
     >
       <div className="min-h-screen bg-background text-foreground">
         {sidebarOpen && <button className="fixed inset-0 z-30 bg-black/20 md:hidden" onClick={() => setSidebarOpen(false)} aria-label="Close menu" />}
-        <aside className={`fixed inset-y-0 left-0 z-40 flex w-72 flex-col border-r bg-sidebar transition-transform md:translate-x-0 ${sidebarOpen ? "translate-x-0" : "-translate-x-full"}`}>
-          <div className="flex h-20 items-center justify-between border-b px-6">
-            <div className="flex items-center gap-3"><div className="flex size-10 items-center justify-center rounded-xl bg-primary font-display font-bold text-primary-foreground">JV</div><div><p className="font-display font-semibold">JanaVignanam</p><p className="text-xs text-muted-foreground">Constituency database</p></div></div>
-            <button className="md:hidden" onClick={() => setSidebarOpen(false)} aria-label="Close menu"><X className="size-5" /></button>
+        <aside className={`fixed inset-y-0 left-0 z-40 flex h-dvh w-72 flex-col border-r border-sidebar-border bg-sidebar transition-transform md:translate-x-0 ${sidebarOpen ? "translate-x-0" : "-translate-x-full"}`}>
+          <div className="flex h-16 shrink-0 items-center justify-between border-b border-sidebar-border px-5">
+            <div className="flex items-center gap-3">
+              <div className="flex size-9 items-center justify-center rounded-xl bg-primary font-display text-sm font-bold text-primary-foreground">JV</div>
+              <div>
+                <p className="font-display text-sm font-semibold leading-tight text-sidebar-foreground">JanaVignanam</p>
+                <p className="text-[11px] text-muted-foreground">MP Office Workspace</p>
+              </div>
+            </div>
+            <button className="rounded-md p-1 text-muted-foreground hover:bg-sidebar-accent hover:text-foreground md:hidden" onClick={() => setSidebarOpen(false)} aria-label="Close menu">
+              <X className="size-5" />
+            </button>
           </div>
-          <nav className="flex-1 space-y-1 overflow-y-auto p-4">
-            {visibleNav.map((item) => {
-              const Icon = item.icon;
-              return (
-                <NavLink
-                  key={item.id}
-                  to={item.path}
-                  end={item.path === "/"}
-                  onClick={() => setSidebarOpen(false)}
-                  className={({ isActive }) =>
-                    `flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm transition-colors ${
-                      isActive
-                        ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground"
-                        : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
-                    }`
-                  }
-                >
-                  <Icon className="size-4 shrink-0" />
-                  <span className="truncate">{item.label}</span>
-                </NavLink>
-              );
-            })}
+          <nav
+            aria-label="Primary workspace navigation"
+            className="jv-sidebar-scroll min-h-0 flex-1 overflow-y-auto px-3 py-2.5"
+          >
+            {visibleNavGroups.map((group, groupIdx) => (
+              <div
+                key={group.id}
+                className={groupIdx > 0 ? "mt-2.5 border-t border-sidebar-border/60 pt-2.5" : ""}
+              >
+                <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.09em] text-muted-foreground/75">
+                  {group.label}
+                </p>
+                <div className="space-y-0.5">
+                  {group.items.map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <NavLink
+                        key={item.id}
+                        to={item.path}
+                        end={item.path === "/"}
+                        onClick={() => setSidebarOpen(false)}
+                        className={({ isActive }) =>
+                          `group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] leading-snug transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring ${
+                            isActive
+                              ? "bg-sidebar-accent font-medium text-sidebar-accent-foreground shadow-xs"
+                              : "text-muted-foreground hover:bg-sidebar-accent/55 hover:text-foreground"
+                          }`
+                        }
+                      >
+                        <Icon className="size-4 shrink-0" />
+                        <span className="truncate">{item.label}</span>
+                      </NavLink>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
           </nav>
-          <div className="border-t p-4"><div className="mb-3 flex items-center gap-3"><div className="flex size-9 items-center justify-center rounded-full bg-primary/10 text-sm font-semibold text-primary">{session.name.slice(0, 2).toUpperCase()}</div><div className="min-w-0"><p className="truncate text-sm font-medium">{session.name}</p><p className="truncate text-xs text-muted-foreground">{session.roleName || session.email}</p></div></div><button onClick={signOut} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"><LogOut className="size-4" />Sign out</button></div>
+          <div className="shrink-0 border-t border-sidebar-border bg-sidebar p-3">
+            <div className="mb-2 flex items-center gap-2.5 px-1">
+              <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary/15 text-xs font-semibold text-primary">
+                {session.name.slice(0, 2).toUpperCase()}
+              </div>
+              <div className="min-w-0">
+                <p className="truncate text-xs font-medium text-sidebar-foreground">{session.name}</p>
+                <p className="truncate text-[11px] text-muted-foreground">{session.roleName || session.email}</p>
+              </div>
+            </div>
+            <button
+              onClick={signOut}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+            >
+              <LogOut className="size-3.5 shrink-0" />
+              Sign out
+            </button>
+          </div>
         </aside>
         <main className="md:pl-72">
           <header className="sticky top-0 z-20 flex h-20 items-center justify-between border-b bg-background/90 px-5 backdrop-blur md:px-10">

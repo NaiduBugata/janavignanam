@@ -14,7 +14,9 @@ import { DocumentDetailModal } from "./DocumentDetailModal";
 import { GeoCascadeFilter } from "./GeoCascadeFilter";
 import { downloadAuthedFile, officeDataApi } from "./officeDataApi";
 import {
+  classificationBadgeClass,
   emptyGeoFilter,
+  formatClassificationLabel,
   formatFileSize,
   formatProcessingLabel,
   processingBadgeClass,
@@ -581,14 +583,10 @@ export function UploadedDocumentsPanel({
               <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
                 <tr>
                   <th className="px-3 py-2.5">Document Name</th>
-                  <th className="px-3 py-2.5">Data Category</th>
-                  <th className="px-3 py-2.5">File Type</th>
-                  <th className="px-3 py-2.5">File Size</th>
-                  <th className="px-3 py-2.5">Geographical Scope</th>
-                  <th className="px-3 py-2.5">Uploaded By</th>
-                  <th className="px-3 py-2.5">Uploaded Date</th>
-                  <th className="px-3 py-2.5">Last Updated</th>
-                  <th className="px-3 py-2.5">Processing Status</th>
+                  <th className="px-3 py-2.5">Category</th>
+                  <th className="px-3 py-2.5">Location</th>
+                  <th className="px-3 py-2.5">Uploaded</th>
+                  <th className="px-3 py-2.5">Status</th>
                   <th className="px-3 py-2.5 text-right">Actions</th>
                 </tr>
               </thead>
@@ -602,7 +600,10 @@ export function UploadedDocumentsPanel({
                       doc.geographicalScope,
                     ]
                       .filter(Boolean)
-                      .join(" / ") || "Workspace-wide";
+                      .join(" / ") ||
+                    (doc.locationAssignmentStatus === "parliamentary_wide"
+                      ? "Entire Parliamentary Constituency"
+                      : "Unassigned");
                   return (
                     <tr
                       key={doc.id}
@@ -614,11 +615,12 @@ export function UploadedDocumentsPanel({
                         <div className="flex items-start gap-2">
                           <FileText className="mt-0.5 size-4 shrink-0 text-[#1e3a5f]" />
                           <div className="min-w-0">
-                            <p className="max-w-[230px] truncate font-medium text-slate-900">
+                            <p className="max-w-[240px] truncate font-medium text-slate-900">
                               {doc.title}
                             </p>
-                            <p className="max-w-[230px] truncate text-[11px] text-slate-500">
-                              {doc.originalFilename} · v{doc.documentVersion}
+                            <p className="max-w-[240px] truncate text-[11px] text-slate-500">
+                              {doc.originalFilename} · {doc.fileType?.toUpperCase()} ·{" "}
+                              {formatFileSize(doc.fileSize)} · v{doc.documentVersion}
                               {doc.isDeleted ? " · Deleted" : ""}
                             </p>
                           </div>
@@ -634,34 +636,27 @@ export function UploadedDocumentsPanel({
                           {sectionLabelFor(doc.targetSection || doc.section)}
                         </p>
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 font-medium uppercase text-slate-700">
-                        {doc.fileType}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 text-slate-600">
-                        {formatFileSize(doc.fileSize)}
-                      </td>
                       <td className="max-w-[180px] truncate px-3 py-2.5 text-slate-700">
                         {geoLabel}
-                      </td>
-                      <td className="max-w-[150px] truncate px-3 py-2.5 text-slate-600">
-                        {doc.uploadedBy}
                       </td>
                       <td className="whitespace-nowrap px-3 py-2.5 text-slate-600">
                         {doc.uploadedAt
                           ? new Date(doc.uploadedAt).toLocaleDateString()
                           : "—"}
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2.5 text-slate-600">
-                        {doc.updatedAt
-                          ? new Date(doc.updatedAt).toLocaleDateString()
-                          : "—"}
-                      </td>
                       <td className="whitespace-nowrap px-3 py-2.5">
-                        <span
-                          className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium ${processingBadgeClass(doc.processingStatus)}`}
-                        >
-                          {formatProcessingLabel(doc.processingStatus)}
-                        </span>
+                        <div className="flex flex-wrap gap-1">
+                          <span
+                            className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-medium ${processingBadgeClass(doc.processingStatus)}`}
+                          >
+                            {formatProcessingLabel(doc.processingStatus)}
+                          </span>
+                          <span
+                            className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-medium ${classificationBadgeClass(doc.classificationStatus)}`}
+                          >
+                            {formatClassificationLabel(doc.classificationStatus)}
+                          </span>
+                        </div>
                       </td>
                       <td className="whitespace-nowrap px-3 py-2.5 text-right">
                         <div className="inline-flex items-center gap-1">

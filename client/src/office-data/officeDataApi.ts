@@ -10,6 +10,7 @@ import type {
   DocumentUploadResponse,
   ExistingImportModule,
   FlexibleUploadedDocumentItem,
+  LocationAssignmentStatus,
   ModuleImportResult,
   OfficeDataCatalog,
   OfficeDocumentItem,
@@ -17,6 +18,7 @@ import type {
   OfficeSectionId,
   StagedBatchResponse,
   UploadBatchHistoryItem,
+  UploadsOverviewStats,
 } from "./officeDataTypes";
 
 function qs(params: Record<string, string | number | boolean | undefined>): string {
@@ -413,6 +415,82 @@ export const officeDataApi = {
     api<DocumentPreviewResponse>(
       `/api/office-data/documents/${encodeURIComponent(documentId)}/restore`,
       { method: "POST", token, body: { reason } },
+    ),
+
+  getOverview: (token: string) =>
+    api<UploadsOverviewStats>("/api/office-data/overview", { token }),
+
+  reviewDocument: (
+    token: string,
+    documentId: string,
+    body: {
+      action?: "confirm" | "reclassify" | "leave_uncategorized" | "archive";
+      targetSection?: OfficeSectionId;
+      targetCategory?: string;
+      title?: string;
+      assemblyConstituency?: string | null;
+      mandalOrMunicipality?: string | null;
+      villageOrGp?: string | null;
+      locationAssignmentStatus?: LocationAssignmentStatus;
+      issuingDepartment?: string | null;
+      issuingAuthority?: string | null;
+      notes?: string;
+      linkGroups?: Array<{
+        section: OfficeSectionId;
+        category?: string;
+        targetModule?: string | null;
+        worksheetName?: string;
+      }>;
+    },
+  ) =>
+    api<DocumentPreviewResponse>(
+      `/api/office-data/documents/${encodeURIComponent(documentId)}/review`,
+      { method: "POST", token, body },
+    ),
+
+  bulkReviewDocuments: (
+    token: string,
+    body: {
+      documentIds: string[];
+      action:
+        | "assign_category"
+        | "assign_location"
+        | "confirm_suggested"
+        | "archive";
+      targetSection?: OfficeSectionId;
+      targetCategory?: string;
+      assemblyConstituency?: string | null;
+      mandalOrMunicipality?: string | null;
+      villageOrGp?: string | null;
+      locationAssignmentStatus?: LocationAssignmentStatus;
+      notes?: string;
+    },
+  ) =>
+    api<{
+      updatedCount: number;
+      updatedIds: string[];
+      failed: Array<{ id: string; error: string }>;
+    }>("/api/office-data/documents/bulk-review", {
+      method: "POST",
+      token,
+      body,
+    }),
+
+  createDocumentLink: (
+    token: string,
+    documentId: string,
+    body: {
+      section: OfficeSectionId;
+      category?: string;
+      targetModule?: string | null;
+      recordId?: string | null;
+      worksheetName?: string | null;
+      notes?: string | null;
+    },
+  ) =>
+    api<DocumentPreviewResponse>(
+      `/api/office-data/documents/${encodeURIComponent(documentId)}/link`,
+      { method: "POST", token, body },
     ),
 
   getConsolidatedOverview: (token: string) =>

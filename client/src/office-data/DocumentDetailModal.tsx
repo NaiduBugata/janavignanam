@@ -20,7 +20,9 @@ import {
   officeDataApi,
 } from "./officeDataApi";
 import {
+  classificationBadgeClass,
   emptyGeoFilter,
+  formatClassificationLabel,
   formatFileSize,
   formatProcessingLabel,
   processingBadgeClass,
@@ -310,11 +312,18 @@ export function DocumentDetailModal({
                 {doc?.title || "Document Preview"}
               </h3>
               {doc && (
-                <span
-                  className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium ${processingBadgeClass(doc.processingStatus)}`}
-                >
-                  {formatProcessingLabel(doc.processingStatus)}
-                </span>
+                <>
+                  <span
+                    className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium ${processingBadgeClass(doc.processingStatus)}`}
+                  >
+                    {formatProcessingLabel(doc.processingStatus)}
+                  </span>
+                  <span
+                    className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium ${classificationBadgeClass(doc.classificationStatus)}`}
+                  >
+                    {formatClassificationLabel(doc.classificationStatus)}
+                  </span>
+                </>
               )}
               {doc?.isDeleted && (
                 <span className="inline-flex rounded-full border border-rose-300 bg-rose-50 px-2 py-0.5 text-[11px] font-medium text-rose-800">
@@ -700,6 +709,43 @@ export function DocumentDetailModal({
                           <p className="text-xs text-slate-500">Image preview unavailable.</p>
                         )}
                       </div>
+                    </div>
+                  )}
+
+                  {/* Linked Records & Detected Worksheet Groups */}
+                  {((doc.detectedGroups && doc.detectedGroups.length > 0) ||
+                    (detail?.links && detail.links.length > 0)) && (
+                    <div className="space-y-2 rounded-xl border border-slate-200 p-4 text-xs">
+                      <h4 className="font-semibold text-slate-900">
+                        Category Links &amp; Detected Data Groups
+                      </h4>
+                      {detail?.links && detail.links.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {detail.links.map((lnk) => (
+                            <span
+                              key={lnk.id}
+                              className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] text-slate-700"
+                            >
+                              {lnk.section}
+                              {lnk.worksheet_name ? ` · Sheet: ${lnk.worksheet_name}` : ""}
+                              {lnk.target_module ? ` → ${lnk.target_module}` : ""}
+                              {lnk.record_id ? ` (#${lnk.record_id.slice(0, 8)})` : ""}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {doc.detectedGroups && doc.detectedGroups.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {doc.detectedGroups.map((g) => (
+                            <span
+                              key={g.groupId}
+                              className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-300"
+                            >
+                              {g.title} → {g.suggestedCategoryLabel}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
 

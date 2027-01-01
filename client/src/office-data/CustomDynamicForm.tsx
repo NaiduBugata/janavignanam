@@ -140,14 +140,20 @@ export function CustomDynamicForm({
   token,
   catalog,
   templates,
+  activeSection,
   onSaved,
 }: {
   token: string;
   catalog: OfficeDataCatalog;
   templates: CustomTemplateItem[];
+  activeSection?: string;
   onSaved: () => void;
 }) {
-  const activeTemplates = templates.filter((t) => !t.isArchived);
+  const activeTemplates = templates.filter(
+    (t) =>
+      !t.isArchived &&
+      (!activeSection || t.section === activeSection),
+  );
   const [selectedId, setSelectedId] = useState(activeTemplates[0]?.id || "");
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [geo, setGeo] = useState<GeoFilterValue>({ ...emptyGeoFilter });

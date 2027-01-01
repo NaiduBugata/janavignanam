@@ -24,7 +24,10 @@ import { IamAuthGuard, type IamAuthenticatedRequest } from '../iam/iam.guard';
 import { type OfficeSectionId } from './office-data.catalog';
 import type { CustomTemplateInputField } from './office-data-custom';
 import { MAX_OFFICE_UPLOAD_BYTES } from './office-data.parsers';
-import { OfficeDataService, type UploadedFilePayload } from './office-data.service';
+import {
+  OfficeDataService,
+  type UploadedFilePayload,
+} from './office-data.service';
 
 function parseJsonBody<T>(raw: unknown, fallback: T): T {
   if (!raw) return fallback;
@@ -525,6 +528,7 @@ export class OfficeDataController {
       reportingPeriodEnd?: string;
       description?: string;
       confidentiality?: string;
+      autoClassify?: boolean | string;
     },
   ) {
     return this.officeData.flexibleUploadDocuments(
@@ -532,6 +536,12 @@ export class OfficeDataController {
       files || [],
       body,
     );
+  }
+
+  @Get('overview')
+  @RequirePermissions('office_data.view')
+  getUploadsOverview(@Req() req: IamAuthenticatedRequest) {
+    return this.officeData.getUploadsOverview(req.iamPrincipal!);
   }
 
   @Get('documents')
@@ -542,6 +552,7 @@ export class OfficeDataController {
     @Query('category') category?: string,
     @Query('fileType') fileType?: string,
     @Query('processingStatus') processingStatus?: string,
+    @Query('classificationStatus') classificationStatus?: string,
     @Query('q') q?: string,
     @Query('state') state?: string,
     @Query('district') district?: string,
@@ -565,6 +576,7 @@ export class OfficeDataController {
       category,
       fileType,
       processingStatus,
+      classificationStatus,
       q,
       state,
       district,
@@ -609,10 +621,7 @@ export class OfficeDataController {
       documentId,
     );
     res.setHeader('Content-Type', out.mimeType);
-    res.setHeader(
-      'Content-Disposition',
-      `inline; filename="${out.filename}"`,
-    );
+    res.setHeader('Content-Disposition', `inline; filename="${out.filename}"`);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.send(out.data);
   }
@@ -764,8 +773,7 @@ export class OfficeDataController {
       dateFrom,
       dateTo,
       includeArchived: includeArchived === 'true',
-      format:
-        format === 'csv' ? 'csv' : format === 'pdf' ? 'pdf' : 'xlsx',
+      format: format === 'csv' ? 'csv' : format === 'pdf' ? 'pdf' : 'xlsx',
       columns: columns ? columns.split(',').filter(Boolean) : undefined,
       selectedIds: selectedIds
         ? selectedIds.split(',').filter(Boolean)
@@ -1008,6 +1016,80 @@ export class OfficeDataController {
       req.iamPrincipal!,
       id,
       body?.archive !== false,
+    );
+  }
+
+  @Post('documents/:documentId/review')
+  @RequireAnyPermission('office_data.update', 'office_data.verify')
+  reviewDocument(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('documentId') documentId: string,
+    @Body()
+    body: {
+      action?: 'confirm' | 'reclassify' | 'leave_uncategorized' | 'archive';
+      targetSection?: OfficeSectionId;
+      targetCategory?: string;
+      title?: string;
+      assemblyConstituency?: string | null;
+      mandalOrMunicipality?: string | null;
+      villageOrGp?: string | null;
+      locationAssignmentStatus?:
+        'unassigned' | 'parliamentary_wide' | 'assigned';
+      issuingDepartment?: string | null;
+      issuingAuthority?: string | null;
+      notes?: string;
+      linkGroups?: Array<{
+        section: OfficeSectionId;
+        category?: string;
+        targetModule?: string | null;
+        worksheetName?: string;
+      }>;
+    },
+  ) {
+    return this.officeData.reviewDocument(req.iamPrincipal!, documentId, body);
+  }
+
+  @Post('documents/bulk-review')
+  @RequireAnyPermission('office_data.update', 'office_data.verify')
+  bulkReviewDocuments(
+    @Req() req: IamAuthenticatedRequest,
+    @Body()
+    body: {
+      documentIds: string[];
+      action:
+        'assign_category' | 'assign_location' | 'confirm_suggested' | 'archive';
+      targetSection?: OfficeSectionId;
+      targetCategory?: string;
+      assemblyConstituency?: string | null;
+      mandalOrMunicipality?: string | null;
+      villageOrGp?: string | null;
+      locationAssignmentStatus?:
+        'unassigned' | 'parliamentary_wide' | 'assigned';
+      notes?: string;
+    },
+  ) {
+    return this.officeData.bulkReviewDocuments(req.iamPrincipal!, body);
+  }
+
+  @Post('documents/:documentId/link')
+  @RequireAnyPermission('office_data.update', 'office_data.upload')
+  createDocumentLink(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('documentId') documentId: string,
+    @Body()
+    body: {
+      section: OfficeSectionId;
+      category?: string;
+      targetModule?: string | null;
+      recordId?: string | null;
+      worksheetName?: string | null;
+      notes?: string | null;
+    },
+  ) {
+    return this.officeData.createDocumentLink(
+      req.iamPrincipal!,
+      documentId,
+      body,
     );
   }
 

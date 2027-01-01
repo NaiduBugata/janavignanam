@@ -19,6 +19,174 @@ interface DynamicManualFormProps {
   onSaved: () => void;
 }
 
+const CATEGORY_FIELD_FOCUS: Record<string, readonly string[]> = {
+  // Constituency & Location
+  population_statistics: [
+    "populationCount",
+    "malePopulation",
+    "femalePopulation",
+    "householdCount",
+    "reportingPeriod",
+    "dataYear",
+    "sourceAuthority",
+    "sourceReference",
+    "remarks",
+  ],
+  voter_statistics: [
+    "aggregateElectorCount",
+    "maleVoters",
+    "femaleVoters",
+    "otherVoters",
+    "pollingStationCount",
+    "reportingPeriod",
+    "dataYear",
+    "sourceAuthority",
+    "sourceReference",
+    "remarks",
+  ],
+  public_facility: [
+    "facilityName",
+    "facilityType",
+    "responsibleDepartment",
+    "operationalStatus",
+    "dataYear",
+    "sourceAuthority",
+    "sourceReference",
+    "remarks",
+  ],
+  // Representatives & Officials
+  collector: [
+    "fullName",
+    "officialDesignation",
+    "department",
+    "officialJurisdiction",
+    "officePhone",
+    "officialEmail",
+    "termStartDate",
+    "termEndDate",
+    "appointmentStatus",
+    "sourceReference",
+    "remarks",
+  ],
+  joint_collector: [
+    "fullName",
+    "officialDesignation",
+    "department",
+    "officialJurisdiction",
+    "officePhone",
+    "officialEmail",
+    "termStartDate",
+    "termEndDate",
+    "appointmentStatus",
+    "sourceReference",
+    "remarks",
+  ],
+  rdo: [
+    "fullName",
+    "officialDesignation",
+    "department",
+    "officialJurisdiction",
+    "officePhone",
+    "officialEmail",
+    "termStartDate",
+    "termEndDate",
+    "appointmentStatus",
+    "sourceReference",
+    "remarks",
+  ],
+  // MP Office Activities
+  previous_mp_visit: [
+    "programmeTitle",
+    "activityDate",
+    "activityTime",
+    "venue",
+    "purpose",
+    "officialParticipants",
+    "documentedCommitments",
+    "outcome",
+    "followUpDate",
+    "activityStatus",
+    "existingRecordType",
+    "existingRecordRef",
+    "remarks",
+  ],
+  meeting_minutes: [
+    "programmeTitle",
+    "activityDate",
+    "venue",
+    "department",
+    "responsibleOfficer",
+    "officialParticipants",
+    "meetingObservations",
+    "decisions",
+    "requiredAction",
+    "assignedResponsibility",
+    "deadline",
+    "activityStatus",
+    "remarks",
+  ],
+  action_item: [
+    "programmeTitle",
+    "activityDate",
+    "department",
+    "responsibleOfficer",
+    "requiredAction",
+    "assignedResponsibility",
+    "deadline",
+    "followUpDate",
+    "activityStatus",
+    "outcome",
+    "existingRecordType",
+    "existingRecordRef",
+    "remarks",
+  ],
+  // Official Documents
+  government_order: [
+    "title",
+    "referenceNumber",
+    "issuingAuthority",
+    "issuingDepartment",
+    "documentDate",
+    "subject",
+    "relatedReference",
+    "documentSummary",
+    "confidentiality",
+  ],
+  official_correspondence: [
+    "title",
+    "referenceNumber",
+    "sender",
+    "officialRecipient",
+    "issuingDepartment",
+    "documentDate",
+    "subject",
+    "relatedReference",
+    "documentSummary",
+    "confidentiality",
+  ],
+};
+
+const WELFARE_FINANCIAL_ONLY_KEYS = new Set([
+  "originalUnit",
+  "sanctionedAmountInr",
+  "releasedAmountInr",
+  "disbursedAmountInr",
+  "expenditureAmountInr",
+  "pendingAmountInr",
+  "originalAmountRaw",
+  "goNumber",
+  "sanctionDate",
+]);
+
+const HIGHER_LEVEL_ROLES = new Set([
+  "mp",
+  "mlc",
+  "collector",
+  "joint_collector",
+  "rdo",
+  "zp_chairperson",
+]);
+
 const fieldCls =
   "h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/25";
 
@@ -48,18 +216,34 @@ export function DynamicManualForm({
     "ward",
   ]);
 
-  const visibleFields = useMemo(
-    () =>
-      section.fields.filter(
-        (f) =>
-          !HIDDEN_GEO_KEYS.has(f.key) &&
-          (!f.categories ||
-            f.categories.length === 0 ||
-            f.categories.includes(category.id)),
-      ),
+  const [includeOptionalFinance, setIncludeOptionalFinance] = useState(false);
+
+  const visibleFields = useMemo(() => {
+    const focusKeys = CATEGORY_FIELD_FOCUS[category.id];
+    const isBeneficiaryCountOnly =
+      category.id === "beneficiary_statistics" ||
+      category.id === "village_welfare_record";
+    return section.fields.filter((f) => {
+      if (HIDDEN_GEO_KEYS.has(f.key)) return false;
+      if (
+        f.categories &&
+        f.categories.length > 0 &&
+        !f.categories.includes(category.id)
+      ) {
+        return false;
+      }
+      if (focusKeys && !focusKeys.includes(f.key)) return false;
+      if (
+        isBeneficiaryCountOnly &&
+        !includeOptionalFinance &&
+        WELFARE_FINANCIAL_ONLY_KEYS.has(f.key)
+      ) {
+        return false;
+      }
+      return true;
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [section, category.id],
-  );
+  }, [section, category.id, includeOptionalFinance]);
 
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [coveredVillages, setCoveredVillages] = useState<string[]>([]);
@@ -157,16 +341,6 @@ export function DynamicManualForm({
       setSaving(false);
     }
   };
-
-  if (section.id === "official_documents") {
-    return (
-      <div className="rounded-xl border bg-card p-6 text-sm text-muted-foreground">
-        Official documents require an attached file (PDF, DOCX, JPG, or PNG).
-        Switch to the <strong>Upload File</strong> tab to register a new
-        document with metadata and automatic text extraction.
-      </div>
-    );
-  }
 
   const renderFieldInput = (field: OfficeFieldDefinition) => {
     const isRequired =
@@ -439,6 +613,10 @@ export function DynamicManualForm({
       <GeoCascadeFilter
         geography={geography}
         mode="select"
+        showVillage={
+          section.id !== "representatives_officials" ||
+          !HIGHER_LEVEL_ROLES.has(category.id)
+        }
         value={{
           ...emptyGeoFilter,
           assemblyConstituency: String(values.assemblyConstituency || ""),
@@ -457,6 +635,18 @@ export function DynamicManualForm({
           }));
         }}
       />
+
+      {(category.id === "beneficiary_statistics" ||
+        category.id === "village_welfare_record") && (
+        <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+          <input
+            type="checkbox"
+            checked={includeOptionalFinance}
+            onChange={(e) => setIncludeOptionalFinance(e.target.checked)}
+          />
+          Include optional financial figures (sanctioned / released / expenditure)
+        </label>
+      )}
 
       {section.id === "development_projects" && (
         <div className="rounded-lg border bg-muted/20 p-3">

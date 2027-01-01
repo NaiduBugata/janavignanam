@@ -118,6 +118,7 @@ export function CustomTemplateBuilder({
   const [templates, setTemplates] = useState<CustomTemplateItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [includeArchived, setIncludeArchived] = useState(false);
+  const [showAllSections, setShowAllSections] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -345,6 +346,10 @@ export function CustomTemplateBuilder({
     description: f.description,
     exampleValue: f.exampleValue,
   }));
+
+  const displayedTemplates = showAllSections
+    ? templates
+    : templates.filter((t) => !defaultSection || t.section === defaultSection);
 
   return (
     <div className="space-y-4">
@@ -707,13 +712,35 @@ export function CustomTemplateBuilder({
         <div className="rounded-xl border bg-card p-6 text-xs text-muted-foreground">
           Loading custom templates…
         </div>
-      ) : templates.length === 0 ? (
+      ) : displayedTemplates.length === 0 ? (
         <div className="rounded-xl border border-dashed bg-card p-8 text-center text-xs text-muted-foreground">
-          No custom templates created yet. Click <strong>Create Template</strong> to build one for your office workflows.
+          No custom templates found for this category yet. Click <strong>Create Template</strong> to build one, or{" "}
+          <button
+            type="button"
+            onClick={() => setShowAllSections((v) => !v)}
+            className="underline text-primary"
+          >
+            {showAllSections ? "filter to current category" : `show all templates (${templates.length})`}
+          </button>
+          .
         </div>
       ) : (
-        <div className="grid gap-3 md:grid-cols-2">
-          {templates.map((tpl) => (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between text-xs text-muted-foreground">
+            <span>
+              Showing {displayedTemplates.length} template(s){" "}
+              {showAllSections ? "across all categories" : "for this category"}
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowAllSections((v) => !v)}
+              className="text-primary hover:underline"
+            >
+              {showAllSections ? "Only this category" : `Show all (${templates.length})`}
+            </button>
+          </div>
+          <div className="grid gap-3 md:grid-cols-2">
+          {displayedTemplates.map((tpl) => (
             <div
               key={tpl.id}
               className="flex flex-col justify-between gap-3 rounded-xl border bg-card p-4"
@@ -796,6 +823,7 @@ export function CustomTemplateBuilder({
               </div>
             </div>
           ))}
+          </div>
         </div>
       )}
 
