@@ -34,7 +34,7 @@ interface UploadedDocumentsPanelProps {
 }
 
 const inputCls =
-  "h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900 outline-none focus:border-[#1e3a5f] focus:ring-2 focus:ring-[#1e3a5f]/20";
+  "h-9 w-full rounded-lg border border-border bg-background px-2.5 text-xs text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/25";
 
 export function UploadedDocumentsPanel({
   token,
@@ -507,6 +507,7 @@ export function UploadedDocumentsPanel({
           <GeoCascadeFilter
             geography={catalog.geography}
             value={geo}
+            mode="filter"
             onChange={(next) => {
               setGeo(next);
               setPage(1);

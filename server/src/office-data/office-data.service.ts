@@ -23,10 +23,12 @@ import {
   type CustomTemplateInputField,
 } from './office-data-custom';
 import {
+  WORKSPACE_FIXED_GEOGRAPHY,
   getDefaultLocationHierarchy,
   getKnownDepartments,
   normalizePlaceKey,
   recordMatchesLocationScope,
+  resolveAndValidateWorkspaceGeography,
   samePlaceName,
 } from '../iam/iam-locations';
 import { hasPermission, type AuthenticatedPrincipal } from '../iam/iam.policy';
@@ -432,10 +434,14 @@ export class OfficeDataService implements OnModuleInit {
     }
   }
 
-  async getCatalog(principal: AuthenticatedPrincipal) {
-    const hierarchy = this.iam
-      ? await this.iam.getWorkspaceHierarchy(principal.workspaceId)
+  private async getHierarchy(workspaceId: string) {
+    return typeof this.iam?.getWorkspaceHierarchy === 'function'
+      ? this.iam.getWorkspaceHierarchy(workspaceId)
       : getDefaultLocationHierarchy();
+  }
+
+  async getCatalog(principal: AuthenticatedPrincipal) {
+    const hierarchy = await this.getHierarchy(principal.workspaceId);
     const visibleConstituencies =
       principal.locationScope.mode === 'workspace'
         ? hierarchy.constituencies
@@ -464,9 +470,11 @@ export class OfficeDataService implements OnModuleInit {
             return true;
           });
 
-    const statesSet = new Set<string>();
-    const districtsSet = new Set<string>();
-    const pcsSet = new Set<string>();
+    const statesSet = new Set<string>([WORKSPACE_FIXED_GEOGRAPHY.state]);
+    const districtsSet = new Set<string>([WORKSPACE_FIXED_GEOGRAPHY.district]);
+    const pcsSet = new Set<string>([
+      WORKSPACE_FIXED_GEOGRAPHY.parliamentaryConstituency,
+    ]);
 
     try {
       await this.ensureReady();
@@ -534,6 +542,7 @@ export class OfficeDataService implements OnModuleInit {
       geography: {
         workspaceId: principal.workspaceId,
         locationScopeMode: principal.locationScope.mode,
+        fixedScope: WORKSPACE_FIXED_GEOGRAPHY,
         states: [...statesSet].sort((a, b) => a.localeCompare(b)),
         districts: [...districtsSet].sort((a, b) => a.localeCompare(b)),
         parliamentaryConstituencies: [...pcsSet].sort((a, b) => a.localeCompare(b)),
@@ -884,10 +893,19 @@ export class OfficeDataService implements OnModuleInit {
       params.push(query.parliamentaryConstituency.trim());
     }
     if (query.assemblyConstituency) {
-      parts.push(
-        `LOWER(COALESCE(assembly_constituency, '')) = LOWER($${idx++})`,
-      );
-      params.push(query.assemblyConstituency.trim());
+      const acTrim = query.assemblyConstituency.trim();
+      if (acTrim.toLowerCase() === 'entire parliamentary constituency') {
+        parts.push(`COALESCE(assembly_constituency, '') = ''`);
+      } else if (normalizePlaceKey(acTrim) === 'sattenapalli') {
+        parts.push(
+          `LOWER(COALESCE(assembly_constituency, '')) IN ('sattenapalle', 'sattenapalli')`,
+        );
+      } else {
+        parts.push(
+          `LOWER(COALESCE(assembly_constituency, '')) = LOWER($${idx++})`,
+        );
+        params.push(acTrim);
+      }
     }
     if (query.mandalOrMunicipality) {
       parts.push(
@@ -1126,10 +1144,35 @@ export class OfficeDataService implements OnModuleInit {
     }
     const category = getCategoryOrThrow(body.section, body.category);
     const isDraft = !body.submitForVerification;
+    const hierarchy = await this.getHierarchy(principal.workspaceId);
+    const resolvedGeo = resolveAndValidateWorkspaceGeography(
+      {
+        state: body.data?.state as string | undefined,
+        district: body.data?.district as string | undefined,
+        parliamentaryConstituency: body.data?.parliamentaryConstituency as string | undefined,
+        assemblyConstituency: body.data?.assemblyConstituency as string | undefined,
+        mandalOrMunicipality: body.data?.mandalOrMunicipality as string | undefined,
+        villageOrGp: body.data?.villageOrGp as string | undefined,
+        wardOrSecretariat: (body.data?.wardOrSecretariat ?? body.data?.ward) as string | undefined,
+        geographicalScope: body.data?.geographicalScope as string | undefined,
+      },
+      hierarchy,
+    );
     const validated = normalizeAndValidateRecord({
       sectionId: body.section,
       categoryId: category.id,
-      input: body.data || {},
+      input: {
+        ...(body.data || {}),
+        state: resolvedGeo.state,
+        district: resolvedGeo.district,
+        parliamentaryConstituency: resolvedGeo.parliamentaryConstituency,
+        assemblyConstituency: resolvedGeo.assemblyConstituency,
+        mandalOrMunicipality: resolvedGeo.mandalOrMunicipality,
+        villageOrGp: resolvedGeo.villageOrGp,
+        ...(resolvedGeo.wardOrSecretariat
+          ? { wardOrSecretariat: resolvedGeo.wardOrSecretariat }
+          : {}),
+      },
       isDraft,
     });
     if (validated.errors.length > 0) {
@@ -1428,10 +1471,36 @@ export class OfficeDataService implements OnModuleInit {
       return this.getRecordDetails(principal, section, recordId, categoryId);
     }
 
+    const hierarchy = await this.getHierarchy(principal.workspaceId);
+    const rawMergedInput = { ...current, ...(body.data || {}) };
+    const resolvedGeo = resolveAndValidateWorkspaceGeography(
+      {
+        state: rawMergedInput.state as string | undefined,
+        district: rawMergedInput.district as string | undefined,
+        parliamentaryConstituency: rawMergedInput.parliamentaryConstituency as string | undefined,
+        assemblyConstituency: rawMergedInput.assemblyConstituency as string | undefined,
+        mandalOrMunicipality: rawMergedInput.mandalOrMunicipality as string | undefined,
+        villageOrGp: rawMergedInput.villageOrGp as string | undefined,
+        wardOrSecretariat: (rawMergedInput.wardOrSecretariat ?? rawMergedInput.ward) as string | undefined,
+        geographicalScope: rawMergedInput.geographicalScope as string | undefined,
+      },
+      hierarchy,
+    );
     const validated = normalizeAndValidateRecord({
       sectionId: section,
       categoryId,
-      input: { ...current, ...(body.data || {}) },
+      input: {
+        ...rawMergedInput,
+        state: resolvedGeo.state,
+        district: resolvedGeo.district,
+        parliamentaryConstituency: resolvedGeo.parliamentaryConstituency,
+        assemblyConstituency: resolvedGeo.assemblyConstituency,
+        mandalOrMunicipality: resolvedGeo.mandalOrMunicipality,
+        villageOrGp: resolvedGeo.villageOrGp,
+        ...(resolvedGeo.wardOrSecretariat
+          ? { wardOrSecretariat: resolvedGeo.wardOrSecretariat }
+          : {}),
+      },
       isDraft: current.verificationStatus === 'draft' && !body.submitForVerification,
       preserveExistingInrNumbers: true,
     });
@@ -1821,6 +1890,39 @@ export class OfficeDataService implements OnModuleInit {
       [principal.workspaceId, checksum],
     );
 
+    const hierarchy = await this.getHierarchy(principal.workspaceId);
+    const resolvedDefaultGeo = resolveAndValidateWorkspaceGeography(
+      {
+        state: params.defaultLocation?.state as string | undefined,
+        district: params.defaultLocation?.district as string | undefined,
+        parliamentaryConstituency: params.defaultLocation
+          ?.parliamentaryConstituency as string | undefined,
+        assemblyConstituency: params.defaultLocation
+          ?.assemblyConstituency as string | undefined,
+        mandalOrMunicipality: params.defaultLocation
+          ?.mandalOrMunicipality as string | undefined,
+        villageOrGp: params.defaultLocation?.villageOrGp as string | undefined,
+        wardOrSecretariat: params.defaultLocation
+          ?.wardOrSecretariat as string | undefined,
+      },
+      hierarchy,
+    );
+    const effectiveDefaultLocation: Record<string, unknown> = {
+      ...(params.defaultLocation || {}),
+      state: resolvedDefaultGeo.state,
+      district: resolvedDefaultGeo.district,
+      parliamentaryConstituency: resolvedDefaultGeo.parliamentaryConstituency,
+      ...(resolvedDefaultGeo.assemblyConstituency
+        ? { assemblyConstituency: resolvedDefaultGeo.assemblyConstituency }
+        : { assemblyConstituency: null }),
+      ...(resolvedDefaultGeo.mandalOrMunicipality
+        ? { mandalOrMunicipality: resolvedDefaultGeo.mandalOrMunicipality }
+        : { mandalOrMunicipality: null }),
+      ...(resolvedDefaultGeo.villageOrGp
+        ? { villageOrGp: resolvedDefaultGeo.villageOrGp }
+        : { villageOrGp: null }),
+    };
+
     const parsed = await parseSpreadsheetBuffer(
       validatedFile.ext,
       file.buffer,
@@ -1843,7 +1945,7 @@ export class OfficeDataService implements OnModuleInit {
         .join('\n'),
       extractionStatus: 'completed',
       extractionConfidence: 100,
-      defaultLocation: params.defaultLocation,
+      defaultLocation: effectiveDefaultLocation,
     });
 
     const selectedSheet =
@@ -1862,7 +1964,7 @@ export class OfficeDataService implements OnModuleInit {
       headers: selectedSheet.headers,
       rows: selectedSheet.rows,
       columnMapping: suggestedMapping,
-      defaultLocation: params.defaultLocation || {},
+      defaultLocation: effectiveDefaultLocation,
     });
 
     const batchId = randomUUID();
@@ -1884,7 +1986,7 @@ export class OfficeDataService implements OnModuleInit {
         sourceDocId,
         staged.rows.length,
         JSON.stringify(suggestedMapping),
-        JSON.stringify(params.defaultLocation || {}),
+        JSON.stringify(effectiveDefaultLocation),
         JSON.stringify(staged.rows),
         principal.email,
         principal.id,
@@ -2447,14 +2549,16 @@ export class OfficeDataService implements OnModuleInit {
       ? String(body.confidentiality)
       : 'internal';
     const isConf = confLevel === 'confidential' || confLevel === 'restricted';
+    const hierarchy = await this.getHierarchy(principal.workspaceId);
+    const resolvedGeo = resolveAndValidateWorkspaceGeography(body, hierarchy);
 
     this.assertPrincipalCanAccessRecord(principal, {
       id: 'new-doc',
       workspace_id: principal.workspaceId,
       is_confidential: isConf,
-      assembly_constituency: body.assemblyConstituency || '',
-      mandal_or_municipality: body.mandalOrMunicipality || '',
-      village_or_gp: body.villageOrGp || '',
+      assembly_constituency: resolvedGeo.assemblyConstituency || '',
+      mandal_or_municipality: resolvedGeo.mandalOrMunicipality || '',
+      village_or_gp: resolvedGeo.villageOrGp || '',
     });
 
     const docId = randomUUID();
@@ -2496,14 +2600,14 @@ export class OfficeDataService implements OnModuleInit {
         body.sender || meta.sender || null,
         body.officialRecipient || meta.officialRecipient || null,
         body.subject || meta.subject || null,
-        body.state || null,
-        body.district || null,
-        body.parliamentaryConstituency || null,
-        body.assemblyConstituency || null,
-        body.mandalOrMunicipality || null,
-        body.villageOrGp || null,
-        body.wardOrSecretariat || null,
-        body.geographicalScope || null,
+        resolvedGeo.state,
+        resolvedGeo.district,
+        resolvedGeo.parliamentaryConstituency,
+        resolvedGeo.assemblyConstituency,
+        resolvedGeo.mandalOrMunicipality,
+        resolvedGeo.villageOrGp,
+        resolvedGeo.wardOrSecretariat,
+        resolvedGeo.geographicalScope,
         body.relatedReference || null,
         body.documentSummary || meta.documentSummary || null,
         extraction.extractedText || null,
@@ -2938,6 +3042,9 @@ export class OfficeDataService implements OnModuleInit {
       : 'internal';
     const isConf = confLevel === 'confidential' || confLevel === 'restricted';
 
+    const hierarchy = await this.getHierarchy(principal.workspaceId);
+    const resolvedGeo = resolveAndValidateWorkspaceGeography(body, hierarchy);
+
     // Validate geo & confidentiality permissions BEFORE storing any files
     this.assertPrincipalCanAccessDocument(
       principal,
@@ -2946,9 +3053,9 @@ export class OfficeDataService implements OnModuleInit {
         workspace_id: principal.workspaceId,
         is_confidential: isConf,
         is_deleted: false,
-        assembly_constituency: body.assemblyConstituency || '',
-        mandal_or_municipality: body.mandalOrMunicipality || '',
-        village_or_gp: body.villageOrGp || '',
+        assembly_constituency: resolvedGeo.assemblyConstituency || '',
+        mandal_or_municipality: resolvedGeo.mandalOrMunicipality || '',
+        village_or_gp: resolvedGeo.villageOrGp || '',
         uploaded_by_user_id: principal.id,
       },
       { allowUnlocatedByUploader: true },
@@ -3068,14 +3175,14 @@ export class OfficeDataService implements OnModuleInit {
           body.sourceAuthority || meta.issuingAuthority || null,
           body.department || meta.issuingDepartment || null,
           meta.documentDate || null,
-          body.state || null,
-          body.district || null,
-          body.parliamentaryConstituency || null,
-          body.assemblyConstituency || null,
-          body.mandalOrMunicipality || null,
-          body.villageOrGp || null,
-          body.wardOrSecretariat || null,
-          body.geographicalScope || null,
+          resolvedGeo.state,
+          resolvedGeo.district,
+          resolvedGeo.parliamentaryConstituency,
+          resolvedGeo.assemblyConstituency,
+          resolvedGeo.mandalOrMunicipality,
+          resolvedGeo.villageOrGp,
+          resolvedGeo.wardOrSecretariat,
+          resolvedGeo.geographicalScope,
           body.reportingPeriodStart || null,
           body.reportingPeriodEnd || null,
           body.description || meta.documentSummary || null,
@@ -3333,10 +3440,19 @@ export class OfficeDataService implements OnModuleInit {
       params.push(query.parliamentaryConstituency.trim());
     }
     if (query.assemblyConstituency) {
-      parts.push(
-        `LOWER(COALESCE(assembly_constituency, '')) = LOWER($${idx++})`,
-      );
-      params.push(query.assemblyConstituency.trim());
+      const acTrim = query.assemblyConstituency.trim();
+      if (acTrim.toLowerCase() === 'entire parliamentary constituency') {
+        parts.push(`COALESCE(assembly_constituency, '') = ''`);
+      } else if (normalizePlaceKey(acTrim) === 'sattenapalli') {
+        parts.push(
+          `LOWER(COALESCE(assembly_constituency, '')) IN ('sattenapalle', 'sattenapalli')`,
+        );
+      } else {
+        parts.push(
+          `LOWER(COALESCE(assembly_constituency, '')) = LOWER($${idx++})`,
+        );
+        params.push(acTrim);
+      }
     }
     if (query.mandalOrMunicipality) {
       parts.push(
@@ -3553,18 +3669,6 @@ export class OfficeDataService implements OnModuleInit {
         ? nextCategory
         : String(existing.document_category || 'supporting_document');
 
-    const nextAc =
-      body.assemblyConstituency !== undefined
-        ? body.assemblyConstituency || null
-        : (existing.assembly_constituency as string | null);
-    const nextMandal =
-      body.mandalOrMunicipality !== undefined
-        ? body.mandalOrMunicipality || null
-        : (existing.mandal_or_municipality as string | null);
-    const nextVillage =
-      body.villageOrGp !== undefined
-        ? body.villageOrGp || null
-        : (existing.village_or_gp as string | null);
     const nextConf =
       body.confidentiality &&
       (CONFIDENTIALITY_LEVELS as readonly string[]).includes(
@@ -3573,6 +3677,51 @@ export class OfficeDataService implements OnModuleInit {
         ? body.confidentiality
         : String(existing.confidentiality || 'internal');
     const nextIsConf = nextConf === 'confidential' || nextConf === 'restricted';
+
+    const hierarchy = await this.getHierarchy(principal.workspaceId);
+    const candidateAc =
+      body.assemblyConstituency !== undefined
+        ? body.assemblyConstituency || null
+        : (existing.assembly_constituency as string | null);
+    const candidateMandal =
+      body.mandalOrMunicipality !== undefined
+        ? body.mandalOrMunicipality || null
+        : (existing.mandal_or_municipality as string | null);
+    const candidateVillage =
+      body.villageOrGp !== undefined
+        ? body.villageOrGp || null
+        : (existing.village_or_gp as string | null);
+    const resolvedGeo = resolveAndValidateWorkspaceGeography(
+      {
+        state:
+          body.state !== undefined
+            ? body.state
+            : (existing.state as string | null),
+        district:
+          body.district !== undefined
+            ? body.district
+            : (existing.district as string | null),
+        parliamentaryConstituency:
+          body.parliamentaryConstituency !== undefined
+            ? body.parliamentaryConstituency
+            : (existing.parliamentary_constituency as string | null),
+        assemblyConstituency: candidateAc,
+        mandalOrMunicipality: candidateMandal,
+        villageOrGp: candidateVillage,
+        wardOrSecretariat:
+          body.wardOrSecretariat !== undefined
+            ? body.wardOrSecretariat
+            : (existing.ward_or_secretariat as string | null),
+        geographicalScope:
+          body.geographicalScope !== undefined
+            ? body.geographicalScope
+            : (existing.geographical_scope as string | null),
+      },
+      hierarchy,
+    );
+    const nextAc = resolvedGeo.assemblyConstituency;
+    const nextMandal = resolvedGeo.mandalOrMunicipality;
+    const nextVillage = resolvedGeo.villageOrGp;
 
     this.assertPrincipalCanAccessDocument(
       principal,
@@ -3672,20 +3821,14 @@ export class OfficeDataService implements OnModuleInit {
         nextDocCat,
         nextDept,
         nextAuth,
-        body.state !== undefined ? body.state || null : existing.state,
-        body.district !== undefined ? body.district || null : existing.district,
-        body.parliamentaryConstituency !== undefined
-          ? body.parliamentaryConstituency || null
-          : existing.parliamentary_constituency,
+        resolvedGeo.state,
+        resolvedGeo.district,
+        resolvedGeo.parliamentaryConstituency,
         nextAc,
         nextMandal,
         nextVillage,
-        body.wardOrSecretariat !== undefined
-          ? body.wardOrSecretariat || null
-          : existing.ward_or_secretariat,
-        body.geographicalScope !== undefined
-          ? body.geographicalScope || null
-          : existing.geographical_scope,
+        resolvedGeo.wardOrSecretariat,
+        resolvedGeo.geographicalScope,
         nextStart || null,
         nextEnd || null,
         nextSummary,
@@ -5702,6 +5845,9 @@ export class OfficeDataService implements OnModuleInit {
       throw new BadRequestException(errors.join(' '));
     }
 
+    const hierarchy = await this.getHierarchy(principal.workspaceId);
+    const resolvedGeo = resolveAndValidateWorkspaceGeography(body, hierarchy);
+
     const recordId = randomUUID();
     let canonicalRecordId: string | null = null;
 
@@ -5712,12 +5858,12 @@ export class OfficeDataService implements OnModuleInit {
       )
     ) {
       const mapped: Record<string, unknown> = {
-        state: body.state,
-        district: body.district,
-        parliamentaryConstituency: body.parliamentaryConstituency,
-        assemblyConstituency: body.assemblyConstituency,
-        mandal: body.mandalOrMunicipality,
-        village: body.villageOrGp,
+        state: resolvedGeo.state,
+        district: resolvedGeo.district,
+        parliamentaryConstituency: resolvedGeo.parliamentaryConstituency,
+        assemblyConstituency: resolvedGeo.assemblyConstituency || '',
+        mandal: resolvedGeo.mandalOrMunicipality || '',
+        village: resolvedGeo.villageOrGp || '',
       };
       for (const f of template.fields) {
         const val = values[f.fieldKey];
@@ -5767,13 +5913,13 @@ export class OfficeDataService implements OnModuleInit {
         template.targetModule,
         canonicalRecordId,
         JSON.stringify(values),
-        body.state || null,
-        body.district || null,
-        body.parliamentaryConstituency || null,
-        body.assemblyConstituency || null,
-        body.mandalOrMunicipality || null,
-        body.villageOrGp || null,
-        body.wardOrSecretariat || null,
+        resolvedGeo.state,
+        resolvedGeo.district,
+        resolvedGeo.parliamentaryConstituency,
+        resolvedGeo.assemblyConstituency,
+        resolvedGeo.mandalOrMunicipality,
+        resolvedGeo.villageOrGp,
+        resolvedGeo.wardOrSecretariat,
         body.sourceDocumentId || null,
         Boolean(body.isConfidential),
         principal.email,
@@ -5833,21 +5979,50 @@ export class OfficeDataService implements OnModuleInit {
     const { values, errors } = validateCustomRecordValues(fields, mergedRaw);
     if (errors.length > 0) throw new BadRequestException(errors.join(' '));
 
+    const hierarchy = await this.getHierarchy(principal.workspaceId);
+    const resolvedGeo = resolveAndValidateWorkspaceGeography(
+      {
+        state: existing.state as string | null,
+        district: existing.district as string | null,
+        parliamentaryConstituency: existing.parliamentary_constituency as string | null,
+        assemblyConstituency:
+          body.assemblyConstituency !== undefined
+            ? body.assemblyConstituency
+            : (existing.assembly_constituency as string | null),
+        mandalOrMunicipality:
+          body.mandalOrMunicipality !== undefined
+            ? body.mandalOrMunicipality
+            : (existing.mandal_or_municipality as string | null),
+        villageOrGp:
+          body.villageOrGp !== undefined
+            ? body.villageOrGp
+            : (existing.village_or_gp as string | null),
+        wardOrSecretariat: existing.ward_or_secretariat as string | null,
+      },
+      hierarchy,
+    );
+
     await this.db.query(
       `UPDATE mediasphere.office_data_custom_records
        SET values=$3::jsonb,
-           assembly_constituency=COALESCE($4, assembly_constituency),
-           mandal_or_municipality=COALESCE($5, mandal_or_municipality),
-           village_or_gp=COALESCE($6, village_or_gp),
-           updated_by=$7, updated_at=now()
+           state=$4,
+           district=$5,
+           parliamentary_constituency=$6,
+           assembly_constituency=$7,
+           mandal_or_municipality=$8,
+           village_or_gp=$9,
+           updated_by=$10, updated_at=now()
        WHERE workspace_id=$1 AND id=$2`,
       [
         principal.workspaceId,
         recordId,
         JSON.stringify(values),
-        body.assemblyConstituency ?? null,
-        body.mandalOrMunicipality ?? null,
-        body.villageOrGp ?? null,
+        resolvedGeo.state,
+        resolvedGeo.district,
+        resolvedGeo.parliamentaryConstituency,
+        resolvedGeo.assemblyConstituency,
+        resolvedGeo.mandalOrMunicipality,
+        resolvedGeo.villageOrGp,
         principal.email,
       ],
     );
@@ -6093,7 +6268,9 @@ export class OfficeDataService implements OnModuleInit {
         email: pick(row, ['email']).slice(0, 120),
         village: village.slice(0, 80),
         mandal: mandal.slice(0, 80),
-        division: pick(row, ['division', 'district']).slice(0, 80),
+        division: (pick(row, ['division', 'district']) || WORKSPACE_FIXED_GEOGRAPHY.district).slice(0, 80),
+        state: WORKSPACE_FIXED_GEOGRAPHY.state,
+        parliamentaryConstituency: WORKSPACE_FIXED_GEOGRAPHY.parliamentaryConstituency,
         assemblyConstituency: assemblyConstituency.slice(0, 80),
         followUpDepartment: pick(row, ['department', 'followupdepartment', 'responsibledepartment']).slice(0, 120),
         assignedOfficer: pick(row, ['assignedofficer', 'executingagency', 'officer']).slice(0, 120),

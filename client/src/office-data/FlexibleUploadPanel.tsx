@@ -51,7 +51,7 @@ const ACCEPTED_EXTENSIONS =
   ".xlsx,.xls,.csv,.pdf,.docx,.doc,.jpg,.jpeg,.png";
 
 const inputCls =
-  "h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900 outline-none focus:border-[#1e3a5f] focus:ring-2 focus:ring-[#1e3a5f]/20";
+  "h-9 w-full rounded-lg border border-border bg-background px-2.5 text-xs text-foreground outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary/25 disabled:cursor-not-allowed disabled:bg-muted/40 disabled:text-muted-foreground";
 
 function titleFromFilename(name: string): string {
   const clean = (name || "").split(/[\\/]/).pop() || "";
@@ -80,10 +80,11 @@ export function FlexibleUploadPanel({
   const [singleTitle, setSingleTitle] = useState("");
   const [isDragging, setIsDragging] = useState(false);
 
+  const [showAdvancedMapper, setShowAdvancedMapper] = useState(false);
+  const [showAdditionalDetails, setShowAdditionalDetails] = useState(false);
   const [department, setDepartment] = useState("");
   const [sourceAuthority, setSourceAuthority] = useState("");
   const [geo, setGeo] = useState<GeoFilterValue>({ ...emptyGeoFilter });
-  const [geographicalScope, setGeographicalScope] = useState("");
   const [reportingPeriodStart, setReportingPeriodStart] = useState("");
   const [reportingPeriodEnd, setReportingPeriodEnd] = useState("");
   const [description, setDescription] = useState("");
@@ -95,7 +96,6 @@ export function FlexibleUploadPanel({
   const [uploadedResults, setUploadedResults] = useState<
     FlexibleUploadedDocumentItem[]
   >([]);
-  const [showAdvancedMapper, setShowAdvancedMapper] = useState(false);
 
   const addFiles = (incoming: FileList | File[]) => {
     const arr = Array.from(incoming || []);
@@ -181,9 +181,6 @@ export function FlexibleUploadPanel({
       if (geo.villageOrGp) fd.append("villageOrGp", geo.villageOrGp);
       if (geo.wardOrSecretariat) {
         fd.append("wardOrSecretariat", geo.wardOrSecretariat);
-      }
-      if (geographicalScope.trim()) {
-        fd.append("geographicalScope", geographicalScope.trim());
       }
       if (reportingPeriodStart) fd.append("reportingPeriodStart", reportingPeriodStart);
       if (reportingPeriodEnd) fd.append("reportingPeriodEnd", reportingPeriodEnd);
@@ -280,14 +277,14 @@ export function FlexibleUploadPanel({
 
   return (
     <div className="space-y-4">
-      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-5">
+      <div className="space-y-4 rounded-xl border border-border bg-card p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h3 className="font-display text-base font-semibold text-slate-900">
+            <h3 className="font-display text-base font-semibold text-foreground">
               Upload Office Documents — {section.label}
             </h3>
-            <p className="mt-0.5 text-xs text-slate-600">
-              Upload Excel, CSV, PDF, Word, or image files in their existing office format.
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              You can upload existing office documents in their current format. Using a sample or custom template is optional.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -295,7 +292,7 @@ export function FlexibleUploadPanel({
               <button
                 type="button"
                 onClick={() => void handleDownloadTemplate()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground hover:bg-muted"
               >
                 <Download className="size-3.5" />
                 Download Sample Template
@@ -305,7 +302,7 @@ export function FlexibleUploadPanel({
               <button
                 type="button"
                 onClick={onOpenTemplates}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground hover:bg-muted"
               >
                 <FileSpreadsheet className="size-3.5" />
                 Create Template
@@ -314,13 +311,9 @@ export function FlexibleUploadPanel({
           </div>
         </div>
 
-        <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3.5 py-2.5 text-xs text-sky-200 dark:text-sky-200">
-          You can upload existing office documents in their current format. Using a sample or custom template is optional.
-        </div>
-
-        <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
+        <div className="grid gap-3 md:grid-cols-2">
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-700">
+            <label className="mb-1 block text-xs font-medium text-foreground">
               Data Category
             </label>
             <select
@@ -337,7 +330,7 @@ export function FlexibleUploadPanel({
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-700">
+            <label className="mb-1 block text-xs font-medium text-foreground">
               Document Title {queuedFiles.length <= 1 ? "(auto-filled from filename)" : "(per-file below)"}
             </label>
             <input
@@ -346,115 +339,28 @@ export function FlexibleUploadPanel({
               disabled={queuedFiles.length > 1}
               onChange={(e) => setSingleTitle(e.target.value)}
               placeholder="Auto-filled when you pick a file"
-              className={`${inputCls} disabled:bg-slate-50 disabled:text-slate-500`}
-            />
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-700">
-              Confidentiality
-            </label>
-            <select
-              value={confidentiality}
-              onChange={(e) => setConfidentiality(e.target.value)}
-              className={inputCls}
-            >
-              {catalog.statuses.confidentiality.map((lvl) => (
-                <option key={lvl} value={lvl}>
-                  {lvl.replace("_", " ")}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-700">
-              Department <span className="font-normal text-slate-400">(optional)</span>
-            </label>
-            <input
-              type="text"
-              list="flex-upload-departments"
-              value={department}
-              onChange={(e) => setDepartment(e.target.value)}
-              placeholder="e.g. Rural Water Supply, DRDA"
               className={inputCls}
             />
-            <datalist id="flex-upload-departments">
-              {(catalog.departments || []).map((d) => (
-                <option key={d} value={d} />
-              ))}
-            </datalist>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-700">
-              Source Authority <span className="font-normal text-slate-400">(optional)</span>
-            </label>
-            <input
-              type="text"
-              value={sourceAuthority}
-              onChange={(e) => setSourceAuthority(e.target.value)}
-              placeholder="e.g. District Collector Office, Ministry"
-              className={inputCls}
-            />
-          </div>
-
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">
-                Period Start <span className="font-normal text-slate-400">(opt.)</span>
-              </label>
-              <input
-                type="date"
-                value={reportingPeriodStart}
-                onChange={(e) => setReportingPeriodStart(e.target.value)}
-                className={inputCls}
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">
-                Period End <span className="font-normal text-slate-400">(opt.)</span>
-              </label>
-              <input
-                type="date"
-                value={reportingPeriodEnd}
-                onChange={(e) => setReportingPeriodEnd(e.target.value)}
-                className={inputCls}
-              />
-            </div>
           </div>
         </div>
 
-        <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-medium text-slate-700">
-              Geographical Scope <span className="font-normal text-slate-500">(optional — can be added or updated later)</span>
-            </span>
-          </div>
-          <GeoCascadeFilter
-            geography={catalog.geography}
-            value={geo}
-            onChange={setGeo}
-          />
-          <input
-            type="text"
-            value={geographicalScope}
-            onChange={(e) => setGeographicalScope(e.target.value)}
-            placeholder="Optional multi-mandal / constituency-wide scope note (e.g. All 7 assembly constituencies)"
-            className={inputCls}
-          />
-        </div>
+        <GeoCascadeFilter
+          geography={catalog.geography}
+          value={geo}
+          onChange={setGeo}
+          mode="select"
+        />
 
         <div>
-          <label className="mb-1 block text-xs font-medium text-slate-700">
-            Description or Remarks <span className="font-normal text-slate-400">(optional)</span>
+          <label className="mb-1 block text-xs font-medium text-foreground">
+            Remarks <span className="font-normal text-muted-foreground">(optional)</span>
           </label>
           <textarea
             rows={2}
             value={description}
             onChange={(e) => setDescription(e.target.value)}
-            placeholder="Optional summary, GO context, or remarks about the uploaded files..."
-            className="w-full rounded-lg border border-slate-200 bg-white p-2.5 text-xs text-slate-900 outline-none focus:border-[#1e3a5f] focus:ring-2 focus:ring-[#1e3a5f]/20"
+            placeholder="Optional remarks or context about the uploaded files…"
+            className="w-full rounded-lg border border-border bg-background p-2.5 text-xs text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/25"
           />
         </div>
 
@@ -474,15 +380,15 @@ export function FlexibleUploadPanel({
           }}
           className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed p-6 text-center transition-colors ${
             isDragging
-              ? "border-[#1e3a5f] bg-[#1e3a5f]/5"
-              : "border-slate-300 bg-slate-50/50 hover:border-slate-400"
+              ? "border-primary bg-primary/10"
+              : "border-border bg-muted/20 hover:border-primary/50"
           }`}
         >
-          <Upload className="mb-2 size-7 text-[#1e3a5f]" />
-          <p className="text-sm font-medium text-slate-800">
+          <Upload className="mb-2 size-7 text-primary" />
+          <p className="text-sm font-medium text-foreground">
             Drag and drop single or multiple office files here
           </p>
-          <p className="mt-1 text-xs text-slate-500">
+          <p className="mt-1 text-xs text-muted-foreground">
             Supported: XLSX, XLS, CSV, PDF, DOCX, DOC, JPG, JPEG, PNG (up to 15 MB per file)
           </p>
           <input
@@ -501,25 +407,114 @@ export function FlexibleUploadPanel({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="mt-3 inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 text-xs font-medium text-slate-800 hover:bg-slate-100"
+            className="mt-3 inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-background px-4 text-xs font-medium text-foreground hover:bg-muted"
           >
             <FolderOpen className="size-3.5" />
             Browse Files
           </button>
         </div>
 
+        <div>
+          <button
+            type="button"
+            onClick={() => setShowAdditionalDetails((v) => !v)}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+          >
+            {showAdditionalDetails ? (
+              <ChevronUp className="size-3.5" />
+            ) : (
+              <ChevronDown className="size-3.5" />
+            )}
+            Additional Details (Department, Source Authority, Period, Confidentiality)
+          </button>
+          {showAdditionalDetails && (
+            <div className="mt-2.5 grid gap-3 rounded-lg border border-border bg-muted/20 p-3 md:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
+                  Department (optional)
+                </label>
+                <input
+                  type="text"
+                  list="flex-upload-departments"
+                  value={department}
+                  onChange={(e) => setDepartment(e.target.value)}
+                  placeholder="e.g. Rural Water Supply"
+                  className={inputCls}
+                />
+                <datalist id="flex-upload-departments">
+                  {(catalog.departments || []).map((d) => (
+                    <option key={d} value={d} />
+                  ))}
+                </datalist>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
+                  Source Authority (optional)
+                </label>
+                <input
+                  type="text"
+                  value={sourceAuthority}
+                  onChange={(e) => setSourceAuthority(e.target.value)}
+                  placeholder="e.g. District Collector Office"
+                  className={inputCls}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
+                    Period Start
+                  </label>
+                  <input
+                    type="date"
+                    value={reportingPeriodStart}
+                    onChange={(e) => setReportingPeriodStart(e.target.value)}
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
+                    Period End
+                  </label>
+                  <input
+                    type="date"
+                    value={reportingPeriodEnd}
+                    onChange={(e) => setReportingPeriodEnd(e.target.value)}
+                    className={inputCls}
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
+                  Confidentiality
+                </label>
+                <select
+                  value={confidentiality}
+                  onChange={(e) => setConfidentiality(e.target.value)}
+                  className={inputCls}
+                >
+                  {catalog.statuses.confidentiality.map((lvl) => (
+                    <option key={lvl} value={lvl}>
+                      {lvl.replace("_", " ")}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
+        </div>
+
         {queuedFiles.length > 0 && (
-          <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
-            <p className="text-xs font-semibold text-slate-700">
+          <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3">
+            <p className="text-xs font-semibold text-foreground">
               Selected Files ({queuedFiles.length})
             </p>
             <div className="space-y-2">
               {queuedFiles.map((item) => (
                 <div
                   key={item.id}
-                  className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2"
+                  className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-background px-3 py-2"
                 >
-                  <FileText className="size-4 shrink-0 text-[#1e3a5f]" />
+                  <FileText className="size-4 shrink-0 text-primary" />
                   <div className="min-w-0 flex-1">
                     {queuedFiles.length > 1 ? (
                       <input
@@ -535,22 +530,22 @@ export function FlexibleUploadPanel({
                           )
                         }
                         placeholder="Document title"
-                        className="h-7 w-full rounded border border-slate-200 px-2 text-xs text-slate-900"
+                        className="h-7 w-full rounded border border-border bg-background px-2 text-xs text-foreground"
                       />
                     ) : (
-                      <p className="truncate text-xs font-medium text-slate-800">
+                      <p className="truncate text-xs font-medium text-foreground">
                         {item.file.name}
                       </p>
                     )}
-                    <p className="mt-0.5 text-[11px] text-slate-500">
+                    <p className="mt-0.5 text-[11px] text-muted-foreground">
                       {item.file.name} · {formatFileSize(item.file.size)}
                       {item.status === "uploading" ? " · Uploading…" : ""}
                       {item.status === "success" ? " · Uploaded" : ""}
                       {item.status === "failed" && item.error ? ` · Failed: ${item.error}` : ""}
                     </p>
                     {item.status === "uploading" && (
-                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
-                        <div className="h-full w-2/3 animate-pulse rounded-full bg-[#1e3a5f]" />
+                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                        <div className="h-full w-2/3 animate-pulse rounded-full bg-primary" />
                       </div>
                     )}
                   </div>
@@ -569,7 +564,7 @@ export function FlexibleUploadPanel({
                     type="button"
                     onClick={() => removeFile(item.id)}
                     aria-label={`Remove ${item.file.name}`}
-                    className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-rose-600"
+                    className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-destructive"
                   >
                     <Trash2 className="size-3.5" />
                   </button>
@@ -580,22 +575,22 @@ export function FlexibleUploadPanel({
         )}
 
         {error && (
-          <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+          <div className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
             <XCircle className="mt-0.5 size-4 shrink-0" />
             <span>{error}</span>
           </div>
         )}
 
         {notice && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
             <div className="flex items-center gap-2">
-              <CheckCircle2 className="size-4 shrink-0 text-emerald-700" />
+              <CheckCircle2 className="size-4 shrink-0 text-emerald-400" />
               <span>{notice}</span>
             </div>
             <button
               type="button"
               onClick={onOpenDocuments}
-              className="rounded-md bg-emerald-700 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-800"
+              className="rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-500"
             >
               View Uploaded Documents
             </button>
@@ -607,7 +602,7 @@ export function FlexibleUploadPanel({
             type="button"
             disabled={uploading || !queuedFiles.length}
             onClick={() => void handleUpload()}
-            className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#1e3a5f] px-5 text-xs font-medium text-white hover:bg-[#172e4c] disabled:opacity-50"
+            className="inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-5 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
           >
             <Upload className="size-3.5" />
             {uploading
@@ -621,7 +616,7 @@ export function FlexibleUploadPanel({
             <button
               type="button"
               onClick={() => setShowAdvancedMapper((v) => !v)}
-              className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-[#1e3a5f]"
+              className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-primary"
             >
               <FileSpreadsheet className="size-3.5" />
               Advanced: Structured Excel Row Importer
@@ -635,31 +630,31 @@ export function FlexibleUploadPanel({
         </div>
 
         {uploadedResults.length > 0 && (
-          <div className="space-y-2 border-t border-slate-200 pt-4">
-            <p className="text-xs font-semibold text-slate-700">
+          <div className="space-y-2 border-t border-border pt-4">
+            <p className="text-xs font-semibold text-foreground">
               Latest Upload Results
             </p>
             <div className="space-y-2">
               {uploadedResults.map((doc) => (
                 <div
                   key={doc.documentId}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/20 px-3 py-2.5 text-xs"
                 >
                   <div className="min-w-0">
-                    <p className="truncate font-medium text-slate-900">
+                    <p className="truncate font-medium text-foreground">
                       {doc.title}{" "}
-                      <span className="font-normal text-slate-500">
+                      <span className="font-normal text-muted-foreground">
                         ({doc.filename} · {formatFileSize(doc.fileSize)})
                       </span>
                     </p>
-                    <p className="mt-0.5 text-[11px] text-slate-600">
+                    <p className="mt-0.5 text-[11px] text-muted-foreground">
                       {doc.worksheetCount !== undefined
                         ? `${doc.worksheetCount} worksheet(s), ${doc.totalRowsExtracted ?? 0} row(s) preserved`
                         : `${doc.candidateCount ?? 0} structured candidate(s) extracted`}
                       {doc.extractionError ? ` — ${doc.extractionError}` : ""}
                     </p>
                     {doc.duplicateChecksumWarning && (
-                      <p className="mt-0.5 flex items-center gap-1 text-[11px] text-amber-700">
+                      <p className="mt-0.5 flex items-center gap-1 text-[11px] text-amber-400">
                         <AlertTriangle className="size-3 shrink-0" />
                         Identical file checksum already exists: &ldquo;
                         {doc.duplicateChecksumWarning.title}&rdquo;.
@@ -679,7 +674,7 @@ export function FlexibleUploadPanel({
       </div>
 
       {showAdvancedMapper && section.id !== "official_documents" && (
-        <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-3">
+        <div className="rounded-xl border border-border bg-card p-3">
           <SpreadsheetUploadPanel
             token={token}
             section={section}

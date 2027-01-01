@@ -29,7 +29,7 @@ interface SpreadsheetUploadPanelProps {
 }
 
 const inputCls =
-  "h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900 outline-none focus:border-primary focus:ring-2 focus:ring-primary/20";
+  "h-9 w-full rounded-lg border border-border bg-background px-2.5 text-xs text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/25";
 
 export function SpreadsheetUploadPanel({
   token,
@@ -322,8 +322,8 @@ export function SpreadsheetUploadPanel({
           geography={geography}
           value={defaultGeo}
           onChange={setDefaultGeo}
+          mode="select"
           compact
-          title="Geographical Scope (Default for rows without explicit location columns)"
         />
 
         {/* Drag and Drop / Browse Dropzone */}

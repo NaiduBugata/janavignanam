@@ -44,7 +44,7 @@ interface DocumentDetailModalProps {
 }
 
 const inputCls =
-  "h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900 outline-none focus:border-[#1e3a5f] focus:ring-2 focus:ring-[#1e3a5f]/20";
+  "h-9 w-full rounded-lg border border-border bg-background px-2.5 text-xs text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/25";
 
 export function DocumentDetailModal({
   token,
@@ -299,8 +299,8 @@ export function DocumentDetailModal({
   const activeSheet = detail?.worksheets?.[sheetIdx] || detail?.worksheets?.[0];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+      <div className="jv-unified-office flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-border bg-card text-foreground shadow-xl">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
           <div className="min-w-0">
@@ -873,20 +873,18 @@ export function DocumentDetailModal({
                     </div>
                   </div>
 
-                  <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
-                    <p className="text-xs font-medium text-slate-700">
-                      Geographical Scope
-                    </p>
+                  <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3">
                     <GeoCascadeFilter
                       geography={catalog.geography}
                       value={geo}
                       onChange={setGeo}
+                      mode="select"
                     />
                     <input
                       type="text"
                       value={geographicalScope}
                       onChange={(e) => setGeographicalScope(e.target.value)}
-                      placeholder="Multi-location / scope description"
+                      placeholder="Optional multi-location note"
                       className={inputCls}
                     />
                   </div>

@@ -195,12 +195,17 @@
 }
 
 /* Harmonize reused office-data panels inside the unified JANAVIGNANAM dark shell */
-.dark .jv-unified-office .bg-white {
+.dark .jv-unified-office .bg-white,
+.dark .jv-unified-office .hover\:bg-slate-50:hover {
   background-color: var(--card) !important;
 }
 .dark .jv-unified-office .bg-slate-50,
+.dark .jv-unified-office .bg-slate-50\/50,
+.dark .jv-unified-office .bg-slate-50\/60,
+.dark .jv-unified-office .bg-slate-50\/70,
 .dark .jv-unified-office .bg-slate-50\/80,
-.dark .jv-unified-office .bg-slate-100 {
+.dark .jv-unified-office .bg-slate-100,
+.dark .jv-unified-office .disabled\:bg-slate-50:disabled {
   background-color: var(--muted) !important;
 }
 .dark .jv-unified-office .text-slate-900,
@@ -209,7 +214,8 @@
 }
 .dark .jv-unified-office .text-slate-700,
 .dark .jv-unified-office .text-slate-600,
-.dark .jv-unified-office .text-slate-500 {
+.dark .jv-unified-office .text-slate-500,
+.dark .jv-unified-office .text-slate-400 {
   color: var(--muted-foreground) !important;
 }
 .dark .jv-unified-office .border-slate-200,

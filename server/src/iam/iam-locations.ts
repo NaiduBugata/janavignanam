@@ -1,8 +1,16 @@
+import { BadRequestException } from '@nestjs/common';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DESKS, GENERAL_DESK } from '../chatbot/grievance-priority';
-import { ASSEMBLY_CONSTITUENCIES } from '../workspace/workspace.dto';
 import { type LocationScope } from './iam.constants';
+
+export const WORKSPACE_FIXED_GEOGRAPHY = {
+  state: 'Andhra Pradesh',
+  district: 'Palnadu',
+  parliamentaryConstituency: 'Narasaraopet',
+  label: 'Narasaraopet Parliamentary Constituency, Andhra Pradesh',
+  entireConstituencyLabel: 'Entire Parliamentary Constituency',
+} as const;
 
 export interface VillageNode {
   name: string;
@@ -12,7 +20,9 @@ export interface MandalNode {
   name: string;
   constituency: string;
   division: string;
+  kind?: 'mandal' | 'municipality' | 'nagar_panchayat';
   villages: string[];
+  wards?: string[];
 }
 
 export interface ConstituencyNode {
@@ -64,101 +74,341 @@ function toDisplayLabel(value: string): string {
 
 let cachedDefaultHierarchy: WorkspaceLocationHierarchy | null = null;
 
-function resolveContactsJsonPath(): string | null {
+interface PalnaduAssemblySpec {
+  name: string;
+  division: string;
+  mandals: string[];
+  urbanBodies: Array<{
+    name: string;
+    kind: 'municipality' | 'nagar_panchayat';
+    wardCount: number;
+  }>;
+}
+
+/**
+ * Verified Assembly Constituencies, Mandals, and Urban Local Bodies under
+ * Narasaraopet Parliamentary Constituency (Palnadu District, Andhra Pradesh).
+ */
+const PALNADU_ASSEMBLY_SPECS: readonly PalnaduAssemblySpec[] = [
+  {
+    name: 'Pedakurapadu',
+    division: 'Sattenapalle',
+    mandals: ['Amaravathi', 'Atchampet', 'Bellamkonda', 'Krosuru', 'Pedakurapadu'],
+    urbanBodies: [],
+  },
+  {
+    name: 'Chilakaluripet',
+    division: 'Narasaraopet',
+    mandals: ['Chilakaluripet', 'Edlapadu', 'Nadendla'],
+    urbanBodies: [
+      { name: 'Chilakaluripet Municipality', kind: 'municipality', wardCount: 38 },
+    ],
+  },
+  {
+    name: 'Narasaraopet',
+    division: 'Narasaraopet',
+    mandals: ['Narasaraopet', 'Rompicherla'],
+    urbanBodies: [
+      { name: 'Narasaraopet Municipality', kind: 'municipality', wardCount: 34 },
+    ],
+  },
+  {
+    name: 'Sattenapalle',
+    division: 'Sattenapalle',
+    mandals: ['Muppalla', 'Nekarikallu', 'Rajupalem', 'Sattenapalle'],
+    urbanBodies: [
+      { name: 'Sattenapalle Municipality', kind: 'municipality', wardCount: 30 },
+    ],
+  },
+  {
+    name: 'Vinukonda',
+    division: 'Narasaraopet',
+    mandals: ['Bollapalli', 'Ipur', 'Nuzendla', 'Savalyapuram', 'Vinukonda'],
+    urbanBodies: [
+      { name: 'Vinukonda Municipality', kind: 'municipality', wardCount: 26 },
+    ],
+  },
+  {
+    name: 'Gurazala',
+    division: 'Gurazala',
+    mandals: ['Dachepalli', 'Gurazala', 'Machavaram', 'Piduguralla'],
+    urbanBodies: [
+      { name: 'Piduguralla Municipality', kind: 'municipality', wardCount: 30 },
+      { name: 'Dachepalli Nagar Panchayat', kind: 'nagar_panchayat', wardCount: 20 },
+      { name: 'Gurazala Nagar Panchayat', kind: 'nagar_panchayat', wardCount: 20 },
+    ],
+  },
+  {
+    name: 'Macherla',
+    division: 'Gurazala',
+    mandals: ['Durgi', 'Karempudi', 'Macherla', 'Rentachintala', 'Veldurthi'],
+    urbanBodies: [
+      { name: 'Macherla Municipality', kind: 'municipality', wardCount: 29 },
+    ],
+  },
+];
+
+function isCleanVillageLabel(raw: string): boolean {
+  const s = raw.trim();
+  if (!s || s.length < 2) return false;
+  if (/^\d+$/.test(s)) return false;
+  if (/^(town\s*)?unit\b/i.test(s)) return false;
+  if (/^(\d+(st|nd|rd|th)\s*)?ward([-\s]*\d*)?$/i.test(s)) return false;
+  if (/^ward[-\s]+\d+/i.test(s)) return false;
+  return true;
+}
+
+function resolveDataJsonPath(filename: string): string | null {
   const candidates = [
-    join(__dirname, '..', 'workspace', 'data', 'palnadu-contacts.json'),
-    join(process.cwd(), 'src', 'workspace', 'data', 'palnadu-contacts.json'),
-    join(process.cwd(), 'dist', 'workspace', 'data', 'palnadu-contacts.json'),
+    join(__dirname, '..', 'workspace', 'data', filename),
+    join(process.cwd(), 'src', 'workspace', 'data', filename),
+    join(process.cwd(), 'dist', 'workspace', 'data', filename),
   ];
   return candidates.find((p) => existsSync(p)) || null;
 }
 
 /**
- * Builds the default Narasaraopet Parliamentary Constituency location hierarchy
- * directly from existing application datasets (`palnadu-contacts.json` and
- * `ASSEMBLY_CONSTITUENCIES`), without duplicating location tables.
+ * Builds the verified Narasaraopet Parliamentary Constituency location hierarchy
+ * from verified revenue villages (`palnadu-master-villages.json`), official Palnadu
+ * mandal/municipality/ward boundaries, and cleaned GP names from `palnadu-contacts.json`.
  */
 export function getDefaultLocationHierarchy(): WorkspaceLocationHierarchy {
   if (cachedDefaultHierarchy) return cachedDefaultHierarchy;
 
-  const acMap = new Map<
+  const masterPath = resolveDataJsonPath('palnadu-master-villages.json');
+  const masterByMandal: Record<string, { division: string; villages: string[] }> =
+    masterPath ? JSON.parse(readFileSync(masterPath, 'utf8')) : {};
+
+  // Map each canonical mandal -> verified parent AC to reject stray cross-AC rows
+  const mandalToSpec = new Map<
     string,
-    { name: string; division: string; mandals: Map<string, MandalNode> }
+    { acName: string; division: string; mandalName: string }
   >();
-  for (const ac of ASSEMBLY_CONSTITUENCIES) {
-    acMap.set(normalizePlaceKey(ac), {
-      name: ac,
-      division: '',
-      mandals: new Map(),
-    });
-  }
-
-  const file = resolveContactsJsonPath();
-  if (file) {
-    const rows = JSON.parse(readFileSync(file, 'utf8')) as RawContactRow[];
-    for (const row of rows) {
-      const acRaw = String(row[5] || '').trim();
-      const mandalRaw = String(row[6] || '').trim();
-      const villageRaw = String(row[7] || '').trim();
-      const divisionRaw = String(row[8] || '').trim();
-      if (!acRaw || acRaw.toLowerCase() === 'unassigned') continue;
-
-      const acKey = normalizePlaceKey(acRaw);
-      let acEntry = acMap.get(acKey);
-      if (!acEntry) {
-        acEntry = {
-          name: acRaw,
-          division: divisionRaw,
-          mandals: new Map(),
-        };
-        acMap.set(acKey, acEntry);
-      }
-      if (!acEntry.division && divisionRaw && divisionRaw !== 'No division') {
-        acEntry.division = divisionRaw;
-      }
-      if (!mandalRaw) continue;
-      const mKey = normalizePlaceKey(mandalRaw);
-      let mandalEntry = acEntry.mandals.get(mKey);
-      if (!mandalEntry) {
-        mandalEntry = {
-          name: toDisplayLabel(mandalRaw),
-          constituency: acEntry.name,
-          division:
-            divisionRaw && divisionRaw !== 'No division'
-              ? divisionRaw
-              : acEntry.division,
-          villages: [],
-        };
-        acEntry.mandals.set(mKey, mandalEntry);
-      }
-      if (villageRaw) {
-        const vKey = normalizePlaceKey(villageRaw);
-        const already = mandalEntry.villages.some(
-          (existing) => normalizePlaceKey(existing) === vKey,
-        );
-        if (!already) {
-          mandalEntry.villages.push(toDisplayLabel(villageRaw));
-        }
-      }
+  for (const spec of PALNADU_ASSEMBLY_SPECS) {
+    for (const mName of spec.mandals) {
+      mandalToSpec.set(normalizePlaceKey(mName), {
+        acName: spec.name,
+        division: masterByMandal[mName]?.division || spec.division,
+        mandalName: mName,
+      });
     }
   }
 
-  const constituencies: ConstituencyNode[] = [...acMap.values()].map((ac) => ({
-    name: ac.name,
-    division: ac.division,
-    mandals: [...ac.mandals.values()]
-      .map((m) => ({
-        ...m,
-        villages: [...m.villages].sort((a, b) => a.localeCompare(b)),
-      }))
-      .sort((a, b) => a.name.localeCompare(b.name)),
-  }));
+  const villagesByMandalKey = new Map<string, Map<string, string>>();
+  const addVillage = (mandalKey: string, rawVillage: string) => {
+    if (!isCleanVillageLabel(rawVillage)) return;
+    const label = toDisplayLabel(rawVillage);
+    const vKey = normalizePlaceKey(label);
+    let bucket = villagesByMandalKey.get(mandalKey);
+    if (!bucket) {
+      bucket = new Map();
+      villagesByMandalKey.set(mandalKey, bucket);
+    }
+    if (!bucket.has(vKey)) bucket.set(vKey, label);
+  };
+
+  for (const [mName, entry] of Object.entries(masterByMandal)) {
+    const mKey = normalizePlaceKey(mName);
+    for (const v of entry.villages || []) addVillage(mKey, v);
+  }
+
+  const contactsPath = resolveDataJsonPath('palnadu-contacts.json');
+  if (contactsPath) {
+    const rows = JSON.parse(readFileSync(contactsPath, 'utf8')) as RawContactRow[];
+    for (const row of rows) {
+      const mandalRaw = String(row[6] || '').trim();
+      const villageRaw = String(row[7] || '').trim();
+      if (!mandalRaw || !villageRaw) continue;
+      const mKey = normalizePlaceKey(mandalRaw);
+      const specOwner = mandalToSpec.get(mKey);
+      if (!specOwner) continue;
+      const acRaw = String(row[5] || '').trim();
+      // Only absorb GP/habitation names when the row is consistent with the mandal's verified AC
+      if (acRaw && acRaw.toLowerCase() !== 'unassigned' && !samePlaceName(acRaw, specOwner.acName)) {
+        continue;
+      }
+      addVillage(mKey, villageRaw);
+    }
+  }
+
+  const constituencies: ConstituencyNode[] = PALNADU_ASSEMBLY_SPECS.map((spec) => {
+    const mandalNodes: MandalNode[] = spec.mandals.map((mName) => {
+      const mKey = normalizePlaceKey(mName);
+      const vMap = villagesByMandalKey.get(mKey) || new Map<string, string>();
+      return {
+        name: mName,
+        constituency: spec.name,
+        division: masterByMandal[mName]?.division || spec.division,
+        kind: 'mandal',
+        villages: [...vMap.values()].sort((a, b) => a.localeCompare(b)),
+      };
+    });
+
+    const urbanNodes: MandalNode[] = spec.urbanBodies.map((ulb) => {
+      const wards = Array.from({ length: ulb.wardCount }, (_, idx) => `Ward ${idx + 1}`);
+      return {
+        name: ulb.name,
+        constituency: spec.name,
+        division: spec.division,
+        kind: ulb.kind,
+        villages: wards,
+        wards,
+      };
+    });
+
+    return {
+      name: spec.name,
+      division: spec.division,
+      mandals: [...mandalNodes, ...urbanNodes].sort((a, b) =>
+        a.name.localeCompare(b.name),
+      ),
+    };
+  });
 
   cachedDefaultHierarchy = {
     workspaceId: 'default',
     constituencies,
   };
   return cachedDefaultHierarchy;
+}
+
+const ALL_PC_MARKERS = new Set([
+  'entire parliamentary constituency',
+  'all constituencies',
+  'narasaraopet parliamentary constituency',
+  '__all__',
+]);
+const ALL_MANDAL_MARKERS = new Set([
+  'all mandals',
+  'all mandals / municipalities',
+  'all ulbs',
+  '__all__',
+]);
+const ALL_VILLAGE_MARKERS = new Set([
+  'all villages',
+  'all villages / gps',
+  'all wards',
+  '__all__',
+]);
+
+export function resolveAndValidateWorkspaceGeography(
+  input: {
+    state?: string | null;
+    district?: string | null;
+    parliamentaryConstituency?: string | null;
+    assemblyConstituency?: string | null;
+    mandalOrMunicipality?: string | null;
+    villageOrGp?: string | null;
+    wardOrSecretariat?: string | null;
+    geographicalScope?: string | null;
+  },
+  hierarchy: WorkspaceLocationHierarchy = getDefaultLocationHierarchy(),
+): {
+  state: string;
+  district: string;
+  parliamentaryConstituency: string;
+  assemblyConstituency: string | null;
+  mandalOrMunicipality: string | null;
+  villageOrGp: string | null;
+  wardOrSecretariat: string | null;
+  geographicalScope: string | null;
+} {
+  const clean = (v: unknown) => String(v ?? '').trim();
+  const rawAc = clean(input.assemblyConstituency);
+  const rawMandal = clean(input.mandalOrMunicipality);
+  const rawVillage = clean(input.villageOrGp);
+  const rawWard = clean(input.wardOrSecretariat);
+  const rawScope = clean(input.geographicalScope);
+
+  const isAllAc = !rawAc || ALL_PC_MARKERS.has(rawAc.toLowerCase());
+  const isAllMandal = !rawMandal || ALL_MANDAL_MARKERS.has(rawMandal.toLowerCase());
+  const isAllVillage = !rawVillage || ALL_VILLAGE_MARKERS.has(rawVillage.toLowerCase());
+
+  let resolvedAc: ConstituencyNode | null = null;
+  if (!isAllAc) {
+    resolvedAc =
+      hierarchy.constituencies.find((c) => samePlaceName(c.name, rawAc)) || null;
+    if (!resolvedAc) {
+      throw new BadRequestException(
+        `Invalid assembly constituency "${rawAc}" for ${WORKSPACE_FIXED_GEOGRAPHY.parliamentaryConstituency} Parliamentary Constituency.`,
+      );
+    }
+  }
+
+  let resolvedMandal: MandalNode | null = null;
+  if (!isAllMandal) {
+    const allMandals = hierarchy.constituencies.flatMap((c) => c.mandals);
+    const matches = allMandals.filter((m) => samePlaceName(m.name, rawMandal));
+    if (!matches.length) {
+      throw new BadRequestException(
+        `Unknown mandal or municipality "${rawMandal}". Select a valid option under ${WORKSPACE_FIXED_GEOGRAPHY.parliamentaryConstituency} Parliamentary Constituency.`,
+      );
+    }
+    if (resolvedAc) {
+      resolvedMandal =
+        matches.find((m) => samePlaceName(m.constituency, resolvedAc!.name)) ||
+        null;
+      if (!resolvedMandal) {
+        throw new BadRequestException(
+          `"${rawMandal}" does not belong to ${resolvedAc.name} Assembly Constituency.`,
+        );
+      }
+    } else {
+      resolvedMandal = matches[0];
+      resolvedAc =
+        hierarchy.constituencies.find((c) =>
+          samePlaceName(c.name, resolvedMandal!.constituency),
+        ) || null;
+    }
+  }
+
+  let resolvedVillage: string | null = null;
+  if (!isAllVillage) {
+    if (!resolvedMandal) {
+      throw new BadRequestException(
+        `Select a Mandal / Municipality before assigning village "${rawVillage}".`,
+      );
+    }
+    const matchedLocal = resolvedMandal.villages.find((v) =>
+      samePlaceName(v, rawVillage),
+    );
+    if (matchedLocal) {
+      resolvedVillage = matchedLocal;
+    } else {
+      // Reject if the entered village clearly belongs to another verified mandal
+      const allMandals = hierarchy.constituencies.flatMap((c) => c.mandals);
+      const otherOwner = allMandals.find(
+        (m) =>
+          !samePlaceName(m.name, resolvedMandal!.name) &&
+          m.villages.some((v) => samePlaceName(v, rawVillage)),
+      );
+      if (otherOwner) {
+        throw new BadRequestException(
+          `Village/Ward "${rawVillage}" belongs to ${otherOwner.name}, not ${resolvedMandal.name}.`,
+        );
+      }
+      resolvedVillage = rawVillage;
+    }
+  }
+
+  const effectiveScope =
+    rawScope ||
+    (isAllAc && !resolvedMandal ? WORKSPACE_FIXED_GEOGRAPHY.entireConstituencyLabel : '');
+
+  return {
+    state: WORKSPACE_FIXED_GEOGRAPHY.state,
+    district: clean(input.district) || resolvedAc?.division || WORKSPACE_FIXED_GEOGRAPHY.district,
+    parliamentaryConstituency: WORKSPACE_FIXED_GEOGRAPHY.parliamentaryConstituency,
+    assemblyConstituency: resolvedAc ? resolvedAc.name : null,
+    mandalOrMunicipality: resolvedMandal ? resolvedMandal.name : null,
+    villageOrGp: resolvedVillage,
+    wardOrSecretariat:
+      rawWard ||
+      (resolvedMandal && resolvedMandal.kind !== 'mandal' && resolvedVillage
+        ? resolvedVillage
+        : null),
+    geographicalScope: effectiveScope || null,
+  };
 }
 
 export function validateLocationScopeAgainstHierarchy(

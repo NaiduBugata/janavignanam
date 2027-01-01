@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, CheckCircle2, FilePlus2, Plus, Save, X } from "lucide-react";
+import { GeoCascadeFilter } from "./GeoCascadeFilter";
 import { officeDataApi } from "./officeDataApi";
-import type {
-  OfficeDataCatalog,
-  OfficeFieldDefinition,
-  OfficeSectionDefinition,
+import {
+  emptyGeoFilter,
+  formatInrDisplay,
+  type OfficeDataCatalog,
+  type OfficeFieldDefinition,
+  type OfficeSectionDefinition,
 } from "./officeDataTypes";
-import { formatInrDisplay } from "./officeDataTypes";
 
 interface DynamicManualFormProps {
   token: string;
@@ -18,7 +20,7 @@ interface DynamicManualFormProps {
 }
 
 const fieldCls =
-  "h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 outline-none focus:border-primary focus:ring-2 focus:ring-primary/20";
+  "h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/25";
 
 export function DynamicManualForm({
   token,
@@ -35,14 +37,27 @@ export function DynamicManualForm({
     [section, categoryId],
   );
 
+  const HIDDEN_GEO_KEYS = new Set([
+    "state",
+    "district",
+    "parliamentaryConstituency",
+    "assemblyConstituency",
+    "mandalOrMunicipality",
+    "villageOrGp",
+    "wardOrSecretariat",
+    "ward",
+  ]);
+
   const visibleFields = useMemo(
     () =>
       section.fields.filter(
         (f) =>
-          !f.categories ||
-          f.categories.length === 0 ||
-          f.categories.includes(category.id),
+          !HIDDEN_GEO_KEYS.has(f.key) &&
+          (!f.categories ||
+            f.categories.length === 0 ||
+            f.categories.includes(category.id)),
       ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [section, category.id],
   );
 
@@ -420,6 +435,28 @@ export function DynamicManualForm({
           );
         })}
       </div>
+
+      <GeoCascadeFilter
+        geography={geography}
+        mode="select"
+        value={{
+          ...emptyGeoFilter,
+          assemblyConstituency: String(values.assemblyConstituency || ""),
+          mandalOrMunicipality: String(values.mandalOrMunicipality || ""),
+          villageOrGp: String(values.villageOrGp || ""),
+          wardOrSecretariat: String(values.wardOrSecretariat || ""),
+        }}
+        onChange={(nextGeo) => {
+          setDirty(true);
+          setValues((prev) => ({
+            ...prev,
+            assemblyConstituency: nextGeo.assemblyConstituency,
+            mandalOrMunicipality: nextGeo.mandalOrMunicipality,
+            villageOrGp: nextGeo.villageOrGp,
+            wardOrSecretariat: nextGeo.wardOrSecretariat,
+          }));
+        }}
+      />
 
       {section.id === "development_projects" && (
         <div className="rounded-lg border bg-muted/20 p-3">

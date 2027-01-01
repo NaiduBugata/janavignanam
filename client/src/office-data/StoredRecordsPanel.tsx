@@ -284,6 +284,7 @@ export function StoredRecordsPanel({
         <GeoCascadeFilter
           geography={catalog.geography}
           value={geo}
+          mode="filter"
           onChange={(next) => {
             setGeo(next);
             setPage(1);

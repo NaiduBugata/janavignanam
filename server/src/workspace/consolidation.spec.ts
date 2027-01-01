@@ -19,6 +19,11 @@ import {
 } from '../iam/iam.constants';
 import { IamAuthGuard } from '../iam/iam.guard';
 import type { AuthenticatedPrincipal } from '../iam/iam.policy';
+import {
+  WORKSPACE_FIXED_GEOGRAPHY,
+  getDefaultLocationHierarchy,
+  resolveAndValidateWorkspaceGeography,
+} from '../iam/iam-locations';
 import { IamService } from '../iam/iam.service';
 import { OfficeDataExtractorService } from '../office-data/office-data.extractor';
 import {
@@ -608,5 +613,108 @@ describe('Consolidated MP Office Platform Verification', () => {
     await expect(
       ws.login('admin@janavignanam.org', 'WrongPassword'),
     ).rejects.toThrow(UnauthorizedException);
+  });
+
+  it('provides clean verified 7-AC Palnadu master hierarchy, auto-assigns AP & Narasaraopet, and rejects mismatched parent-child geo', () => {
+    const hierarchy = getDefaultLocationHierarchy();
+    const acNames = hierarchy.constituencies.map((c) => c.name);
+    expect(acNames).toEqual([
+      'Pedakurapadu',
+      'Chilakaluripet',
+      'Narasaraopet',
+      'Sattenapalle',
+      'Vinukonda',
+      'Gurazala',
+      'Macherla',
+    ]);
+
+    // Ensure stray cross-AC pollution (e.g. Ipur under Narasaraopet) is eliminated and municipalities have wards
+    const nrtAc = hierarchy.constituencies.find(
+      (c) => c.name === 'Narasaraopet',
+    )!;
+    expect(nrtAc.mandals.map((m) => m.name)).toEqual([
+      'Narasaraopet',
+      'Narasaraopet Municipality',
+      'Rompicherla',
+    ]);
+    const nrtMuni = nrtAc.mandals.find(
+      (m) => m.name === 'Narasaraopet Municipality',
+    )!;
+    expect(nrtMuni.wards?.length).toBe(34);
+    expect(nrtMuni.wards?.[0]).toBe('Ward 1');
+
+    // Numeric booth artifacts must not pollute village lists
+    const cptAc = hierarchy.constituencies.find(
+      (c) => c.name === 'Chilakaluripet',
+    )!;
+    const cptMandal = cptAc.mandals.find((m) => m.name === 'Chilakaluripet')!;
+    expect(cptMandal.villages.some((v) => /^\d+$/.test(v))).toBe(false);
+    expect(cptMandal.villages.some((v) => /^town unit/i.test(v))).toBe(false);
+
+    // Entire Parliamentary Constituency auto-assigns State & PC without individual village/AC
+    const entirePc = resolveAndValidateWorkspaceGeography(
+      { assemblyConstituency: 'Entire Parliamentary Constituency' },
+      hierarchy,
+    );
+    expect(entirePc.state).toBe(WORKSPACE_FIXED_GEOGRAPHY.state);
+    expect(entirePc.parliamentaryConstituency).toBe(
+      WORKSPACE_FIXED_GEOGRAPHY.parliamentaryConstituency,
+    );
+    expect(entirePc.assemblyConstituency).toBeNull();
+    expect(entirePc.geographicalScope).toBe(
+      'Entire Parliamentary Constituency',
+    );
+
+    // Valid village-specific & municipality-ward resolutions
+    const sattenapalleRes = resolveAndValidateWorkspaceGeography(
+      {
+        assemblyConstituency: 'Sattenapalli',
+        mandalOrMunicipality: 'Sattenapalle Municipality',
+        villageOrGp: 'Ward 5',
+      },
+      hierarchy,
+    );
+    expect(sattenapalleRes.assemblyConstituency).toBe('Sattenapalle');
+    expect(sattenapalleRes.mandalOrMunicipality).toBe(
+      'Sattenapalle Municipality',
+    );
+    expect(sattenapalleRes.villageOrGp).toBe('Ward 5');
+    expect(sattenapalleRes.wardOrSecretariat).toBe('Ward 5');
+
+    // Invalid AC, mismatched (AC, Mandal), orphaned village, and cross-mandal village rejected
+    expect(() =>
+      resolveAndValidateWorkspaceGeography(
+        { assemblyConstituency: 'Guntur East' },
+        hierarchy,
+      ),
+    ).toThrow(BadRequestException);
+    expect(() =>
+      resolveAndValidateWorkspaceGeography(
+        {
+          assemblyConstituency: 'Narasaraopet',
+          mandalOrMunicipality: 'Savalyapuram',
+        },
+        hierarchy,
+      ),
+    ).toThrow(BadRequestException);
+    expect(() =>
+      resolveAndValidateWorkspaceGeography(
+        {
+          assemblyConstituency: 'Narasaraopet',
+          villageOrGp: 'Lingamguntla',
+        },
+        hierarchy,
+      ),
+    ).toThrow(BadRequestException);
+    expect(() =>
+      resolveAndValidateWorkspaceGeography(
+        {
+          assemblyConstituency: 'Narasaraopet',
+          mandalOrMunicipality: 'Rompicherla',
+          villageOrGp: 'Boppudi',
+        },
+        hierarchy,
+      ),
+    ).toThrow(BadRequestException);
   });
 });

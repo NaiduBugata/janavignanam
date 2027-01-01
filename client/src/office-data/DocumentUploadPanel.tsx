@@ -262,8 +262,8 @@ export function DocumentUploadPanel({
           geography={catalog.geography}
           value={geo}
           onChange={setGeo}
+          mode="select"
           compact
-          title="Document Geographical Scope"
         />
 
         {/* Drag and Drop / Browse Dropzone */}

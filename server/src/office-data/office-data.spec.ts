@@ -161,6 +161,54 @@ function createOfficeSqlMock() {
           updated_at: new Date(),
           uploaded_at: new Date(),
         });
+      } else if (s.includes('reporting_period_start')) {
+        table('office_data_source_documents').push({
+          id: params[0],
+          workspace_id: params[1],
+          section: 'official_documents',
+          document_category: params[2],
+          target_section: params[3],
+          target_category: params[4],
+          title: params[5],
+          reference_number: params[6],
+          issuing_authority: params[7],
+          issuing_department: params[8],
+          document_date: params[9],
+          state: params[10],
+          district: params[11],
+          parliamentary_constituency: params[12],
+          assembly_constituency: params[13],
+          mandal_or_municipality: params[14],
+          village_or_gp: params[15],
+          ward_or_secretariat: params[16],
+          geographical_scope: params[17],
+          reporting_period_start: params[18],
+          reporting_period_end: params[19],
+          document_summary: params[20],
+          extracted_text: params[21],
+          extraction_status: params[22],
+          processing_status: params[23],
+          extraction_confidence: params[24],
+          extraction_error: params[25],
+          original_filename: params[26],
+          file_type: params[27],
+          mime_type: params[28],
+          file_size: params[29],
+          file_checksum: params[30],
+          document_version: 1,
+          confidentiality: params[31],
+          is_confidential: params[32],
+          verification_status: 'pending_verification',
+          is_archived: false,
+          is_deleted: false,
+          fingerprint: params[33],
+          uploaded_by: params[34],
+          uploaded_by_user_id: params[35],
+          metadata: JSON.parse(String(params[36] || '{}')),
+          created_at: new Date(),
+          updated_at: new Date(),
+          uploaded_at: new Date(),
+        });
       } else {
         table('office_data_source_documents').push({
           id: params[0],
@@ -1141,5 +1189,89 @@ describe('OfficeData Integration, IAM Scoping, Conflicts & Extraction', () => {
     const failedBiff = await extractFlexibleSpreadsheet('xls', biffStub);
     expect(failedBiff.status).toBe('failed');
     expect(failedBiff.errorMessage).toContain('stored securely');
+  });
+
+  it('auto-assigns Andhra Pradesh & Narasaraopet PC, accepts municipality wards, and rejects mismatched parent-child geography over HTTP', async () => {
+    const cat = await request(app.getHttpServer() as App)
+      .get('/api/office-data/catalog')
+      .set('Authorization', 'Bearer tok-mp-alpha')
+      .expect(200);
+    expect(cat.body.geography.fixedScope.state).toBe('Andhra Pradesh');
+    expect(cat.body.geography.fixedScope.parliamentaryConstituency).toBe('Narasaraopet');
+    expect(cat.body.geography.constituencies.map((c: { name: string }) => c.name)).toEqual([
+      'Pedakurapadu',
+      'Chilakaluripet',
+      'Narasaraopet',
+      'Sattenapalle',
+      'Vinukonda',
+      'Gurazala',
+      'Macherla',
+    ]);
+
+    // 1. Mismatched (Assembly Constituency, Mandal) is rejected with 400
+    await request(app.getHttpServer() as App)
+      .post('/api/office-data/records')
+      .set('Authorization', 'Bearer tok-mp-alpha')
+      .send({
+        section: 'welfare_financial',
+        category: 'state_welfare_scheme',
+        submitForVerification: true,
+        data: {
+          schemeName: 'Mismatch Geo Scheme',
+          financialYear: '2025-26',
+          assemblyConstituency: 'Narasaraopet',
+          mandalOrMunicipality: 'Savalyapuram',
+        },
+      })
+      .expect(400);
+
+    // 2. Valid municipality + ward record automatically receives Andhra Pradesh & Narasaraopet PC
+    const validRec = await request(app.getHttpServer() as App)
+      .post('/api/office-data/records')
+      .set('Authorization', 'Bearer tok-mp-alpha')
+      .send({
+        section: 'welfare_financial',
+        category: 'state_welfare_scheme',
+        submitForVerification: true,
+        data: {
+          schemeName: 'Sattenapalle Urban Ward Grant',
+          financialYear: '2025-26',
+          assemblyConstituency: 'Sattenapalle',
+          mandalOrMunicipality: 'Sattenapalle Municipality',
+          villageOrGp: 'Ward 10',
+        },
+      })
+      .expect(201);
+    expect(validRec.body.record.state).toBe('Andhra Pradesh');
+    expect(validRec.body.record.parliamentaryConstituency).toBe('Narasaraopet');
+    expect(validRec.body.record.assemblyConstituency).toBe('Sattenapalle');
+    expect(validRec.body.record.mandalOrMunicipality).toBe('Sattenapalle Municipality');
+    expect(validRec.body.record.villageOrGp).toBe('Ward 10');
+
+    // 3. Entire Parliamentary Constituency document upload succeeds cleanly without individual village/AC
+    const wb = new ExcelJS.Workbook();
+    const sheet = wb.addWorksheet('DistrictSummary');
+    sheet.addRow(['Constituency', 'Total Works']);
+    sheet.addRow(['Narasaraopet PC', 42]);
+    const xlsxBuf = Buffer.from(await wb.xlsx.writeBuffer());
+
+    const pcUpload = await request(app.getHttpServer() as App)
+      .post('/api/office-data/documents/flexible-upload')
+      .set('Authorization', 'Bearer tok-mp-alpha')
+      .field('section', 'official_documents')
+      .field('category', 'official_notification')
+      .field('title', 'Parliamentary Constituency Annual Abstract')
+      .field('assemblyConstituency', 'Entire Parliamentary Constituency')
+      .attach('files', xlsxBuf, 'pc_abstract.xlsx')
+      .expect(201);
+    const pcDocId = pcUpload.body.documents[0].documentId as string;
+
+    const pcDetail = await request(app.getHttpServer() as App)
+      .get(`/api/office-data/documents/${pcDocId}/preview`)
+      .set('Authorization', 'Bearer tok-mp-alpha')
+      .expect(200);
+    expect(pcDetail.body.document.state).toBe('Andhra Pradesh');
+    expect(pcDetail.body.document.parliamentaryConstituency).toBe('Narasaraopet');
+    expect(pcDetail.body.document.assemblyConstituency).toBeNull();
   });
 });

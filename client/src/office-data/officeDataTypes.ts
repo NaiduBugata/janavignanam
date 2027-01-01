@@ -61,15 +61,19 @@ export interface OfficeSectionDefinition {
   fields: readonly OfficeFieldDefinition[];
 }
 
+export interface GeoHierarchyMandal {
+  name: string;
+  constituency: string;
+  division: string;
+  kind?: "mandal" | "municipality" | "nagar_panchayat";
+  villages: string[];
+  wards?: string[];
+}
+
 export interface GeoHierarchyConstituency {
   name: string;
   division: string;
-  mandals: Array<{
-    name: string;
-    constituency: string;
-    division: string;
-    villages: string[];
-  }>;
+  mandals: GeoHierarchyMandal[];
 }
 
 export interface OfficeDataCatalog {
@@ -85,6 +89,13 @@ export interface OfficeDataCatalog {
   geography: {
     workspaceId?: string;
     locationScopeMode?: string;
+    fixedScope?: {
+      state: string;
+      district: string;
+      parliamentaryConstituency: string;
+      label: string;
+      entireConstituencyLabel: string;
+    };
     states: string[];
     districts: string[];
     parliamentaryConstituencies: string[];

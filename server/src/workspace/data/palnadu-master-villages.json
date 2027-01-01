@@ -1,0 +1,508 @@
+{
+  "Chilakaluripet": {
+    "division": "Narasaraopet",
+    "villages": [
+      "Boppudi",
+      "Chinna Pasumarru",
+      "Edavalli",
+      "Gottipadu",
+      "Govindapuram",
+      "Kanthetivarikhandrika",
+      "Kavuru",
+      "Kukkapallivaripalem",
+      "Manukondavaripalem",
+      "Murikipudi",
+      "Pasumarru",
+      "Pothavaram",
+      "Purushothapatnam",
+      "Rajapeta",
+      "Thatapudi",
+      "Veluru"
+    ]
+  },
+  "Edlapadu": {
+    "division": "Narasaraopet",
+    "villages": [
+      "Edlapadu",
+      "Jaladi",
+      "Karuchola",
+      "Kondaveedu",
+      "Marripalem",
+      "Mydavolu",
+      "Sandepudi",
+      "Solasa",
+      "Thimmapuram",
+      "Thurlapadu",
+      "Unnava",
+      "Vankayalapadu",
+      "Viswanadhunikandrika"
+    ]
+  },
+  "Ipur": {
+    "division": "Narasaraopet",
+    "villages": [
+      "Agnigundala",
+      "Angalur",
+      "Bommarajupalli",
+      "Chittapuram",
+      "Dasulapalli",
+      "Gundepalli",
+      "Inumella",
+      "Ipuru",
+      "Kondayapalem",
+      "Kondramutla",
+      "Kotchirla",
+      "Muppalla",
+      "Vanikunta"
+    ]
+  },
+  "Nadendla": {
+    "division": "Narasaraopet",
+    "villages": [
+      "Chandavaram",
+      "Chirumamilla",
+      "Ganapavaram",
+      "Gorijavolu",
+      "Irlapadu",
+      "Kanuparru",
+      "Nadendla",
+      "Nujendlapalli Agraham",
+      "Sankuratripadu",
+      "Sathuluru",
+      "Thubadu"
+    ]
+  },
+  "Narasaraopet": {
+    "division": "Narasaraopet",
+    "villages": [
+      "Dondapadu Agraharam",
+      "Ellamanda",
+      "Guntagarlapadu",
+      "Ikkurru",
+      "Jonnalagadda",
+      "Kakani",
+      "Kesanapalli",
+      "Kondakavuru",
+      "Lingamguntla Agrahar",
+      "Mulakalur",
+      "Narasaraopeta (R)",
+      "Palapadu",
+      "Pamidipadu Agraharam",
+      "Petlurivaripalem",
+      "Potavarappadu",
+      "Ravipadu",
+      "Uppalapadu"
+    ]
+  },
+  "Nuzendla": {
+    "division": "Narasaraopet",
+    "villages": [
+      "Chintala Cheruvu",
+      "Inavolu",
+      "Khambhampadu",
+      "Kondraprolu",
+      "Mukkellapadu",
+      "Mulakalur",
+      "Murthuzapuram",
+      "Nuzendla",
+      "Pamidipadu",
+      "Peddavaram",
+      "Putchanuthala",
+      "Puvvada",
+      "T.Annavaram",
+      "Talarlapalli",
+      "Tellabadu",
+      "Thangirala",
+      "Thimmapuram",
+      "Tripurapuram",
+      "Uppalapadu",
+      "V.Appapuram"
+    ]
+  },
+  "Rompicherla": {
+    "division": "Narasaraopet",
+    "villages": [
+      "Alavala",
+      "Annavaram",
+      "Annavarappadu",
+      "Arepalli",
+      "Dasaripalem",
+      "Gogulapadu",
+      "Machavaram",
+      "Muthanapalli",
+      "Nallagarlapadu",
+      "Rompicherla",
+      "Santhagudipadu",
+      "Thurumella",
+      "Vipparla",
+      "Vipparlapalli Agraham"
+    ]
+  },
+  "Savalyapuram": {
+    "division": "Narasaraopet",
+    "villages": [
+      "Kanumarlapudi",
+      "Karumanchi",
+      "Kothalur",
+      "Pitchikalapalem",
+      "Potluru",
+      "Sanampudi",
+      "Velpuru"
+    ]
+  },
+  "Vinukonda": {
+    "division": "Narasaraopet",
+    "villages": [
+      "Andugulapadu",
+      "Brahmanapalli",
+      "Chowta Palem",
+      "Dondapadu",
+      "Enugupalem",
+      "Gokana Konda",
+      "Koppukonda",
+      "Mada Manchipadu",
+      "Nagulavaram",
+      "Naragayapalem",
+      "Narasarayanipalem",
+      "Nayanipalem",
+      "Neelagangavaram",
+      "Peda Kancherla",
+      "Perumalla Palli",
+      "Settipalli",
+      "Sivapuram",
+      "Surepalli",
+      "Thimmayapalem",
+      "Ummadivaram",
+      "Venkupalem",
+      "Vinukonda",
+      "Vithamrajupalli"
+    ]
+  },
+  "Amaravathi": {
+    "division": "Sattenapalle",
+    "villages": [
+      "Amaravathi",
+      "Attalur",
+      "Dharanikota",
+      "Didugu",
+      "Endroy",
+      "Jupudi",
+      "Karlapudi",
+      "Lingapuram",
+      "Malladi",
+      "Munugodu",
+      "Narukullapadu",
+      "Nemalikallu",
+      "Pedda Madduru",
+      "Pondugala",
+      "Puttipadu",
+      "Unguturu",
+      "Vykuntapuram"
+    ]
+  },
+  "Atchampet": {
+    "division": "Sattenapalle",
+    "villages": [
+      "Ambadipudi",
+      "Challagariga",
+      "Chamarru",
+      "Chigurupadu",
+      "Chintapalli",
+      "Ginjupalli",
+      "Kastala Agraharam",
+      "Kogantivaripalem",
+      "Konduru",
+      "Konur",
+      "Madipadu Agraharam",
+      "Madipaduseri",
+      "Mittapalem",
+      "Oravakallu",
+      "Pedapalem",
+      "Taduvoy",
+      "Tallacheruvu",
+      "Velpuru"
+    ]
+  },
+  "Bellamkonda": {
+    "division": "Sattenapalle",
+    "villages": [
+      "Bellamkonda",
+      "Bodanam",
+      "Chandrajupalem",
+      "Chityala",
+      "Emmajigudem",
+      "Kethavaram",
+      "Kolluru",
+      "Machayapalem",
+      "Mannesultanpalem",
+      "Papayapalem",
+      "Pulichinta",
+      "Vannayapalem",
+      "Venkatayapalem"
+    ]
+  },
+  "Krosuru": {
+    "division": "Sattenapalle",
+    "villages": [
+      "Ananthavaram",
+      "Andukuru",
+      "Balemarru",
+      "Bayyavaram",
+      "Dodleru",
+      "Garikapadu",
+      "Gudipadu",
+      "Hassanbada",
+      "Krosuru",
+      "Parupalle",
+      "Peesapadu",
+      "Thalluru",
+      "Vipparla",
+      "Vutukuru",
+      "Vuyyandana"
+    ]
+  },
+  "Muppalla": {
+    "division": "Sattenapalle",
+    "villages": [
+      "Bollavaram",
+      "Dammalapadu",
+      "Dechavarappadu",
+      "Gollapadu",
+      "Lankela Kurapadu",
+      "Madala",
+      "Muppalla",
+      "Narenpadu",
+      "Paludevarlapadu",
+      "Thondapi"
+    ]
+  },
+  "Nekarikallu": {
+    "division": "Sattenapalle",
+    "villages": [
+      "Chagallu",
+      "Challagundla",
+      "Chejerla",
+      "Chimalamarri",
+      "Gundlapalli",
+      "Kunkalagunta",
+      "Narasingapadu",
+      "Nekarikallu",
+      "Rupenaguntla",
+      "Tripura Puram"
+    ]
+  },
+  "Pedakurapadu": {
+    "division": "Sattenapalle",
+    "villages": [
+      "Balusupadu",
+      "Chinnamakkena",
+      "Garapadu",
+      "Hussainnagaram",
+      "Jalalpuram",
+      "Kambhampadu",
+      "Kasipadu",
+      "Lagadapadu",
+      "Lingamguntla",
+      "Mussapuram",
+      "Patibandla",
+      "Pedakurapadu",
+      "Ramapuram",
+      "Thallur"
+    ]
+  },
+  "Rajupalem": {
+    "division": "Sattenapalle",
+    "villages": [
+      "Balijepalli",
+      "Chowtapayapalem",
+      "Ganapavaram",
+      "Kubadpuram (Anupalem)",
+      "Nemalipuri",
+      "Rajupalem",
+      "Reddigudem",
+      "Uppalapadu"
+    ]
+  },
+  "Sattenapalle": {
+    "division": "Sattenapalle",
+    "villages": [
+      "Abbur",
+      "Bhatlur",
+      "Bhimavaram",
+      "Bhrugubanda",
+      "Dhulipalla",
+      "Gorantla",
+      "Gudipudi",
+      "Kankanalapalli",
+      "Kantepudi",
+      "Kattamuru",
+      "Komerapudi",
+      "Lakkaraju Garlapadu",
+      "Nandigama",
+      "Pakalapadu",
+      "Panidem",
+      "Pedamakkena",
+      "Rentapalla",
+      "Sattenapalli (U)",
+      "Vaddavalli"
+    ]
+  },
+  "Bollapalli": {
+    "division": "Gurazala",
+    "villages": [
+      "Ayyannapalem",
+      "Bollapalli",
+      "Gandiganumala",
+      "Garikapadu",
+      "Gummanampadu",
+      "Gutlapalli",
+      "Kanumala Cheruvu",
+      "Mellavagu",
+      "Perurupadu",
+      "Ravulapuram",
+      "Remidicherla",
+      "Sarikonda Palem",
+      "Vaddemgunta",
+      "Vellaturu"
+    ]
+  },
+  "Dachepalli": {
+    "division": "Gurazala",
+    "villages": [
+      "Alugumallipadu",
+      "Bhatrupalem",
+      "Dachepalli",
+      "Gamalapadu",
+      "Kesanapalli",
+      "Madinapadu",
+      "Mutyalampadu",
+      "Nadikudi",
+      "Pedagarlapadu",
+      "Pondugala",
+      "Ramapuram",
+      "Tangeda"
+    ]
+  },
+  "Durgi": {
+    "division": "Gurazala",
+    "villages": [
+      "Adigoppula",
+      "Atmakuru",
+      "Darivemula",
+      "Dharmavaram",
+      "Durgi",
+      "Kolagutla",
+      "Mutukuru",
+      "Nidanampadu",
+      "Obulesunipalli",
+      "Polepalli"
+    ]
+  },
+  "Gurazala": {
+    "division": "Gurazala",
+    "villages": [
+      "Cherlagudipadu",
+      "Daida",
+      "Gangavaram",
+      "Gogulapadu",
+      "Gottimukkala",
+      "Gurazala",
+      "Madugula",
+      "Pallegunta",
+      "Pulipadu",
+      "Telukutla"
+    ]
+  },
+  "Karempudi": {
+    "division": "Gurazala",
+    "villages": [
+      "Chinagarlapadu",
+      "Chinakodamagundla",
+      "Chintapalli",
+      "Karempudi",
+      "Miriyala",
+      "Narmalapadu",
+      "Pedakodamagundla",
+      "Petasannigandla",
+      "Sankarapuramsiddhayi",
+      "Singarutla",
+      "Veeralakshmipuram",
+      "Voppicherla"
+    ]
+  },
+  "Machavaram": {
+    "division": "Gurazala",
+    "villages": [
+      "Akurajupalli",
+      "Chennayapalem",
+      "Machavaram",
+      "Mallavolu",
+      "Pillutla",
+      "Pinnelli",
+      "Srirukminipuram",
+      "Thadutla",
+      "Vemavaram"
+    ]
+  },
+  "Macherla": {
+    "division": "Gurazala",
+    "villages": [
+      "A.J.Medaka",
+      "Kambhampadu",
+      "Koppunuru",
+      "Kothapalli",
+      "Macherla (R)",
+      "Mutyalampadu",
+      "Nagulavaram",
+      "Pasuvemula",
+      "Pullareddy Gudem",
+      "Rayavaram",
+      "Thallapalli",
+      "Vijayapuri South"
+    ]
+  },
+  "Piduguralla": {
+    "division": "Gurazala",
+    "villages": [
+      "Chinaagraharam",
+      "Guthiknda",
+      "Janapadu",
+      "Julakallu",
+      "Kamepalli",
+      "Karalapadu",
+      "Konanki",
+      "Pedaagraharam",
+      "Piduguralla",
+      "Thummalacheruvu"
+    ]
+  },
+  "Rentachintala": {
+    "division": "Gurazala",
+    "villages": [
+      "Damarapadu",
+      "Goli",
+      "Mallavaram",
+      "Manchikallu",
+      "Mittagudipadu",
+      "Paluvoi",
+      "Pasarlapadu",
+      "Rentachintala",
+      "Rentala",
+      "Tummarakota"
+    ]
+  },
+  "Veldurthi": {
+    "division": "Gurazala",
+    "villages": [
+      "Gottipalla",
+      "Gundlapadu",
+      "Kandlakunta",
+      "Mandadi",
+      "Patlaveedu",
+      "Ratchamallapadu",
+      "Srigiripadu",
+      "Uppalapadu",
+      "Veldurthi"
+    ]
+  }
+}

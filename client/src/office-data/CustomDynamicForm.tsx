@@ -239,16 +239,12 @@ export function CustomDynamicForm({
 
       {template && (
         <>
-          <div className="rounded-lg border bg-muted/20 p-3">
-            <p className="mb-2 text-xs font-medium text-muted-foreground">
-              Geographical Association (optional)
-            </p>
-            <GeoCascadeFilter
-              geography={catalog.geography}
-              value={geo}
-              onChange={setGeo}
-            />
-          </div>
+          <GeoCascadeFilter
+            geography={catalog.geography}
+            value={geo}
+            onChange={setGeo}
+            mode="select"
+          />
 
           <CustomDynamicFormFields
             fields={template.fields}
