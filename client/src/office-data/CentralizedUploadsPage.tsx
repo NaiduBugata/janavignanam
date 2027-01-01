@@ -42,6 +42,14 @@ import {
 } from "./GeoCascadeFilter";
 import { officeDataApi } from "./officeDataApi";
 import {
+  getOrFetchCatalogSummary,
+  getOrFetchCustomTemplates,
+  invalidateCustomTemplatesCache,
+  invalidateGeoClientCache,
+  peekCachedCatalogSummary,
+  peekCachedCustomTemplates,
+} from "./officeDataCache";
+import {
   emptyGeoFilter,
   type CustomTemplateItem,
   type ExistingImportModule,
@@ -139,25 +147,32 @@ export function CentralizedUploadsPage({ token }: { token: string }) {
   );
   const [manualMode, setManualMode] = useState<"standard" | "custom">("standard");
 
-  const [catalog, setCatalog] = useState<OfficeDataCatalog | null>(null);
-  const [customTemplates, setCustomTemplates] = useState<CustomTemplateItem[]>([]);
+  const [catalog, setCatalog] = useState<OfficeDataCatalog | null>(() =>
+    peekCachedCatalogSummary(token),
+  );
+  const [customTemplates, setCustomTemplates] = useState<CustomTemplateItem[]>(
+    () => peekCachedCustomTemplates(token) || [],
+  );
+  const [templatesLoaded, setTemplatesLoaded] = useState(() =>
+    Boolean(peekCachedCustomTemplates(token)),
+  );
   const [selectedCategoryBySection, setSelectedCategoryBySection] = useState<
     Record<string, string>
   >({});
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !peekCachedCatalogSummary(token));
   const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
 
   const loadData = useCallback(async () => {
-    setLoading(true);
+    if (!peekCachedCatalogSummary(token)) {
+      setLoading(true);
+    }
     setError("");
     try {
-      const [cat, tplRes] = await Promise.all([
-        officeDataApi.getCatalog(token),
-        officeDataApi.listCustomTemplates(token).catch(() => ({ items: [] })),
-      ]);
+      const cat = await getOrFetchCatalogSummary(token, () =>
+        officeDataApi.getCatalog(token, "summary"),
+      );
       setCatalog(cat);
-      setCustomTemplates(tplRes.items || []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load Uploads catalog.");
     } finally {
@@ -169,18 +184,47 @@ export function CentralizedUploadsPage({ token }: { token: string }) {
     void loadData();
   }, [loadData]);
 
+  // Lazy-load custom templates only when the user visits Templates or Custom Template manual entry
+  useEffect(() => {
+    const needsTemplates =
+      activeAction === "templates" ||
+      (activeAction === "manual" && manualMode === "custom");
+    if (!needsTemplates || templatesLoaded) return;
+    let cancelled = false;
+    void getOrFetchCustomTemplates(token, () =>
+      officeDataApi.listCustomTemplates(token).then((r) => r.items || []),
+    )
+      .then((items) => {
+        if (!cancelled) {
+          setCustomTemplates(items);
+          setTemplatesLoaded(true);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [token, activeAction, manualMode, templatesLoaded]);
+
   const refreshTemplates = useCallback(async () => {
+    invalidateCustomTemplatesCache(token);
     try {
-      const res = await officeDataApi.listCustomTemplates(token);
-      setCustomTemplates(res.items || []);
+      const items = await getOrFetchCustomTemplates(token, () =>
+        officeDataApi.listCustomTemplates(token).then((r) => r.items || []),
+      );
+      setCustomTemplates(items);
+      setTemplatesLoaded(true);
     } catch {
       // ignore
     }
   }, [token]);
 
   const bumpRefresh = useCallback(() => {
+    if (activeSubtab === "constituency_location") {
+      invalidateGeoClientCache(token);
+    }
     setRefreshKey((k) => k + 1);
-  }, []);
+  }, [activeSubtab, token]);
 
   const canUpload = hasPermission("office_data.upload");
   const canCreate = hasPermission("office_data.create");
@@ -407,7 +451,10 @@ export function CentralizedUploadsPage({ token }: { token: string }) {
                   : "bg-background text-muted-foreground"
               }`}
             >
-              Custom Template Form ({customTemplates.filter((t) => !t.isArchived).length})
+              Custom Template Form
+              {templatesLoaded
+                ? ` (${customTemplates.filter((t) => !t.isArchived).length})`
+                : ""}
             </button>
           </div>
 
@@ -689,6 +736,7 @@ function ExistingModuleUploadWorkspace({
         </div>
 
         <GeoCascadeFilter
+          token={token}
           geography={catalog.geography}
           value={geo}
           onChange={(nextGeo) => {
@@ -904,6 +952,7 @@ function ExistingModuleManualEntry({
         className="space-y-4 rounded-xl border bg-card p-5"
       >
         <GeoCascadeFilter
+          token={token}
           geography={geography}
           value={geo}
           onChange={(nextGeo) => {
@@ -979,6 +1028,7 @@ function ExistingModuleManualEntry({
   return (
     <div className="space-y-3">
       <GeoCascadeFilter
+        token={token}
         geography={geography}
         value={geo}
         onChange={(nextGeo) => {

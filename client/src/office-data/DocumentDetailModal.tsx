@@ -960,6 +960,7 @@ export function DocumentDetailModal({
 
                   <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3">
                     <GeoCascadeFilter
+                      token={token}
                       geography={catalog.geography}
                       value={geo}
                       onChange={(nextGeo) => {

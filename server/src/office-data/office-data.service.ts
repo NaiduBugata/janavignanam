@@ -4,11 +4,14 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleDestroy,
   OnModuleInit,
   Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { Interval } from '@nestjs/schedule';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { hostname } from 'node:os';
 import { normalizeContactPhone, parseBirthday } from '../birthdays/birthdays';
 import { DatabaseService } from '../database/database.service';
 import { defaultStages } from '../workspace/progress-report';
@@ -434,11 +437,39 @@ function toCamelRecord(
   }
 }
 
+interface WorkspaceGeoCacheEntry {
+  at: number;
+  version: number;
+  hierarchy: Awaited<ReturnType<IamService['getWorkspaceHierarchy']>>;
+  states: string[];
+  districts: string[];
+  parliamentaryConstituencies: string[];
+  departments: string[];
+}
+
+const GEO_CACHE_TTL_MS = 5 * 60 * 1000;
+const JOB_WORKER_CONCURRENCY = 1;
+const JOB_EXECUTION_TIMEOUT_MS = 45_000;
+
 @Injectable()
-export class OfficeDataService implements OnModuleInit {
+export class OfficeDataService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(OfficeDataService.name);
   private migrationsReady = false;
   private initPromise: Promise<void> | null = null;
+  private shuttingDown = false;
+  private activeWorkerCount = 0;
+  private activeForegroundRequests = 0;
+  private drainScheduled: ReturnType<typeof setTimeout> | null = null;
+  private readonly workerId = `${hostname()}-${process.pid}-${randomBytes(3).toString('hex')}`;
+  private readonly workspaceGeoCache = new Map<
+    string,
+    WorkspaceGeoCacheEntry
+  >();
+  private readonly workspaceHierarchyCache = new Map<
+    string,
+    { at: number; hierarchy: WorkspaceGeoCacheEntry['hierarchy'] }
+  >();
+  private geoCacheVersion = 1;
 
   constructor(
     private readonly db: DatabaseService,
@@ -446,17 +477,45 @@ export class OfficeDataService implements OnModuleInit {
     @Optional() private readonly iam?: IamService,
   ) {}
 
-  async onModuleInit(): Promise<void> {
-    if (!this.db.isConnected) {
-      const connected = await this.db.ensureConnected().catch(() => false);
-      if (!connected) return;
+  onModuleDestroy(): void {
+    this.shuttingDown = true;
+    if (this.drainScheduled) {
+      clearTimeout(this.drainScheduled);
+      this.drainScheduled = null;
     }
-    try {
-      await this.ensureReady();
-    } catch (err) {
-      this.logger.warn(
-        `Office Data migration deferred until DB is ready: ${err instanceof Error ? err.message : String(err)}`,
-      );
+  }
+
+  async onModuleInit(): Promise<void> {
+    if (process.env.NODE_ENV === 'test' || process.env.JEST_WORKER_ID) {
+      return;
+    }
+    void this.ensureReady()
+      .then(() => {
+        setTimeout(() => {
+          if (!this.shuttingDown) {
+            void this.drainProcessingJobs(JOB_WORKER_CONCURRENCY).catch(
+              () => undefined,
+            );
+          }
+        }, 1200).unref();
+      })
+      .catch((err) => {
+        this.logger.warn(
+          `Office Data migration deferred until DB is ready: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
+  }
+
+  invalidateWorkspaceGeoCache(workspaceId?: string): void {
+    this.geoCacheVersion += 1;
+    if (workspaceId) {
+      for (const k of this.workspaceGeoCache.keys()) {
+        if (k.startsWith(`${workspaceId}:`)) this.workspaceGeoCache.delete(k);
+      }
+      this.workspaceHierarchyCache.delete(workspaceId);
+    } else {
+      this.workspaceGeoCache.clear();
+      this.workspaceHierarchyCache.clear();
     }
   }
 
@@ -482,96 +541,145 @@ export class OfficeDataService implements OnModuleInit {
   }
 
   private async getHierarchy(workspaceId: string) {
-    return typeof this.iam?.getWorkspaceHierarchy === 'function'
-      ? this.iam.getWorkspaceHierarchy(workspaceId)
-      : getDefaultLocationHierarchy();
+    const cached = this.workspaceHierarchyCache.get(workspaceId);
+    if (cached && Date.now() - cached.at < GEO_CACHE_TTL_MS) {
+      return cached.hierarchy;
+    }
+    const hierarchy =
+      typeof this.iam?.getWorkspaceHierarchy === 'function'
+        ? await this.iam.getWorkspaceHierarchy(workspaceId)
+        : getDefaultLocationHierarchy();
+    this.workspaceHierarchyCache.set(workspaceId, {
+      at: Date.now(),
+      hierarchy,
+    });
+    return hierarchy;
   }
 
-  async getCatalog(principal: AuthenticatedPrincipal) {
-    const hierarchy = await this.getHierarchy(principal.workspaceId);
-    const visibleConstituencies =
-      principal.locationScope.mode === 'workspace'
-        ? hierarchy.constituencies
-        : hierarchy.constituencies.filter((ac) => {
-            if (principal.locationScope.mode === 'constituencies') {
-              return principal.locationScope.constituencies.some((allowed) =>
-                samePlaceName(allowed, ac.name),
-              );
-            }
-            if (principal.locationScope.mode === 'mandals') {
-              return ac.mandals.some((m) =>
-                principal.locationScope.mandals.some((allowed) =>
-                  samePlaceName(allowed, m.name),
-                ),
-              );
-            }
-            if (principal.locationScope.mode === 'villages') {
-              return ac.mandals.some((m) =>
-                m.villages.some((v) =>
-                  principal.locationScope.villages.some((allowed) =>
-                    samePlaceName(allowed, v),
-                  ),
-                ),
-              );
-            }
-            return true;
-          });
+  private filterVisibleConstituencies(
+    principal: AuthenticatedPrincipal,
+    constituencies: WorkspaceGeoCacheEntry['hierarchy']['constituencies'],
+  ) {
+    if (principal.locationScope.mode === 'workspace') {
+      return constituencies;
+    }
+    return constituencies.filter((ac) => {
+      if (principal.locationScope.mode === 'constituencies') {
+        return principal.locationScope.constituencies.some((allowed) =>
+          samePlaceName(allowed, ac.name),
+        );
+      }
+      if (principal.locationScope.mode === 'mandals') {
+        return ac.mandals.some((m) =>
+          principal.locationScope.mandals.some((allowed) =>
+            samePlaceName(allowed, m.name),
+          ),
+        );
+      }
+      if (principal.locationScope.mode === 'villages') {
+        return ac.mandals.some((m) =>
+          m.villages.some((v) =>
+            principal.locationScope.villages.some((allowed) =>
+              samePlaceName(allowed, v),
+            ),
+          ),
+        );
+      }
+      return true;
+    });
+  }
+
+  private async getCachedWorkspaceCatalogMeta(
+    principal: AuthenticatedPrincipal,
+  ): Promise<WorkspaceGeoCacheEntry> {
+    const canConf = hasPermission(principal, 'office_data.confidential');
+    const cacheKey = `${principal.workspaceId}:${canConf ? 'conf' : 'std'}:${principal.locationScope.mode}`;
+    const existing = this.workspaceGeoCache.get(cacheKey);
+    if (existing && Date.now() - existing.at < GEO_CACHE_TTL_MS) {
+      return existing;
+    }
+
+    const [hierarchy, geoRows, deptRows] = await Promise.all([
+      this.getHierarchy(principal.workspaceId),
+      this.ensureReady()
+        .then(() => {
+          const scope = this.buildScopeSql(principal, canConf, 2);
+          return this.db.query<{
+            state: string | null;
+            district: string | null;
+            parliamentary_constituency: string | null;
+          }>(
+            `SELECT DISTINCT state, district, parliamentary_constituency
+             FROM mediasphere.office_data_location_profiles
+             WHERE workspace_id = $1 AND is_archived = false ${scope.sql}
+             LIMIT 200`,
+            [principal.workspaceId, ...scope.params],
+          );
+        })
+        .catch(() => []),
+      this.ensureReady()
+        .then(() =>
+          this.db.query<{ dept: string | null }>(
+            `SELECT DISTINCT COALESCE(NULLIF(TRIM(doc->>'followUpDepartment'), ''), NULLIF(TRIM(doc->>'department'), '')) AS dept
+             FROM mediasphere.documents
+             WHERE collection = 'jv_records'
+               AND doc->>'section' IN ('grievances', 'projects')
+               AND COALESCE(NULLIF(TRIM(doc->>'workspaceId'), ''), 'default') = $1
+             LIMIT 100`,
+            [principal.workspaceId],
+          ),
+        )
+        .catch(() => []),
+    ]);
 
     const statesSet = new Set<string>([WORKSPACE_FIXED_GEOGRAPHY.state]);
     const districtsSet = new Set<string>([WORKSPACE_FIXED_GEOGRAPHY.district]);
     const pcsSet = new Set<string>([
       WORKSPACE_FIXED_GEOGRAPHY.parliamentaryConstituency,
     ]);
-
-    try {
-      await this.ensureReady();
-      const canConf = hasPermission(principal, 'office_data.confidential');
-      const scope = this.buildScopeSql(principal, canConf, 2);
-      const geoRows = await this.db.query<{
-        state: string | null;
-        district: string | null;
-        parliamentary_constituency: string | null;
-      }>(
-        `SELECT DISTINCT state, district, parliamentary_constituency
-         FROM mediasphere.office_data_location_profiles
-         WHERE workspace_id = $1 AND is_archived = false ${scope.sql}
-         LIMIT 200`,
-        [principal.workspaceId, ...scope.params],
-      );
-      for (const r of geoRows) {
-        if (r.state && String(r.state).trim())
-          statesSet.add(String(r.state).trim());
-        if (r.district && String(r.district).trim())
-          districtsSet.add(String(r.district).trim());
-        if (
-          r.parliamentary_constituency &&
-          String(r.parliamentary_constituency).trim()
-        ) {
-          pcsSet.add(String(r.parliamentary_constituency).trim());
-        }
+    for (const r of geoRows) {
+      if (r.state && String(r.state).trim())
+        statesSet.add(String(r.state).trim());
+      if (r.district && String(r.district).trim())
+        districtsSet.add(String(r.district).trim());
+      if (
+        r.parliamentary_constituency &&
+        String(r.parliamentary_constituency).trim()
+      ) {
+        pcsSet.add(String(r.parliamentary_constituency).trim());
       }
-    } catch {
-      // Dynamic workspace DB geo options remain empty when table is not yet populated
     }
 
-    let extraDepartments: string[] = [];
-    try {
-      const deptRows = await this.db.query<{ dept: string | null }>(
-        `SELECT DISTINCT COALESCE(NULLIF(TRIM(doc->>'followUpDepartment'), ''), NULLIF(TRIM(doc->>'department'), '')) AS dept
-         FROM mediasphere.documents
-         WHERE collection = 'jv_records'
-           AND doc->>'section' IN ('grievances', 'projects')
-           AND COALESCE(NULLIF(TRIM(doc->>'workspaceId'), ''), 'default') = $1
-         LIMIT 100`,
-        [principal.workspaceId],
-      );
-      extraDepartments = deptRows
-        .map((r) => String(r.dept || '').trim())
-        .filter(Boolean);
-    } catch {
-      extraDepartments = [];
-    }
-    const rawDepartments = getKnownDepartments(extraDepartments);
+    const extraDepartments = deptRows
+      .map((r) => String(r.dept || '').trim())
+      .filter(Boolean);
+
+    const entry: WorkspaceGeoCacheEntry = {
+      at: Date.now(),
+      version: this.geoCacheVersion,
+      hierarchy,
+      states: [...statesSet].sort((a, b) => a.localeCompare(b)),
+      districts: [...districtsSet].sort((a, b) => a.localeCompare(b)),
+      parliamentaryConstituencies: [...pcsSet].sort((a, b) =>
+        a.localeCompare(b),
+      ),
+      departments: getKnownDepartments(extraDepartments),
+    };
+    this.workspaceGeoCache.set(cacheKey, entry);
+    return entry;
+  }
+
+  async getCatalog(
+    principal: AuthenticatedPrincipal,
+    geoMode: 'full' | 'summary' = 'full',
+  ) {
+    const meta = await this.getCachedWorkspaceCatalogMeta(principal);
+    const visibleConstituencies = this.filterVisibleConstituencies(
+      principal,
+      meta.hierarchy.constituencies,
+    );
+
+    const rawDepartments = meta.departments;
     const departments =
       principal.departmentScope.mode === 'selected'
         ? rawDepartments.filter((d) =>
@@ -595,14 +703,148 @@ export class OfficeDataService implements OnModuleInit {
       geography: {
         workspaceId: principal.workspaceId,
         locationScopeMode: principal.locationScope.mode,
+        geoVersion: meta.version,
         fixedScope: WORKSPACE_FIXED_GEOGRAPHY,
-        states: [...statesSet].sort((a, b) => a.localeCompare(b)),
-        districts: [...districtsSet].sort((a, b) => a.localeCompare(b)),
-        parliamentaryConstituencies: [...pcsSet].sort((a, b) =>
-          a.localeCompare(b),
-        ),
-        constituencies: visibleConstituencies,
+        states: meta.states,
+        districts: meta.districts,
+        parliamentaryConstituencies: meta.parliamentaryConstituencies,
+        constituencies:
+          geoMode === 'summary'
+            ? visibleConstituencies.map((ac) => ({
+                id: ac.id,
+                name: ac.name,
+                division: ac.division,
+                mandalCount: ac.mandals.length,
+                mandals: [],
+              }))
+            : visibleConstituencies,
       },
+    };
+  }
+
+  async getGeographyConstituencies(principal: AuthenticatedPrincipal) {
+    const meta = await this.getCachedWorkspaceCatalogMeta(principal);
+    const visible = this.filterVisibleConstituencies(
+      principal,
+      meta.hierarchy.constituencies,
+    );
+    return {
+      workspaceId: principal.workspaceId,
+      geoVersion: meta.version,
+      fixedScope: WORKSPACE_FIXED_GEOGRAPHY,
+      constituencies: visible.map((ac) => ({
+        id: ac.id,
+        name: ac.name,
+        division: ac.division,
+        mandalCount: ac.mandals.length,
+      })),
+    };
+  }
+
+  async getGeographyMandals(
+    principal: AuthenticatedPrincipal,
+    assemblyConstituency: string,
+  ) {
+    const acQuery = String(assemblyConstituency || '').trim();
+    if (!acQuery) {
+      return {
+        assemblyConstituency: '',
+        geoVersion: this.geoCacheVersion,
+        mandals: [],
+      };
+    }
+    const hierarchy = await this.getHierarchy(principal.workspaceId);
+    const visibleAcs = this.filterVisibleConstituencies(
+      principal,
+      hierarchy.constituencies,
+    );
+    const acNode = visibleAcs.find((ac) => samePlaceName(ac.name, acQuery));
+    if (!acNode) {
+      return {
+        assemblyConstituency: acQuery,
+        geoVersion: this.geoCacheVersion,
+        mandals: [],
+      };
+    }
+
+    const mandals =
+      principal.locationScope.mode === 'mandals'
+        ? acNode.mandals.filter((m) =>
+            principal.locationScope.mandals.some((allowed) =>
+              samePlaceName(allowed, m.name),
+            ),
+          )
+        : acNode.mandals;
+
+    return {
+      assemblyConstituency: acNode.name,
+      geoVersion: this.geoCacheVersion,
+      mandals: mandals.map((m) => ({
+        id: m.id,
+        name: m.name,
+        constituency: m.constituency,
+        division: m.division,
+        kind: m.kind || 'mandal',
+        villageCount: m.villages.length,
+        wardCount: m.wards?.length || 0,
+      })),
+    };
+  }
+
+  async getGeographyVillages(
+    principal: AuthenticatedPrincipal,
+    assemblyConstituency: string,
+    mandal: string,
+  ) {
+    const acQuery = String(assemblyConstituency || '').trim();
+    const mandalQuery = String(mandal || '').trim();
+    if (!acQuery || !mandalQuery) {
+      return {
+        assemblyConstituency: acQuery,
+        mandal: mandalQuery,
+        kind: 'mandal' as const,
+        geoVersion: this.geoCacheVersion,
+        items: [] as string[],
+      };
+    }
+    const hierarchy = await this.getHierarchy(principal.workspaceId);
+    const visibleAcs = this.filterVisibleConstituencies(
+      principal,
+      hierarchy.constituencies,
+    );
+    const acNode = visibleAcs.find((ac) => samePlaceName(ac.name, acQuery));
+    const mandalNode = acNode?.mandals.find((m) =>
+      samePlaceName(m.name, mandalQuery),
+    );
+    if (!mandalNode) {
+      return {
+        assemblyConstituency: acQuery,
+        mandal: mandalQuery,
+        kind: 'mandal' as const,
+        geoVersion: this.geoCacheVersion,
+        items: [] as string[],
+      };
+    }
+    const rawItems = mandalNode.wards?.length
+      ? mandalNode.wards
+      : mandalNode.villages || [];
+    const items =
+      principal.locationScope.mode === 'villages'
+        ? rawItems.filter((v) =>
+            principal.locationScope.villages.some((allowed) =>
+              samePlaceName(allowed, v),
+            ),
+          )
+        : rawItems;
+
+    return {
+      assemblyConstituency: acNode!.name,
+      mandal: mandalNode.name,
+      kind:
+        mandalNode.kind ||
+        (mandalNode.wards?.length ? 'municipality' : 'mandal'),
+      geoVersion: this.geoCacheVersion,
+      items,
     };
   }
 
@@ -1547,6 +1789,10 @@ export class OfficeDataService implements OnModuleInit {
         verificationStatus: effectiveVerificationStatus,
       },
     );
+
+    if (body.section === 'constituency_location') {
+      this.invalidateWorkspaceGeoCache(principal.workspaceId);
+    }
 
     return this.getRecordDetails(
       principal,
@@ -3310,6 +3556,45 @@ export class OfficeDataService implements OnModuleInit {
       confidentiality?: string;
       autoClassify?: boolean | string;
       strictGeo?: boolean | string;
+      waitForProcessing?: boolean | string;
+    },
+  ) {
+    this.activeForegroundRequests += 1;
+    try {
+      return await this.flexibleUploadDocumentsInternal(principal, files, body);
+    } finally {
+      this.activeForegroundRequests = Math.max(
+        0,
+        this.activeForegroundRequests - 1,
+      );
+    }
+  }
+
+  private async flexibleUploadDocumentsInternal(
+    principal: AuthenticatedPrincipal,
+    files: UploadedFilePayload[],
+    body: {
+      section?: OfficeSectionId;
+      category?: string;
+      title?: string;
+      titles?: string[] | string;
+      department?: string;
+      sourceAuthority?: string;
+      state?: string;
+      district?: string;
+      parliamentaryConstituency?: string;
+      assemblyConstituency?: string;
+      mandalOrMunicipality?: string;
+      villageOrGp?: string;
+      wardOrSecretariat?: string;
+      geographicalScope?: string;
+      reportingPeriodStart?: string;
+      reportingPeriodEnd?: string;
+      description?: string;
+      confidentiality?: string;
+      autoClassify?: boolean | string;
+      strictGeo?: boolean | string;
+      waitForProcessing?: boolean | string;
     },
   ) {
     await this.ensureReady();
@@ -3320,6 +3605,8 @@ export class OfficeDataService implements OnModuleInit {
       );
     }
 
+    const waitSync =
+      body.waitForProcessing === true || body.waitForProcessing === 'true';
     const isAutoUpload =
       body.autoClassify === true ||
       body.autoClassify === 'true' ||
@@ -3401,6 +3688,54 @@ export class OfficeDataService implements OnModuleInit {
       }
     }
 
+    const prepared = list.map((file, i) => {
+      const safeName = safeFileName(file.originalname);
+      const validated = validateFlexibleUpload(
+        file.originalname || safeName,
+        file.buffer,
+        file.size || file.buffer.length,
+      );
+      const checksum = sha256Buffer(file.buffer);
+      const defaultTitleFromFilename =
+        safeName.replace(/\.[^.]+$/, '') || safeName;
+      const requestedTitle =
+        perFileTitles[i] ||
+        (list.length === 1 && body.title ? body.title.trim() : '') ||
+        defaultTitleFromFilename;
+      return { file, safeName, validated, checksum, requestedTitle };
+    });
+
+    const allChecksums = [...new Set(prepared.map((p) => p.checksum))];
+    const existingDupRows = allChecksums.length
+      ? await this.db
+          .query<{
+            id: string;
+            title: string;
+            uploaded_at: string;
+            file_checksum: string;
+          }>(
+            `SELECT id, title, uploaded_at, file_checksum
+             FROM mediasphere.office_data_source_documents
+             WHERE workspace_id = $1 AND file_checksum = ANY($2::text[])
+               AND COALESCE(is_deleted, false) = false AND is_archived = false`,
+            [principal.workspaceId, allChecksums],
+          )
+          .catch(() => [])
+      : [];
+    const dupByChecksum = new Map<
+      string,
+      { id: string; title: string; uploaded_at: string }
+    >();
+    for (const d of existingDupRows) {
+      if (d.file_checksum && !dupByChecksum.has(d.file_checksum)) {
+        dupByChecksum.set(d.file_checksum, {
+          id: d.id,
+          title: d.title,
+          uploaded_at: d.uploaded_at,
+        });
+      }
+    }
+
     const uploaded: Array<{
       documentId: string;
       filename: string;
@@ -3431,44 +3766,45 @@ export class OfficeDataService implements OnModuleInit {
       worksheetCount?: number;
       totalRowsExtracted?: number;
       candidateCount?: number;
+      jobId?: string;
+      jobStatus?: 'queued' | 'completed';
     }> = [];
 
-    for (let i = 0; i < list.length; i++) {
-      const file = list[i];
-      const safeName = safeFileName(file.originalname);
-      const validated = validateFlexibleUpload(
-        file.originalname || safeName,
-        file.buffer,
-        file.size || file.buffer.length,
-      );
-      const checksum = sha256Buffer(file.buffer);
-      const existingDuplicate = await this.db.query<{
-        id: string;
-        title: string;
-        uploaded_at: string;
-      }>(
-        `SELECT id, title, uploaded_at FROM mediasphere.office_data_source_documents
-         WHERE workspace_id = $1 AND file_checksum = $2
-           AND COALESCE(is_deleted, false) = false AND is_archived = false
-         LIMIT 1`,
-        [principal.workspaceId, checksum],
-      );
+    for (const item of prepared) {
+      const { file, safeName, validated, checksum, requestedTitle } = item;
+      const existingDuplicate = dupByChecksum.get(checksum) || null;
+      const docId = randomUUID();
+      const batchId = randomUUID();
+      const jobId = randomUUID();
 
-      const defaultTitleFromFilename =
-        safeName.replace(/\.[^.]+$/, '') || safeName;
-      const requestedTitle =
-        perFileTitles[i] ||
-        (list.length === 1 && body.title ? body.title.trim() : '') ||
-        defaultTitleFromFilename;
-
-      const extracted = await this.runFlexibleExtractionForFile({
-        fileType: validated.fileType,
-        mimeType: validated.mimeType,
-        filename: safeName,
-        buffer: file.buffer,
-        targetSection: isAutoUpload ? undefined : sectionId,
-        targetCategory: isAutoUpload ? undefined : categoryDef.id,
-      });
+      let extracted: {
+        extractedText: string;
+        extractionStatus: 'pending' | 'completed' | 'partial' | 'failed';
+        processingStatus: string;
+        extractionConfidence: number;
+        extractionError?: string;
+        documentMetadata: Record<string, string | undefined>;
+        metadata: Record<string, unknown>;
+      };
+      if (waitSync) {
+        extracted = await this.runFlexibleExtractionForFile({
+          fileType: validated.fileType,
+          mimeType: validated.mimeType,
+          filename: safeName,
+          buffer: file.buffer,
+          targetSection: isAutoUpload ? undefined : sectionId,
+          targetCategory: isAutoUpload ? undefined : categoryDef.id,
+        });
+      } else {
+        extracted = {
+          extractedText: '',
+          extractionStatus: 'pending',
+          processingStatus: 'uploaded',
+          extractionConfidence: 0,
+          documentMetadata: {},
+          metadata: {},
+        };
+      }
 
       const classification = classifyUploadedDocument({
         filename: safeName,
@@ -3497,7 +3833,6 @@ export class OfficeDataService implements OnModuleInit {
           : 'supporting_document';
       const meta = extracted.documentMetadata || {};
       const docTitle = (requestedTitle || meta.title || safeName).slice(0, 240);
-      const docId = randomUUID();
 
       const geoDiscrepancy = !isAutoUpload
         ? evaluateGeoDiscrepancy({
@@ -3609,71 +3944,103 @@ export class OfficeDataService implements OnModuleInit {
         ],
       );
 
-      await this.db.query(
-        `INSERT INTO mediasphere.office_data_document_blobs (document_id, data) VALUES ($1, $2)`,
-        [docId, file.buffer],
-      );
-
-      // Record Upload History entry so operators can track all flexible uploads too
-      const batchId = randomUUID();
-      await this.db.query(
-        `INSERT INTO mediasphere.office_data_upload_batches (
-          id, workspace_id, section, category, filename, file_type, file_size, file_checksum,
-          source_document_id, processing_status, total_records, imported_records,
-          failed_records, error_message, uploaded_by, uploaded_by_user_id
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,0,$13,$14,$15)`,
-        [
-          batchId,
-          principal.workspaceId,
-          storedSection,
-          storedCategory,
-          safeName,
-          validated.ext,
-          file.buffer.length,
-          checksum,
+      const bgPayload = {
+        fileType: validated.fileType,
+        mimeType: validated.mimeType,
+        filename: safeName,
+        title: docTitle,
+        isAutoUpload,
+        sectionId: storedSection,
+        categoryId: storedCategory,
+        selectedAc: resolvedGeo.assemblyConstituency,
+        selectedMandal: resolvedGeo.mandalOrMunicipality,
+        department: body.department || null,
+        sourceAuthority: body.sourceAuthority || null,
+      };
+      await Promise.all([
+        this.db.query(
+          `INSERT INTO mediasphere.office_data_document_blobs (document_id, data) VALUES ($1, $2)`,
+          [docId, file.buffer],
+        ),
+        this.db.query(
+          `INSERT INTO mediasphere.office_data_upload_batches (
+            id, workspace_id, section, category, filename, file_type, file_size, file_checksum,
+            source_document_id, processing_status, total_records, imported_records,
+            failed_records, error_message, uploaded_by, uploaded_by_user_id
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,0,$13,$14,$15)`,
+          [
+            batchId,
+            principal.workspaceId,
+            storedSection,
+            storedCategory,
+            safeName,
+            validated.ext,
+            file.buffer.length,
+            checksum,
+            docId,
+            waitSync ? extracted.processingStatus : 'queued',
+            Number(extracted.metadata.totalRowsExtracted || 1),
+            1,
+            extracted.extractionError || null,
+            principal.email,
+            principal.id,
+          ],
+        ),
+        this.db
+          .query(
+            `INSERT INTO mediasphere.office_data_processing_jobs (
+              id, workspace_id, document_id, job_type, status, attempts, max_attempts, priority, payload, completed_at
+            ) VALUES ($1,$2,$3,'extract_and_classify',$4,$5,3,$6,$7::jsonb,$8)
+            ON CONFLICT (document_id, job_type) DO NOTHING`,
+            [
+              jobId,
+              principal.workspaceId,
+              docId,
+              waitSync ? 'completed' : 'queued',
+              waitSync ? 1 : 0,
+              validated.fileType === 'image' ? 120 : 100,
+              JSON.stringify(bgPayload),
+              waitSync ? new Date().toISOString() : null,
+            ],
+          )
+          .catch((err) => {
+            this.logger.warn(
+              `Could not enqueue background job for ${docId}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }),
+        this.recordVersionSnapshot({
+          workspaceId: principal.workspaceId,
+          entityTable: 'office_data_source_documents',
+          recordId: docId,
+          versionNumber: 1,
+          snapshot: {
+            title: docTitle,
+            targetSection: storedSection,
+            targetCategory: storedCategory,
+            classificationStatus: effectiveClassificationStatus,
+            originalFilename: safeName,
+            fileType: validated.fileType,
+            fileChecksum: checksum,
+            processingStatus: extracted.processingStatus,
+          },
+          changeSummary: 'Uploaded original office document',
+          principal,
+        }),
+        this.recordAudit(
+          principal,
+          'document.flexible_upload',
+          'office_data_source_documents',
           docId,
-          extracted.processingStatus,
-          Number(extracted.metadata.totalRowsExtracted || 1),
-          1,
-          extracted.extractionError || null,
-          principal.email,
-          principal.id,
-        ],
-      );
-
-      await this.recordVersionSnapshot({
-        workspaceId: principal.workspaceId,
-        entityTable: 'office_data_source_documents',
-        recordId: docId,
-        versionNumber: 1,
-        snapshot: {
-          title: docTitle,
-          targetSection: storedSection,
-          targetCategory: storedCategory,
-          classificationStatus: classification.classificationStatus,
-          originalFilename: safeName,
-          fileType: validated.fileType,
-          fileChecksum: checksum,
-          processingStatus: extracted.processingStatus,
-        },
-        changeSummary: 'Uploaded original office document',
-        principal,
-      });
-
-      await this.recordAudit(
-        principal,
-        'document.flexible_upload',
-        'office_data_source_documents',
-        docId,
-        {
-          filename: safeName,
-          fileType: validated.fileType,
-          targetSection: storedSection,
-          targetCategory: storedCategory,
-          classificationStatus: classification.classificationStatus,
-          processingStatus: extracted.processingStatus,
-        },
-      );
+          {
+            filename: safeName,
+            fileType: validated.fileType,
+            targetSection: storedSection,
+            targetCategory: storedCategory,
+            classificationStatus: effectiveClassificationStatus,
+            processingStatus: extracted.processingStatus,
+          },
+        ),
+      ]);
 
       uploaded.push({
         documentId: docId,
@@ -3705,7 +4072,7 @@ export class OfficeDataService implements OnModuleInit {
         >,
         geoDiscrepancy: (geoDiscrepancy || undefined) as unknown as
           Record<string, unknown> | undefined,
-        duplicateChecksumWarning: existingDuplicate[0] || null,
+        duplicateChecksumWarning: existingDuplicate,
         worksheetCount:
           typeof extracted.metadata.worksheetCount === 'number'
             ? extracted.metadata.worksheetCount
@@ -3717,10 +4084,400 @@ export class OfficeDataService implements OnModuleInit {
         candidateCount: Array.isArray(extracted.metadata.candidates)
           ? extracted.metadata.candidates.length
           : 0,
+        jobId,
+        jobStatus: waitSync ? 'completed' : 'queued',
       });
     }
 
+    if (
+      !waitSync &&
+      !(process.env.NODE_ENV === 'test' || process.env.JEST_WORKER_ID) &&
+      !this.drainScheduled
+    ) {
+      this.drainScheduled = setTimeout(() => {
+        this.drainScheduled = null;
+        if (!this.shuttingDown && this.activeForegroundRequests === 0) {
+          void this.drainProcessingJobs(5).catch(() => undefined);
+        }
+      }, 350);
+      this.drainScheduled.unref();
+    }
+
     return { uploadedCount: uploaded.length, documents: uploaded };
+  }
+
+  @Interval(4000)
+  async backgroundJobTick(): Promise<void> {
+    if (
+      this.shuttingDown ||
+      !this.migrationsReady ||
+      this.activeForegroundRequests > 0 ||
+      process.env.NODE_ENV === 'test' ||
+      process.env.JEST_WORKER_ID
+    ) {
+      return;
+    }
+    if (this.activeWorkerCount >= JOB_WORKER_CONCURRENCY) return;
+    await this.drainProcessingJobs(
+      JOB_WORKER_CONCURRENCY - this.activeWorkerCount,
+    ).catch((err) => {
+      this.logger.warn(
+        `Background document processor tick error: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    });
+  }
+
+  async getProcessingQueueStatus(principal: AuthenticatedPrincipal) {
+    await this.ensureReady();
+    const rows = await this.db
+      .query<{ status: string; cnt: string }>(
+        principal.isSuperAdmin
+          ? `SELECT status, COUNT(*)::text AS cnt FROM mediasphere.office_data_processing_jobs GROUP BY status`
+          : `SELECT status, COUNT(*)::text AS cnt FROM mediasphere.office_data_processing_jobs WHERE workspace_id = $1 GROUP BY status`,
+        principal.isSuperAdmin ? [] : [principal.workspaceId],
+      )
+      .catch(() => []);
+    const counts: Record<string, number> = {
+      queued: 0,
+      processing: 0,
+      completed: 0,
+      failed: 0,
+    };
+    for (const r of rows) {
+      counts[r.status] = Number(r.cnt || 0);
+    }
+    return {
+      ...counts,
+      activeWorkers: this.activeWorkerCount,
+      maxConcurrency: JOB_WORKER_CONCURRENCY,
+    };
+  }
+
+  async drainProcessingJobs(maxJobs = 2): Promise<{
+    processed: number;
+    completed: number;
+    failed: number;
+  }> {
+    if (
+      this.shuttingDown ||
+      this.activeWorkerCount >= JOB_WORKER_CONCURRENCY ||
+      this.activeForegroundRequests > 0
+    ) {
+      return { processed: 0, completed: 0, failed: 0 };
+    }
+    await this.ensureReady();
+
+    let processed = 0;
+    let completed = 0;
+    let failed = 0;
+
+    const runOne = async (): Promise<boolean> => {
+      if (this.shuttingDown || this.activeForegroundRequests > 0) return false;
+      if (this.activeWorkerCount >= JOB_WORKER_CONCURRENCY) return false;
+      const claimedRows = await this.db
+        .query<{
+          id: string;
+          workspace_id: string;
+          document_id: string;
+          attempts: number;
+          max_attempts: number;
+          payload: Record<string, unknown>;
+        }>(
+          `UPDATE mediasphere.office_data_processing_jobs j
+           SET status = 'processing',
+               worker_id = $1,
+               locked_at = now(),
+               started_at = COALESCE(started_at, now()),
+               attempts = attempts + 1,
+               updated_at = now()
+           FROM (
+             SELECT id
+             FROM mediasphere.office_data_processing_jobs
+             WHERE (status = 'queued' AND next_run_at <= now())
+                OR (status = 'processing' AND locked_at < now() - interval '3 minutes')
+             ORDER BY priority ASC, created_at ASC
+             FOR UPDATE SKIP LOCKED
+             LIMIT 1
+           ) next_job
+           WHERE j.id = next_job.id
+           RETURNING j.id, j.workspace_id, j.document_id, j.attempts, j.max_attempts, j.payload`,
+          [this.workerId],
+        )
+        .catch(() => []);
+
+      if (!claimedRows.length) return false;
+      const job = claimedRows[0];
+      processed += 1;
+      this.activeWorkerCount += 1;
+      try {
+        await this.executeProcessingJob(job);
+        completed += 1;
+      } catch (err) {
+        failed += 1;
+        const msg = (err instanceof Error ? err.message : String(err)).slice(
+          0,
+          500,
+        );
+        const attempts = Number(job.attempts || 1);
+        const maxAttempts = Number(job.max_attempts || 3);
+        if (attempts < maxAttempts) {
+          const delaySec = Math.min(300, 30 * attempts);
+          await this.db
+            .query(
+              `UPDATE mediasphere.office_data_processing_jobs
+               SET status = 'queued',
+                   last_error = $2,
+                   locked_at = NULL,
+                   next_run_at = now() + ($3 * interval '1 second'),
+                   updated_at = now()
+               WHERE id = $1`,
+              [job.id, msg, delaySec],
+            )
+            .catch(() => {});
+        } else {
+          await Promise.all([
+            this.db
+              .query(
+                `UPDATE mediasphere.office_data_processing_jobs
+                 SET status = 'failed',
+                     last_error = $2,
+                     locked_at = NULL,
+                     updated_at = now()
+                 WHERE id = $1`,
+                [job.id, msg],
+              )
+              .catch(() => {}),
+            this.db
+              .query(
+                `UPDATE mediasphere.office_data_source_documents
+                 SET processing_status = 'extraction_failed',
+                     extraction_status = 'failed',
+                     extraction_error = $2,
+                     updated_at = now()
+                 WHERE id = $1 AND workspace_id = $3`,
+                [
+                  job.document_id,
+                  `Background extraction failed (${msg}). Original file retained.`,
+                  job.workspace_id,
+                ],
+              )
+              .catch(() => {}),
+          ]);
+        }
+      } finally {
+        this.activeWorkerCount = Math.max(0, this.activeWorkerCount - 1);
+      }
+      return true;
+    };
+
+    const workers: Promise<void>[] = [];
+    const lanes = Math.min(JOB_WORKER_CONCURRENCY, Math.max(1, maxJobs));
+    for (let i = 0; i < lanes; i++) {
+      workers.push(
+        (async () => {
+          while (processed < maxJobs && !this.shuttingDown) {
+            const didWork = await runOne();
+            if (!didWork) break;
+          }
+        })(),
+      );
+    }
+    await Promise.all(workers);
+    return { processed, completed, failed };
+  }
+
+  private async executeProcessingJob(job: {
+    id: string;
+    workspace_id: string;
+    document_id: string;
+    payload: Record<string, unknown>;
+  }): Promise<void> {
+    const [docRows, blobRows, hierarchy] = await Promise.all([
+      this.db.query<Record<string, unknown>>(
+        `SELECT * FROM mediasphere.office_data_source_documents WHERE id = $1 AND workspace_id = $2 LIMIT 1`,
+        [job.document_id, job.workspace_id],
+      ),
+      this.db.query<{ data: Buffer }>(
+        `SELECT data FROM mediasphere.office_data_document_blobs WHERE document_id = $1 LIMIT 1`,
+        [job.document_id],
+      ),
+      this.getHierarchy(job.workspace_id),
+    ]);
+
+    if (!docRows.length || !blobRows.length) {
+      await this.db.query(
+        `UPDATE mediasphere.office_data_processing_jobs
+         SET status = 'completed', completed_at = now(), locked_at = NULL, updated_at = now()
+         WHERE id = $1`,
+        [job.id],
+      );
+      return;
+    }
+
+    const doc = docRows[0];
+    const buffer = blobRows[0].data;
+    const payload = job.payload || {};
+    const fileType = String(payload.fileType || doc.file_type || 'pdf') as
+      'pdf' | 'docx' | 'doc' | 'image' | 'xlsx' | 'xls' | 'csv';
+    const mimeType = String(
+      payload.mimeType || doc.mime_type || 'application/octet-stream',
+    );
+    const filename = String(
+      payload.filename || doc.original_filename || 'document',
+    );
+    const isAutoUpload = Boolean(payload.isAutoUpload);
+    const storedSection = String(
+      doc.target_section || payload.sectionId || 'official_documents',
+    ) as OfficeSectionId;
+    const storedCategory = String(
+      doc.target_category || payload.categoryId || 'supporting_document',
+    );
+
+    const extracted = await Promise.race([
+      this.runFlexibleExtractionForFile({
+        fileType,
+        mimeType,
+        filename,
+        buffer,
+        targetSection: isAutoUpload ? undefined : storedSection,
+        targetCategory: isAutoUpload ? undefined : storedCategory,
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(
+          () =>
+            reject(
+              new Error(
+                `Extraction timed out after ${JOB_EXECUTION_TIMEOUT_MS}ms`,
+              ),
+            ),
+          JOB_EXECUTION_TIMEOUT_MS,
+        ).unref(),
+      ),
+    ]);
+
+    const classification = classifyUploadedDocument({
+      filename,
+      title: String(doc.title || filename),
+      extractedText: extracted.extractedText,
+      worksheets: Array.isArray(extracted.metadata.worksheets)
+        ? (extracted.metadata.worksheets as FlexibleWorksheetPreview[])
+        : undefined,
+      candidates: Array.isArray(extracted.metadata.candidates)
+        ? (extracted.metadata.candidates as ExtractedCandidateRecord[])
+        : undefined,
+      explicitSection: isAutoUpload ? undefined : storedSection,
+      explicitCategory: isAutoUpload ? undefined : storedCategory,
+      hierarchy,
+    });
+
+    const geoDiscrepancy = !isAutoUpload
+      ? evaluateGeoDiscrepancy({
+          text: `${String(doc.title || '')}\n${filename}\n${extracted.extractedText || ''}`,
+          selectedAssemblyConstituency:
+            (doc.assembly_constituency as string | null) ?? null,
+          selectedMandal: (doc.mandal_or_municipality as string | null) ?? null,
+          detectedLocation: classification.suggestedLocation,
+        })
+      : null;
+
+    const effectiveClassificationStatus: ClassificationStatus = geoDiscrepancy
+      ? 'review_required'
+      : String(doc.classification_status || '') === 'categorized' &&
+          !isAutoUpload
+        ? 'categorized'
+        : classification.classificationStatus;
+    const effectiveReason = geoDiscrepancy
+      ? geoDiscrepancy.reason
+      : classification.reason;
+    const meta = extracted.documentMetadata || {};
+
+    await Promise.all([
+      this.db.query(
+        `UPDATE mediasphere.office_data_source_documents
+         SET target_section = CASE WHEN $11 = true THEN COALESCE($12, target_section) ELSE target_section END,
+             target_category = CASE WHEN $11 = true THEN COALESCE($13, target_category) ELSE target_category END,
+             issuing_authority = COALESCE(issuing_authority, $2),
+             issuing_department = COALESCE(issuing_department, $3),
+             document_date = COALESCE(document_date, $4::date),
+             extracted_text = $5,
+             extraction_status = $6,
+             processing_status = $7,
+             extraction_confidence = $8,
+             extraction_error = $9,
+             metadata = $10::jsonb,
+             classification_status = $14,
+             suggested_section = $15,
+             suggested_category = $16,
+             suggested_subcategory = $17,
+             suggested_target_module = $18,
+             suggested_location = $19::jsonb,
+             suggested_reporting_period = $20,
+             suggested_source_authority = $21,
+             classification_confidence = $22,
+             classification_reason = $23,
+             detected_groups = $24::jsonb,
+             geo_discrepancy = COALESCE($25::jsonb, geo_discrepancy),
+             updated_at = now()
+         WHERE id = $1 AND workspace_id = $26`,
+        [
+          job.document_id,
+          meta.issuingAuthority ||
+            classification.suggestedSourceAuthority ||
+            null,
+          meta.issuingDepartment || null,
+          meta.documentDate || null,
+          extracted.extractedText || null,
+          extracted.extractionStatus,
+          extracted.processingStatus,
+          extracted.extractionConfidence,
+          extracted.extractionError || null,
+          JSON.stringify(extracted.metadata),
+          isAutoUpload,
+          classification.suggestedSection || 'official_documents',
+          classification.suggestedCategory || 'supporting_document',
+          effectiveClassificationStatus,
+          classification.suggestedSection,
+          classification.suggestedCategory,
+          classification.suggestedSubcategory,
+          classification.suggestedTargetModule,
+          JSON.stringify(classification.suggestedLocation),
+          classification.suggestedReportingPeriod,
+          classification.suggestedSourceAuthority,
+          classification.confidence,
+          effectiveReason,
+          JSON.stringify(classification.detectedGroups),
+          geoDiscrepancy ? JSON.stringify(geoDiscrepancy) : null,
+          job.workspace_id,
+        ],
+      ),
+      this.db
+        .query(
+          `UPDATE mediasphere.office_data_upload_batches
+           SET processing_status = $2,
+               total_records = $3,
+               error_message = $4,
+               updated_at = now()
+           WHERE source_document_id = $1 AND workspace_id = $5`,
+          [
+            job.document_id,
+            extracted.processingStatus,
+            Number(extracted.metadata.totalRowsExtracted || 1),
+            extracted.extractionError || null,
+            job.workspace_id,
+          ],
+        )
+        .catch(() => {}),
+      this.db.query(
+        `UPDATE mediasphere.office_data_processing_jobs
+         SET status = 'completed',
+             completed_at = now(),
+             locked_at = NULL,
+             last_error = NULL,
+             updated_at = now()
+         WHERE id = $1`,
+        [job.id],
+      ),
+    ]);
   }
 
   async listFlexibleDocuments(
@@ -3940,47 +4697,46 @@ export class OfficeDataService implements OnModuleInit {
     const limit = Math.min(100, Math.max(1, Number(query.limit) || 25));
     const offset = (page - 1) * limit;
 
-    const countRes = await this.db.query<{ cnt: string }>(
-      `SELECT COUNT(*)::text AS cnt FROM mediasphere.office_data_source_documents WHERE ${whereSql}`,
-      params,
-    );
+    const [countRes, rows, uploadersRes, workspacesRes] = await Promise.all([
+      this.db.query<{ cnt: string }>(
+        `SELECT COUNT(*)::text AS cnt FROM mediasphere.office_data_source_documents WHERE ${whereSql}`,
+        params,
+      ),
+      this.db.query(
+        `SELECT id, workspace_id, section, document_category, target_section, target_category,
+                title, reference_number, issuing_authority, issuing_department, document_date,
+                state, district, parliamentary_constituency, assembly_constituency,
+                mandal_or_municipality, village_or_gp, ward_or_secretariat, geographical_scope,
+                reporting_period_start, reporting_period_end, document_summary,
+                extraction_status, processing_status, extraction_confidence, extraction_error,
+                original_filename, file_type, mime_type, file_size, file_checksum,
+                document_version, confidentiality, is_confidential, verification_status,
+                is_archived, archived_at, is_deleted, deleted_at, deleted_by, delete_reason,
+                restored_at, restored_by, uploaded_by, uploaded_at, created_at, updated_at,
+                classification_status, suggested_section, suggested_category, suggested_subcategory,
+                suggested_target_module, suggested_location, suggested_reporting_period,
+                suggested_source_authority, classification_confidence, classification_reason,
+                detected_groups, location_assignment_status, geo_identifiers, geo_discrepancy,
+                LEFT(COALESCE(extracted_text, ''), 240) AS extracted_preview
+         FROM mediasphere.office_data_source_documents
+         WHERE ${whereSql}
+         ORDER BY uploaded_at DESC, updated_at DESC
+         LIMIT $${idx} OFFSET $${idx + 1}`,
+        [...params, limit, offset],
+      ),
+      this.db.query<{ uploaded_by: string }>(
+        allowAllWs
+          ? `SELECT DISTINCT uploaded_by FROM mediasphere.office_data_source_documents WHERE uploaded_by IS NOT NULL ORDER BY uploaded_by ASC LIMIT 100`
+          : `SELECT DISTINCT uploaded_by FROM mediasphere.office_data_source_documents WHERE workspace_id = $1 AND uploaded_by IS NOT NULL ORDER BY uploaded_by ASC LIMIT 100`,
+        allowAllWs ? [] : [targetWs],
+      ),
+      principal.isSuperAdmin
+        ? this.db.query<{ workspace_id: string }>(
+            `SELECT DISTINCT workspace_id FROM mediasphere.office_data_source_documents ORDER BY workspace_id ASC LIMIT 100`,
+          )
+        : Promise.resolve([{ workspace_id: principal.workspaceId }]),
+    ]);
     const total = Number(countRes[0]?.cnt || 0);
-
-    const rows = await this.db.query(
-      `SELECT id, workspace_id, section, document_category, target_section, target_category,
-              title, reference_number, issuing_authority, issuing_department, document_date,
-              state, district, parliamentary_constituency, assembly_constituency,
-              mandal_or_municipality, village_or_gp, ward_or_secretariat, geographical_scope,
-              reporting_period_start, reporting_period_end, document_summary,
-              extraction_status, processing_status, extraction_confidence, extraction_error,
-              original_filename, file_type, mime_type, file_size, file_checksum,
-              document_version, confidentiality, is_confidential, verification_status,
-              is_archived, archived_at, is_deleted, deleted_at, deleted_by, delete_reason,
-              restored_at, restored_by, uploaded_by, uploaded_at, created_at, updated_at,
-              classification_status, suggested_section, suggested_category, suggested_subcategory,
-              suggested_target_module, suggested_location, suggested_reporting_period,
-              suggested_source_authority, classification_confidence, classification_reason,
-              detected_groups, location_assignment_status, geo_identifiers, geo_discrepancy,
-              LEFT(COALESCE(extracted_text, ''), 600) AS extracted_preview
-       FROM mediasphere.office_data_source_documents
-       WHERE ${whereSql}
-       ORDER BY uploaded_at DESC, updated_at DESC
-       LIMIT $${idx} OFFSET $${idx + 1}`,
-      [...params, limit, offset],
-    );
-
-    const uploadersRes = await this.db.query<{ uploaded_by: string }>(
-      allowAllWs
-        ? `SELECT DISTINCT uploaded_by FROM mediasphere.office_data_source_documents WHERE uploaded_by IS NOT NULL ORDER BY uploaded_by ASC LIMIT 100`
-        : `SELECT DISTINCT uploaded_by FROM mediasphere.office_data_source_documents WHERE workspace_id = $1 AND uploaded_by IS NOT NULL ORDER BY uploaded_by ASC LIMIT 100`,
-      allowAllWs ? [] : [targetWs],
-    );
-
-    const workspacesRes = principal.isSuperAdmin
-      ? await this.db.query<{ workspace_id: string }>(
-          `SELECT DISTINCT workspace_id FROM mediasphere.office_data_source_documents ORDER BY workspace_id ASC LIMIT 100`,
-        )
-      : [{ workspace_id: principal.workspaceId }];
 
     return {
       total,

@@ -49,8 +49,43 @@ export class OfficeDataController {
 
   @Get('catalog')
   @RequirePermissions('office_data.view')
-  catalog(@Req() req: IamAuthenticatedRequest) {
-    return this.officeData.getCatalog(req.iamPrincipal!);
+  catalog(
+    @Req() req: IamAuthenticatedRequest,
+    @Query('geoMode') geoMode?: 'full' | 'summary',
+  ) {
+    return this.officeData.getCatalog(req.iamPrincipal!, geoMode);
+  }
+
+  @Get('geography/constituencies')
+  @RequirePermissions('office_data.view')
+  geographyConstituencies(@Req() req: IamAuthenticatedRequest) {
+    return this.officeData.getGeographyConstituencies(req.iamPrincipal!);
+  }
+
+  @Get('geography/mandals')
+  @RequirePermissions('office_data.view')
+  geographyMandals(
+    @Req() req: IamAuthenticatedRequest,
+    @Query('assemblyConstituency') assemblyConstituency: string,
+  ) {
+    return this.officeData.getGeographyMandals(
+      req.iamPrincipal!,
+      assemblyConstituency,
+    );
+  }
+
+  @Get('geography/villages')
+  @RequirePermissions('office_data.view')
+  geographyVillages(
+    @Req() req: IamAuthenticatedRequest,
+    @Query('assemblyConstituency') assemblyConstituency: string,
+    @Query('mandal') mandal: string,
+  ) {
+    return this.officeData.getGeographyVillages(
+      req.iamPrincipal!,
+      assemblyConstituency,
+      mandal,
+    );
   }
 
   @Get('summary')
@@ -530,6 +565,7 @@ export class OfficeDataController {
       confidentiality?: string;
       autoClassify?: boolean | string;
       strictGeo?: boolean | string;
+      waitForProcessing?: boolean | string;
     },
   ) {
     return this.officeData.flexibleUploadDocuments(
@@ -537,6 +573,18 @@ export class OfficeDataController {
       files || [],
       body,
     );
+  }
+
+  @Get('jobs/status')
+  @RequireAnyPermission('iam.overview.view', 'admin.fetch.view')
+  getProcessingJobsStatus(@Req() req: IamAuthenticatedRequest) {
+    return this.officeData.getProcessingQueueStatus(req.iamPrincipal!);
+  }
+
+  @Post('jobs/drain')
+  @RequireAnyPermission('iam.overview.view', 'admin.fetch.view')
+  triggerProcessingDrain() {
+    return this.officeData.drainProcessingJobs(4);
   }
 
   @Get('overview')

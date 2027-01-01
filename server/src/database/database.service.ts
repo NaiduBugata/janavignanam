@@ -242,9 +242,10 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     const tcp = new Pool({
       connectionString: uri,
       ssl: { rejectUnauthorized: true },
-      max: 10,
+      max: 15,
       connectionTimeoutMillis: 30000,
-      idleTimeoutMillis: 30000,
+      idleTimeoutMillis: 60000,
+      keepAlive: true,
       // pg connects by hostname, and Node 24 races AAAA records. Railway has
       // no IPv6 route, so that race reports ENETUNREACH plus IPv4 timeouts.
       stream: () => createNeonSocket(),
@@ -268,12 +269,21 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     neonConfig.useSecureWebSocket = true;
     const pool = new NeonWsPool({
       connectionString: uri,
-      max: 10,
+      max: 15,
       connectionTimeoutMillis: 30000,
+      idleTimeoutMillis: 60000,
     });
     await pool.query('SELECT 1');
     this.logger.log('Neon connected over TLS websocket');
     return asSqlPool(pool);
+  }
+
+  private isTransientConnectionError(err: unknown): boolean {
+    if (isNeonReachabilityError(err)) return true;
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    return /Connection terminated|connection error|terminating connection|57P01|57P02|57P03|08006|08003|WebSocket/i.test(
+      msg,
+    );
   }
 
   async close(): Promise<void> {
@@ -288,11 +298,17 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async ensureConnected(): Promise<boolean> {
+  async ensureConnected(verify = false): Promise<boolean> {
+    if (this.pool && this.connected && !verify) {
+      return true;
+    }
     if (this.reconnectPromise) return this.reconnectPromise;
     try {
-      if (!this.pool) await this.connect();
-      else await this.pool.query('SELECT 1');
+      if (!this.pool) {
+        await this.connect();
+      } else if (verify) {
+        await this.pool.query('SELECT 1');
+      }
       this.connected = Boolean(this.pool);
       return this.connected;
     } catch {
@@ -313,13 +329,26 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private async runWithPoolRecovery<T>(
+    work: (pool: NonNullable<DatabaseService['pool']>) => Promise<T>,
+  ): Promise<T> {
+    await this.ensureConnected();
+    if (!this.pool) throw new Error('Neon database is not initialized');
+    try {
+      return await work(this.pool);
+    } catch (err) {
+      if (!this.isTransientConnectionError(err)) throw err;
+      this.connected = false;
+      const reconnected = await this.ensureConnected(true);
+      if (!reconnected || !this.pool) throw err;
+      return work(this.pool);
+    }
+  }
+
   collection(name: string): PgDocumentCollection {
     const delegatingPool: SqlPool = {
-      query: async (sql, params) => {
-        await this.ensureConnected();
-        if (!this.pool) throw new Error('Neon database is not initialized');
-        return this.pool.query(sql, params);
-      },
+      query: (sql, params) =>
+        this.runWithPoolRecovery((pool) => pool.query(sql, params)),
     };
     return new PgDocumentCollection(delegatingPool, name, (fn) =>
       this.exclusive(name, fn),
@@ -331,9 +360,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     sql: string,
     params: unknown[] = [],
   ): Promise<T[]> {
-    await this.ensureConnected();
-    if (!this.pool) throw new Error('Neon database is not initialized');
-    const result = await this.pool.query(sql, params);
+    const result = await this.runWithPoolRecovery((pool) =>
+      pool.query(sql, params),
+    );
     return result.rows as T[];
   }
 
@@ -376,10 +405,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }
 
   async ping(): Promise<{ ok: boolean; latencyMs: number }> {
-    const ok = await this.ensureConnected();
-    if (!ok || !this.pool) throw new Error('Neon database unavailable');
     const started = Date.now();
-    await this.pool.query('SELECT 1');
+    const ok = await this.ensureConnected(true);
+    if (!ok || !this.pool) throw new Error('Neon database unavailable');
     return {
       ok: true,
       latencyMs: Math.round((Date.now() - started) * 100) / 100,

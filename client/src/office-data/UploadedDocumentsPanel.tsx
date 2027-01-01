@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Download,
   Edit3,
@@ -15,6 +15,7 @@ import { DocumentDetailModal } from "./DocumentDetailModal";
 import { GeoCascadeFilter } from "./GeoCascadeFilter";
 import { UploadHistoryPanel } from "./UploadHistoryPanel";
 import { downloadAuthedFile, officeDataApi } from "./officeDataApi";
+import { getOrFetchCatalogSummary } from "./officeDataCache";
 import {
   classificationBadgeClass,
   emptyGeoFilter,
@@ -122,8 +123,9 @@ export function UploadedDocumentsPanel({
   useEffect(() => {
     if (catalogProp) return;
     let cancelled = false;
-    officeDataApi
-      .getCatalog(token)
+    getOrFetchCatalogSummary(token, () =>
+      officeDataApi.getCatalog(token, "summary"),
+    )
       .then((res) => {
         if (!cancelled) setFetchedCatalog(res);
       })
@@ -135,7 +137,12 @@ export function UploadedDocumentsPanel({
     };
   }, [token, catalogProp]);
 
+  const abortRef = useRef<AbortController | null>(null);
+
   const loadDocuments = useCallback(async () => {
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     setLoading(true);
     setError("");
     try {
@@ -144,41 +151,51 @@ export function UploadedDocumentsPanel({
         : scopeAllSections
           ? "all"
           : sectionId || "all";
-      const res = await officeDataApi.listDocuments(token, {
-        section: effectiveSection,
-        category: categoryFilter || undefined,
-        fileType: fileTypeFilter || undefined,
-        processingStatus: processingFilter || undefined,
-        q: q.trim() || undefined,
-        state: geo.state || undefined,
-        district: geo.district || undefined,
-        parliamentaryConstituency: geo.parliamentaryConstituency || undefined,
-        assemblyConstituency: geo.assemblyConstituency || undefined,
-        mandalOrMunicipality: geo.mandalOrMunicipality || undefined,
-        villageOrGp: geo.villageOrGp || undefined,
-        wardOrSecretariat: geo.wardOrSecretariat || undefined,
-        uploadedBy: uploadedByFilter.trim() || undefined,
-        workspaceId: workspaceFilter || undefined,
-        dateFrom: dateFrom || undefined,
-        dateTo: dateTo || undefined,
-        includeDeleted: canRestore && deletedView === "all",
-        onlyDeleted: canRestore && deletedView === "deleted",
-        page,
-        limit: 20,
-      });
+      const res = await officeDataApi.listDocuments(
+        token,
+        {
+          section: effectiveSection,
+          category: categoryFilter || undefined,
+          fileType: fileTypeFilter || undefined,
+          processingStatus: processingFilter || undefined,
+          q: q.trim() || undefined,
+          state: geo.state || undefined,
+          district: geo.district || undefined,
+          parliamentaryConstituency: geo.parliamentaryConstituency || undefined,
+          assemblyConstituency: geo.assemblyConstituency || undefined,
+          mandalOrMunicipality: geo.mandalOrMunicipality || undefined,
+          villageOrGp: geo.villageOrGp || undefined,
+          wardOrSecretariat: geo.wardOrSecretariat || undefined,
+          uploadedBy: uploadedByFilter.trim() || undefined,
+          workspaceId: workspaceFilter || undefined,
+          dateFrom: dateFrom || undefined,
+          dateTo: dateTo || undefined,
+          includeDeleted: canRestore && deletedView === "all",
+          onlyDeleted: canRestore && deletedView === "deleted",
+          page,
+          limit: 20,
+        },
+        ctrl.signal,
+      );
+      if (ctrl.signal.aborted) return;
       setRows(res.rows || []);
       setTotal(res.total || 0);
       setTotalPages(res.totalPages || 1);
       setUploaders(res.uploaders || []);
       setWorkspaces(res.workspaces || []);
     } catch (err) {
+      if (ctrl.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+        return;
+      }
       setError(
         err instanceof Error
           ? err.message
           : "Failed to load uploaded documents.",
       );
     } finally {
-      setLoading(false);
+      if (!ctrl.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, [
     token,
@@ -202,6 +219,9 @@ export function UploadedDocumentsPanel({
 
   useEffect(() => {
     void loadDocuments();
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [loadDocuments, refreshSignal]);
 
   const availableCategories = useMemo(() => {
@@ -532,6 +552,7 @@ export function UploadedDocumentsPanel({
 
         {catalog && (
           <GeoCascadeFilter
+            token={token}
             geography={catalog.geography}
             value={geo}
             mode="filter"

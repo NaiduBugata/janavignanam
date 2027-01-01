@@ -80,6 +80,7 @@ export function FlexibleUploadPanel({
   );
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadingRef = useRef(false);
   const [queuedFiles, setQueuedFiles] = useState<QueuedFile[]>([]);
   const [singleTitle, setSingleTitle] = useState("");
   const [isDragging, setIsDragging] = useState(false);
@@ -206,7 +207,15 @@ export function FlexibleUploadPanel({
       if (description.trim()) fd.append("description", description.trim());
       fd.append("confidentiality", confidentiality);
 
-      const res = await officeDataApi.flexibleUploadDocuments(token, fd);
+      const res = await officeDataApi.flexibleUploadDocuments(
+        token,
+        fd,
+        (pct) => {
+          setQueuedFiles((prev) =>
+            prev.map((q) => (q.id === item.id ? { ...q, progress: pct } : q)),
+          );
+        },
+      );
       setQueuedFiles((prev) =>
         prev.map((q) =>
           q.id === item.id ? { ...q, status: "success", progress: 100 } : q,
@@ -245,21 +254,35 @@ export function FlexibleUploadPanel({
       return;
     }
 
+    if (uploadingRef.current) return;
+    uploadingRef.current = true;
     setError("");
     setNotice("");
     setUploading(true);
     try {
+      const pending = queuedFiles
+        .map((item, idx) => ({ item, idx }))
+        .filter(({ item }) => item.status !== "success");
+
       const results: FlexibleUploadedDocumentItem[] = [];
-      for (let idx = 0; idx < queuedFiles.length; idx++) {
-        const item = queuedFiles[idx];
-        if (item.status === "success") continue;
-        const resolvedTitle =
-          queuedFiles.length === 1 && idx === 0
-            ? singleTitle.trim() || item.title
-            : item.title.trim() || titleFromFilename(item.file.name);
-        const doc = await uploadSingleQueued(item, resolvedTitle);
-        if (doc) results.push(doc);
-      }
+      const CONCURRENCY = Math.min(3, Math.max(1, pending.length));
+      let cursor = 0;
+
+      const worker = async () => {
+        while (cursor < pending.length) {
+          const current = pending[cursor++];
+          if (!current) break;
+          const resolvedTitle =
+            queuedFiles.length === 1 && current.idx === 0
+              ? singleTitle.trim() || current.item.title
+              : current.item.title.trim() ||
+                titleFromFilename(current.item.file.name);
+          const doc = await uploadSingleQueued(current.item, resolvedTitle);
+          if (doc) results.push(doc);
+        }
+      };
+
+      await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
 
       if (results.length > 0) {
         const dups = results
@@ -291,6 +314,7 @@ export function FlexibleUploadPanel({
         return remaining;
       });
     } finally {
+      uploadingRef.current = false;
       setUploading(false);
     }
   };
@@ -389,6 +413,7 @@ export function FlexibleUploadPanel({
         </div>
 
         <GeoCascadeFilter
+          token={token}
           geography={catalog.geography}
           value={geo}
           onChange={(nextGeo) => {

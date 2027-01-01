@@ -676,6 +676,7 @@ export function DynamicManualForm({
       </div>
 
       <GeoCascadeFilter
+        token={token}
         geography={geography}
         mode="select"
         validationError={geoError}

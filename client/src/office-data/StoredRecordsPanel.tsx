@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckSquare,
   Download,
@@ -135,23 +135,41 @@ export function StoredRecordsPanel({
     ],
   );
 
+  const abortRef = useRef<AbortController | null>(null);
+
   const load = useCallback(async () => {
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     setLoading(true);
     setError("");
     try {
-      const res = await officeDataApi.listRecords(token, buildFilterParams());
+      const res = await officeDataApi.listRecords(
+        token,
+        buildFilterParams(),
+        ctrl.signal,
+      );
+      if (ctrl.signal.aborted) return;
       setRows(res.rows);
       setTotal(res.total);
       setTotalPages(res.totalPages);
     } catch (err) {
+      if (ctrl.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+        return;
+      }
       setError(err instanceof Error ? err.message : "Failed to fetch records");
     } finally {
-      setLoading(false);
+      if (!ctrl.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, [token, buildFilterParams]);
 
   useEffect(() => {
     void load();
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [load, refreshSignal]);
 
   const resetAllFilters = () => {
@@ -282,6 +300,7 @@ export function StoredRecordsPanel({
         </div>
 
         <GeoCascadeFilter
+          token={token}
           geography={catalog.geography}
           value={geo}
           mode="filter"

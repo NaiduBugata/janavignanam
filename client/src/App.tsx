@@ -45,6 +45,7 @@ import { GrievanceUploadWorkflow } from "@/components/GrievanceUploadWorkflow.ts
 import { BirthdayWishesHub } from "@/components/BirthdayWishesHub.tsx";
 import { SettingsPage } from "@/components/SettingsPage.tsx";
 import { CentralizedUploadsPage } from "@/office-data/CentralizedUploadsPage.tsx";
+import { clearOfficeDataClientCache } from "@/office-data/officeDataCache";
 import { emptyPlace, PlaceFilters } from "@/PlaceFilters.tsx";
 import { matchesPlace } from "@/places.ts";
 import { ReportActions, ReportDownloads } from "@/ReportPage.tsx";
@@ -529,6 +530,7 @@ function App() {
     const tok = session.token;
     clearAuthSession();
     clearWorkspaceState();
+    clearOfficeDataClientCache();
     setSession(null);
     void api("/api/workspace/logout", { method: "POST", token: tok }).catch(() => {});
     if (pathname !== "/") {

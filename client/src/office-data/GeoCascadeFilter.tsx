@@ -1,6 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, MapPin, RotateCcw, Search } from "lucide-react";
-import type { GeoFilterValue, OfficeDataCatalog } from "./officeDataTypes";
+import { officeDataApi } from "./officeDataApi";
+import {
+  getOrFetchMandals,
+  getOrFetchVillages,
+  peekCachedMandals,
+  peekCachedVillages,
+} from "./officeDataCache";
+import type {
+  GeoFilterValue,
+  GeoHierarchyMandal,
+  OfficeDataCatalog,
+} from "./officeDataTypes";
 import { emptyGeoFilter } from "./officeDataTypes";
 
 export const ENTIRE_PC_VALUE = "Entire Parliamentary Constituency";
@@ -32,6 +43,7 @@ export function validateMandatoryGeoSelection(
 }
 
 interface GeoCascadeFilterProps {
+  token?: string;
   geography: OfficeDataCatalog["geography"];
   value: GeoFilterValue;
   onChange: (next: GeoFilterValue) => void;
@@ -207,6 +219,7 @@ function SearchableOptionSelect({
 }
 
 export function GeoCascadeFilter({
+  token,
   geography,
   value,
   onChange,
@@ -242,13 +255,51 @@ export function GeoCascadeFilter({
         (c) => normalizeKey(c.name) === normalizeKey(value.assemblyConstituency),
       );
 
+  const [lazyMandals, setLazyMandals] = useState<GeoHierarchyMandal[]>([]);
+  const [loadingMandals, setLoadingMandals] = useState(false);
+
+  useEffect(() => {
+    if (!selectedAc || (selectedAc.mandals?.length || 0) > 0 || !token) {
+      setLazyMandals([]);
+      setLoadingMandals(false);
+      return;
+    }
+    const cached = peekCachedMandals(token, selectedAc.name);
+    if (cached) {
+      setLazyMandals(cached);
+      setLoadingMandals(false);
+      return;
+    }
+    const acCtrl = new AbortController();
+    let cancelled = false;
+    setLoadingMandals(true);
+    void getOrFetchMandals(token, selectedAc.name, () =>
+      officeDataApi.getGeographyMandals(token, selectedAc.name, acCtrl.signal),
+    )
+      .then((items) => {
+        if (!cancelled) setLazyMandals(items);
+      })
+      .catch(() => {
+        if (!cancelled) setLazyMandals([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingMandals(false);
+      });
+    return () => {
+      cancelled = true;
+      acCtrl.abort();
+    };
+  }, [selectedAc, token]);
+
   const mandals = useMemo(() => {
-    if (selectedAc) return selectedAc.mandals;
+    if (selectedAc) {
+      return selectedAc.mandals?.length ? selectedAc.mandals : lazyMandals;
+    }
     if (mode === "filter" && !isEntirePcSelected) {
-      return constituencies.flatMap((c) => c.mandals);
+      return constituencies.flatMap((c) => c.mandals || []);
     }
     return [];
-  }, [selectedAc, mode, isEntirePcSelected, constituencies]);
+  }, [selectedAc, lazyMandals, mode, isEntirePcSelected, constituencies]);
 
   const isEntireAcSelected =
     normalizeKey(value.mandalOrMunicipality) === normalizeKey(ENTIRE_AC_VALUE);
@@ -259,18 +310,68 @@ export function GeoCascadeFilter({
         (m) => normalizeKey(m.name) === normalizeKey(value.mandalOrMunicipality),
       );
 
+  const [lazyVillages, setLazyVillages] = useState<{
+    kind: string;
+    items: string[];
+  } | null>(null);
+  const [loadingVillages, setLoadingVillages] = useState(false);
+
+  useEffect(() => {
+    const inlineCount =
+      (selectedMandal?.wards?.length || 0) +
+      (selectedMandal?.villages?.length || 0);
+    if (!selectedAc || !selectedMandal || inlineCount > 0 || !token) {
+      setLazyVillages(null);
+      setLoadingVillages(false);
+      return;
+    }
+    const cached = peekCachedVillages(token, selectedAc.name, selectedMandal.name);
+    if (cached) {
+      setLazyVillages(cached);
+      setLoadingVillages(false);
+      return;
+    }
+    const vilCtrl = new AbortController();
+    let cancelled = false;
+    setLoadingVillages(true);
+    void getOrFetchVillages(token, selectedAc.name, selectedMandal.name, () =>
+      officeDataApi.getGeographyVillages(
+        token,
+        selectedAc.name,
+        selectedMandal.name,
+        vilCtrl.signal,
+      ),
+    )
+      .then((res) => {
+        if (!cancelled) setLazyVillages(res);
+      })
+      .catch(() => {
+        if (!cancelled) setLazyVillages({ kind: "mandal", items: [] });
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingVillages(false);
+      });
+    return () => {
+      cancelled = true;
+      vilCtrl.abort();
+    };
+  }, [selectedAc, selectedMandal, token]);
+
   const isUrban = Boolean(
     selectedMandal &&
       (selectedMandal.kind === "municipality" ||
         selectedMandal.kind === "nagar_panchayat" ||
-        selectedMandal.wards?.length),
+        (selectedMandal.wards?.length || 0) > 0 ||
+        lazyVillages?.kind === "municipality" ||
+        lazyVillages?.kind === "nagar_panchayat"),
   );
 
   const lowerLevelOptions = useMemo(() => {
     if (!selectedMandal) return [];
-    const items = selectedMandal.wards?.length
+    const inlineItems = selectedMandal.wards?.length
       ? selectedMandal.wards
       : selectedMandal.villages || [];
+    const items = inlineItems.length > 0 ? inlineItems : lazyVillages?.items || [];
     const mapped = items.map((v) => ({ value: v, label: v }));
     if (mode === "select") {
       return [
@@ -284,7 +385,7 @@ export function GeoCascadeFilter({
       ];
     }
     return mapped;
-  }, [selectedMandal, mode, isUrban]);
+  }, [selectedMandal, lazyVillages, mode, isUrban]);
 
   const mandalOptions = useMemo(() => {
     const mapped = mandals.map((m) => ({
@@ -411,13 +512,15 @@ export function GeoCascadeFilter({
           emptyLabel={
             mode === "select" ? "Select Mandal / Municipality" : "All Mandals"
           }
-          disabled={mode === "select" && !selectedAc}
+          disabled={(mode === "select" && !selectedAc) || loadingMandals}
           disabledPlaceholder={
-            isEntirePcSelected
-              ? "Covered under Entire Parliamentary Constituency"
-              : !value.assemblyConstituency
-                ? "Select Assembly Constituency first"
-                : "Select Mandal / Municipality"
+            loadingMandals
+              ? "Loading mandals…"
+              : isEntirePcSelected
+                ? "Covered under Entire Parliamentary Constituency"
+                : !value.assemblyConstituency
+                  ? "Select Assembly Constituency first"
+                  : "Select Mandal / Municipality"
           }
           onChange={(nextMandal) => {
             const match = mandals.find((m) => m.name === nextMandal);
@@ -451,17 +554,19 @@ export function GeoCascadeFilter({
                   ? "All Wards"
                   : "All Villages"
             }
-            disabled={!selectedMandal || lowerLevelOptions.length === 0}
+            disabled={!selectedMandal || loadingVillages || lowerLevelOptions.length === 0}
             disabledPlaceholder={
-              isEntirePcSelected
-                ? "Covered under Entire Parliamentary Constituency"
-                : isEntireAcSelected
-                  ? "Covered under Entire Assembly Constituency"
-                  : !selectedMandal
-                    ? "Select Mandal / Municipality first"
-                    : isUrban
-                      ? "Select Ward"
-                      : "Select Village / Gram Panchayat"
+              loadingVillages
+                ? "Loading locations…"
+                : isEntirePcSelected
+                  ? "Covered under Entire Parliamentary Constituency"
+                  : isEntireAcSelected
+                    ? "Covered under Entire Assembly Constituency"
+                    : !selectedMandal
+                      ? "Select Mandal / Municipality first"
+                      : isUrban
+                        ? "Select Ward"
+                        : "Select Village / Gram Panchayat"
             }
             onChange={(nextVillage) => {
               onChange({

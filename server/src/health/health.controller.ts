@@ -19,15 +19,11 @@ export class HealthController {
 
   @Get('health')
   async health() {
-    // Probe Neon PostgreSQL through the compatibility layer.
-    // Preserves legacy `{ status: "ok", mongo: bool }` while adding accurate DB metadata.
+    // Probe Neon PostgreSQL with a single lightweight ping instead of redundant SELECT 1 round-trips.
     let dbConnected = false;
     try {
-      dbConnected = await this.db.ensureConnected();
-      if (dbConnected) {
-        await this.db.ping();
-        dbConnected = true;
-      }
+      const res = await this.db.ping();
+      dbConnected = res.ok;
     } catch {
       dbConnected = false;
     }

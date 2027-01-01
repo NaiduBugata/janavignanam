@@ -689,6 +689,50 @@ export const OFFICE_DATA_MIGRATIONS: readonly OfficeDataMigration[] = [
         ADD COLUMN IF NOT EXISTS geo_identifiers jsonb NOT NULL DEFAULT '{}'::jsonb`,
     ],
   },
+  {
+    version: '20270101_006',
+    name: 'add_async_processing_jobs_and_perf_indexes',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS mediasphere.office_data_processing_jobs (
+        id text PRIMARY KEY,
+        workspace_id text NOT NULL,
+        document_id text NOT NULL REFERENCES mediasphere.office_data_source_documents(id) ON DELETE CASCADE,
+        job_type text NOT NULL DEFAULT 'extract_and_classify',
+        status text NOT NULL DEFAULT 'queued',
+        attempts integer NOT NULL DEFAULT 0,
+        max_attempts integer NOT NULL DEFAULT 3,
+        priority integer NOT NULL DEFAULT 100,
+        payload jsonb NOT NULL DEFAULT '{}'::jsonb,
+        last_error text,
+        worker_id text,
+        locked_at timestamptz,
+        started_at timestamptz,
+        completed_at timestamptz,
+        next_run_at timestamptz NOT NULL DEFAULT now(),
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now(),
+        UNIQUE (document_id, job_type)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_od_jobs_claim
+       ON mediasphere.office_data_processing_jobs (status, next_run_at, priority, created_at)`,
+      `CREATE INDEX IF NOT EXISTS idx_od_jobs_ws_status
+       ON mediasphere.office_data_processing_jobs (workspace_id, status, updated_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_od_doc_links_doc_ws
+       ON mediasphere.office_data_document_links (workspace_id, document_id, section)`,
+      `CREATE INDEX IF NOT EXISTS idx_od_docs_ws_active_loc
+       ON mediasphere.office_data_source_documents (workspace_id, is_deleted, is_archived, location_assignment_status, uploaded_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_od_docs_ws_cat_date
+       ON mediasphere.office_data_source_documents (workspace_id, target_category, is_deleted, is_archived, uploaded_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_od_docs_geo_gin
+       ON mediasphere.office_data_source_documents USING gin (geo_identifiers)`,
+      `CREATE INDEX IF NOT EXISTS idx_od_crec_ws_sec_date
+       ON mediasphere.office_data_custom_records (workspace_id, section, is_archived, created_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_od_loc_ws_distinct
+       ON mediasphere.office_data_location_profiles (workspace_id, is_archived, state, district, parliamentary_constituency)`,
+      `CREATE INDEX IF NOT EXISTS idx_od_batches_ws_sec
+       ON mediasphere.office_data_upload_batches (workspace_id, section, created_at DESC)`,
+    ],
+  },
 ];
 
 export async function runOfficeDataMigrations(

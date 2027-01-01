@@ -295,12 +295,112 @@ function createOfficeSqlMock() {
       return [];
     }
 
+    if (s.startsWith('INSERT INTO mediasphere.office_data_processing_jobs')) {
+      const exists = table('office_data_processing_jobs').some(
+        (j) =>
+          j.document_id === params[2] && j.job_type === 'extract_and_classify',
+      );
+      if (!exists) {
+        table('office_data_processing_jobs').push({
+          id: params[0],
+          workspace_id: params[1],
+          document_id: params[2],
+          job_type: 'extract_and_classify',
+          status: params[3] || 'queued',
+          attempts: params[4] ?? 0,
+          max_attempts: 3,
+          priority: params[5] ?? 100,
+          payload: JSON.parse(String(params[6] || '{}')),
+          locked_at: null,
+          last_error: null,
+          created_at: new Date(),
+          updated_at: new Date(),
+        });
+      }
+      return [];
+    }
+    if (
+      s.startsWith(
+        'UPDATE mediasphere.office_data_processing_jobs j SET status =',
+      )
+    ) {
+      const nowMs = Date.now();
+      const next = table('office_data_processing_jobs').find(
+        (j) =>
+          j.status === 'queued' ||
+          (j.status === 'processing' &&
+            j.locked_at instanceof Date &&
+            nowMs - j.locked_at.getTime() > 3 * 60 * 1000),
+      );
+      if (!next) return [];
+      next.status = 'processing';
+      next.worker_id = params[0];
+      next.locked_at = new Date();
+      next.attempts = Number(next.attempts || 0) + 1;
+      next.updated_at = new Date();
+      return [next];
+    }
+    if (
+      s.startsWith(
+        'UPDATE mediasphere.office_data_processing_jobs SET status =',
+      )
+    ) {
+      const job = table('office_data_processing_jobs').find(
+        (j) => j.id === params[0],
+      );
+      if (job) {
+        if (s.includes("SET status = 'completed'")) {
+          job.status = 'completed';
+          job.completed_at = new Date();
+          job.locked_at = null;
+          job.last_error = null;
+        } else if (s.includes("SET status = 'failed'")) {
+          job.status = 'failed';
+          job.last_error = params[1];
+          job.locked_at = null;
+        } else if (s.includes("SET status = 'queued'")) {
+          job.status = 'queued';
+          job.last_error = params[1];
+          job.locked_at = null;
+        }
+        job.updated_at = new Date();
+      }
+      return [];
+    }
+
     if (s.startsWith('UPDATE mediasphere.office_data_source_documents')) {
-      const row = table('office_data_source_documents').find(
-        (d) => d.workspace_id === params[0] && d.id === params[1],
+      const row = table('office_data_source_documents').find((d) =>
+        s.includes('WHERE id = $1 AND workspace_id = $26')
+          ? d.id === params[0] && d.workspace_id === params[25]
+          : d.workspace_id === params[0] && d.id === params[1],
       );
       if (row) {
-        if (s.includes('SET target_section = $3')) {
+        if (s.includes('SET target_section = CASE')) {
+          if (params[10] === true) {
+            row.target_section = params[11] || row.target_section;
+            row.target_category = params[12] || row.target_category;
+          }
+          row.issuing_authority = row.issuing_authority ?? params[1];
+          row.issuing_department = row.issuing_department ?? params[2];
+          row.extracted_text = params[4];
+          row.extraction_status = params[5];
+          row.processing_status = params[6];
+          row.extraction_confidence = params[7];
+          row.extraction_error = params[8];
+          row.metadata = JSON.parse(String(params[9] || '{}'));
+          row.classification_status = params[13];
+          row.suggested_section = params[14];
+          row.suggested_category = params[15];
+          row.suggested_subcategory = params[16];
+          row.suggested_target_module = params[17];
+          row.suggested_location = JSON.parse(String(params[18] || '{}'));
+          row.suggested_reporting_period = params[19];
+          row.suggested_source_authority = params[20];
+          row.classification_confidence = params[21];
+          row.classification_reason = params[22];
+          row.detected_groups = JSON.parse(String(params[23] || '[]'));
+          if (params[24]) row.geo_discrepancy = JSON.parse(String(params[24]));
+        } else if (s.includes('SET target_section = $3')) {
           row.target_section = params[2];
           row.target_category = params[3];
           row.title = params[4] || row.title;
@@ -696,6 +796,11 @@ function createOfficeSqlMock() {
     const tblMatch = /FROM mediasphere\.(office_data_[a-z_]+)/.exec(s);
     if (tblMatch) {
       const tblName = tblMatch[1];
+      if (s.includes('WHERE id = $1 AND workspace_id = $2')) {
+        return table(tblName).filter(
+          (r) => r.id === params[0] && r.workspace_id === params[1],
+        );
+      }
       if (s.includes('WHERE id = $1') && !s.includes('workspace_id =')) {
         return table(tblName).filter((r) => r.id === params[0]);
       }
@@ -705,6 +810,12 @@ function createOfficeSqlMock() {
       }
       if (s.includes('is_confidential = false')) {
         list = list.filter((r) => !r.is_confidential);
+      }
+      if (s.includes('AND file_checksum = ANY($2::text[])')) {
+        const hashes = (params[1] as string[]) || [];
+        return list.filter((r) =>
+          hashes.includes(String(r.file_checksum || '')),
+        );
       }
       if (s.includes('AND id = $2')) {
         return list.filter((r) => r.id === params[1]);
@@ -1600,9 +1711,30 @@ describe('OfficeData Integration, IAM Scoping, Conflicts & Extraction', () => {
       .expect(201);
 
     const discDoc = discrepancyUpload.body.documents[0];
-    expect(discDoc.classificationStatus).toBe('review_required');
-    expect(discDoc.geoDiscrepancy?.hasDiscrepancy).toBe(true);
-    expect(String(discDoc.geoDiscrepancy?.reason || '')).toContain('Guntur');
+    expect(discDoc.processingStatus).toBe('uploaded');
+    expect(discDoc.extractionStatus).toBe('pending');
+    expect(discDoc.jobStatus).toBe('queued');
+
+    // Trigger durable DB-backed worker to execute background extraction & geo discrepancy check
+    const drainRes = await request(app.getHttpServer() as App)
+      .post('/api/office-data/jobs/drain')
+      .set('Authorization', 'Bearer tok-admin-alpha')
+      .send({})
+      .expect(201);
+    expect(drainRes.body.processed).toBeGreaterThanOrEqual(1);
+    expect(drainRes.body.completed).toBeGreaterThanOrEqual(1);
+
+    const discPreview = await request(app.getHttpServer() as App)
+      .get(`/api/office-data/documents/${discDoc.documentId}/preview`)
+      .set('Authorization', 'Bearer tok-mp-alpha')
+      .expect(200);
+    expect(discPreview.body.document.classificationStatus).toBe(
+      'review_required',
+    );
+    expect(discPreview.body.document.geoDiscrepancy?.hasDiscrepancy).toBe(true);
+    expect(
+      String(discPreview.body.document.geoDiscrepancy?.reason || ''),
+    ).toContain('Guntur');
 
     // 7. Admin bulk intake cannot confirm classification without valid geographical scope
     const intakeUpload = await request(app.getHttpServer() as App)
@@ -1637,5 +1769,36 @@ describe('OfficeData Integration, IAM Scoping, Conflicts & Extraction', () => {
     expect(
       confirmedIntake.body.document.geoIdentifiers?.parliamentaryConstituencyId,
     ).toBe('pc:narasaraopet');
+  });
+
+  it('serves lightweight catalog summary and lazy cascading mandal/village geography endpoints', async () => {
+    const summaryCatalog = await request(app.getHttpServer() as App)
+      .get('/api/office-data/catalog?geoMode=summary')
+      .set('Authorization', 'Bearer tok-mp-alpha')
+      .expect(200);
+    expect(summaryCatalog.body.geography.constituencies).toHaveLength(7);
+    expect(summaryCatalog.body.geography.constituencies[0].mandals).toEqual([]);
+    expect(
+      summaryCatalog.body.geography.constituencies[0].mandalCount,
+    ).toBeGreaterThan(0);
+
+    const vinukondaMandals = await request(app.getHttpServer() as App)
+      .get('/api/office-data/geography/mandals?assemblyConstituency=Vinukonda')
+      .set('Authorization', 'Bearer tok-mp-alpha')
+      .expect(200);
+    expect(vinukondaMandals.body.assemblyConstituency).toBe('Vinukonda');
+    expect(
+      vinukondaMandals.body.mandals.some(
+        (m: { name: string }) => m.name === 'Nuzendla',
+      ),
+    ).toBe(true);
+
+    const nuzendlaVillages = await request(app.getHttpServer() as App)
+      .get(
+        '/api/office-data/geography/villages?assemblyConstituency=Vinukonda&mandal=Nuzendla',
+      )
+      .set('Authorization', 'Bearer tok-mp-alpha')
+      .expect(200);
+    expect(nuzendlaVillages.body.items.length).toBeGreaterThan(0);
   });
 });

@@ -1,4 +1,4 @@
-import { api, apiUpload } from "@/lib/api";
+import { api, apiUpload, apiUploadWithProgress } from "@/lib/api";
 import { apiUrl } from "@/lib/apiBase";
 import type {
   ConsolidatedOverview,
@@ -79,8 +79,42 @@ export async function fetchAuthedBlobUrl(
 }
 
 export const officeDataApi = {
-  getCatalog: (token: string) =>
-    api<OfficeDataCatalog>("/api/office-data/catalog", { token }),
+  getCatalog: (token: string, geoMode: "full" | "summary" = "full") =>
+    api<OfficeDataCatalog>(
+      `/api/office-data/catalog${geoMode === "summary" ? "?geoMode=summary" : ""}`,
+      { token },
+    ),
+
+  getGeographyMandals: (
+    token: string,
+    assemblyConstituency: string,
+    signal?: AbortSignal,
+  ) =>
+    api<{
+      assemblyConstituency: string;
+      geoVersion?: number;
+      mandals: import("./officeDataTypes").GeoHierarchyMandal[];
+    }>(
+      `/api/office-data/geography/mandals${qs({ assemblyConstituency })}`,
+      { token, signal },
+    ),
+
+  getGeographyVillages: (
+    token: string,
+    assemblyConstituency: string,
+    mandal: string,
+    signal?: AbortSignal,
+  ) =>
+    api<{
+      assemblyConstituency: string;
+      mandal: string;
+      kind: string;
+      geoVersion?: number;
+      items: string[];
+    }>(
+      `/api/office-data/geography/villages${qs({ assemblyConstituency, mandal })}`,
+      { token, signal },
+    ),
 
   getSummary: (token: string) =>
     api<{
@@ -95,6 +129,7 @@ export const officeDataApi = {
   listRecords: (
     token: string,
     params: Record<string, string | number | boolean | undefined>,
+    signal?: AbortSignal,
   ) =>
     api<{
       total: number;
@@ -102,7 +137,7 @@ export const officeDataApi = {
       limit: number;
       totalPages: number;
       rows: OfficeRecordItem[];
-    }>(`/api/office-data/records${qs(params)}`, { token }),
+    }>(`/api/office-data/records${qs(params)}`, { token, signal }),
 
   getRecordDetails: (
     token: string,
@@ -332,15 +367,20 @@ export const officeDataApi = {
       rows: UploadBatchHistoryItem[];
     }>(`/api/office-data/uploads/history${qs(params)}`, { token }),
 
-  flexibleUploadDocuments: (token: string, formData: FormData) =>
-    apiUpload<{
+  flexibleUploadDocuments: (
+    token: string,
+    formData: FormData,
+    onProgress?: (pct: number) => void,
+  ) =>
+    apiUploadWithProgress<{
       uploadedCount: number;
       documents: FlexibleUploadedDocumentItem[];
-    }>("/api/office-data/documents/flexible-upload", formData, token),
+    }>("/api/office-data/documents/flexible-upload", formData, token, onProgress),
 
   listDocuments: (
     token: string,
     params: Record<string, string | number | boolean | undefined>,
+    signal?: AbortSignal,
   ) =>
     api<{
       total: number;
@@ -350,7 +390,7 @@ export const officeDataApi = {
       rows: OfficeDocumentItem[];
       uploaders: string[];
       workspaces: string[];
-    }>(`/api/office-data/documents${qs(params)}`, { token }),
+    }>(`/api/office-data/documents${qs(params)}`, { token, signal }),
 
   getDocumentPreview: (token: string, documentId: string) =>
     api<DocumentPreviewResponse>(

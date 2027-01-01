@@ -274,6 +274,7 @@ export function CustomDynamicForm({
       {template && (
         <>
           <GeoCascadeFilter
+            token={token}
             geography={catalog.geography}
             value={geo}
             onChange={(nextGeo) => {

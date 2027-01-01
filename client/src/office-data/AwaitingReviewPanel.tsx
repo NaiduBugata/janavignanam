@@ -709,6 +709,7 @@ export function AwaitingReviewPanel({
                       </div>
                       {editLocMode === "assigned" && (
                         <GeoCascadeFilter
+                          token={token}
                           geography={catalog.geography}
                           value={editGeo}
                           onChange={setEditGeo}
