@@ -6388,8 +6388,10 @@ export class OfficeDataService implements OnModuleInit {
       mandalOrMunicipality?: string;
       villageOrGp?: string;
       wardOrSecretariat?: string;
+      geographicalScope?: string;
       sourceDocumentId?: string;
       isConfidential?: boolean;
+      strictGeo?: boolean;
     },
   ) {
     await this.ensureReady();

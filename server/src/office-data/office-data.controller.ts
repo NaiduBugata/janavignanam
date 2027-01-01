@@ -984,6 +984,7 @@ export class OfficeDataController {
       mandalOrMunicipality?: string;
       villageOrGp?: string;
       wardOrSecretariat?: string;
+      geographicalScope?: string;
       sourceDocumentId?: string;
       isConfidential?: boolean;
       strictGeo?: boolean;

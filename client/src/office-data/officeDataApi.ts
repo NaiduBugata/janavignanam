@@ -582,6 +582,7 @@ export const officeDataApi = {
       mandalOrMunicipality?: string;
       villageOrGp?: string;
       wardOrSecretariat?: string;
+      geographicalScope?: string;
       sourceDocumentId?: string;
       isConfidential?: boolean;
       strictGeo?: boolean;
