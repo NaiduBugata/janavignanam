@@ -12,7 +12,6 @@ import {
   CalendarClock,
   ClipboardList,
   HeartHandshake,
-  FileText,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -52,7 +51,6 @@ import { ReportActions, ReportDownloads } from "@/ReportPage.tsx";
 import { SimpleRecordForm } from "@/SimpleRecordForm.tsx";
 import { NewsProvider } from "@/mediasphere/context/NewsContext.jsx";
 import AnalyticsDashboard from "@/mediasphere/components/analytics/AnalyticsDashboard.tsx";
-import { MpRetrievalWindow } from "@/components/MpRetrievalWindow.tsx";
 import { OutreachDesk } from "@/OutreachDesk.tsx";
 import { PermissionsProvider, usePermissions } from "@/iam/PermissionsContext.tsx";
 import { canViewIamModule, hasPerm } from "@/iam/permissions.ts";
@@ -990,67 +988,60 @@ function Workspace({
   if (section === "overview") {
     const m = summary?.metrics;
     const cards = [
-      { label: "Total grievances", value: m?.totalGrievances ?? summary?.counts?.grievances, icon: MessageSquareWarning, sub: m ? `${m.pendingGrievances} pending · ${m.resolvedGrievances} resolved` : undefined },
-      { label: "Development projects", value: m ? m.activeProjects + m.completedProjects : summary?.counts?.projects, icon: Building2, sub: m ? `${m.activeProjects} active · ${m.completedProjects} completed` : undefined },
-      { label: "Upcoming programmes", value: m?.upcomingProgrammes, icon: CalendarClock, sub: "Schedules & constituency visits" },
-      { label: "Pending follow-ups", value: m?.pendingFollowups, icon: HeartHandshake, sub: "Beneficiaries & action items" },
-      { label: "Office documents", value: m?.officeDocuments, icon: FileText, sub: "Active stored uploads" },
-      { label: "Birthday reminders", value: m?.birthdayContacts, icon: Cake, sub: m ? `${m.birthdaysToday} birthday(s) today` : undefined },
-      { label: "News articles", value: summary?.news ?? stats?.total, icon: Newspaper, sub: "Constituency news DB" },
-      { label: "Open items", value: summary?.open, icon: Activity, sub: "Pending or in progress" },
+      {
+        label: "Grievances",
+        value: m?.totalGrievances ?? summary?.counts?.grievances,
+        icon: MessageSquareWarning,
+        sub: m
+          ? `${m.pendingGrievances} pending · ${m.resolvedGrievances} resolved`
+          : undefined,
+      },
+      {
+        label: "Project progress",
+        value: m
+          ? m.activeProjects + m.completedProjects
+          : summary?.counts?.projects,
+        icon: Building2,
+        sub: m
+          ? `${m.activeProjects} active · ${m.completedProjects} completed`
+          : undefined,
+      },
+      {
+        label: "Upcoming schedule",
+        value: m?.upcomingProgrammes,
+        icon: CalendarClock,
+        sub: "Programmes & visits",
+      },
+      {
+        label: "Pending follow-ups",
+        value: m?.pendingFollowups,
+        icon: HeartHandshake,
+        sub: "Beneficiaries & action items",
+      },
+      {
+        label: "Upcoming birthdays",
+        value: m?.birthdayContacts,
+        icon: Cake,
+        sub: m ? `${m.birthdaysToday} today` : undefined,
+      },
+      {
+        label: "Constituency news",
+        value: summary?.news ?? stats?.total,
+        icon: Newspaper,
+        sub: "Collected articles",
+      },
     ];
     return (
       <>
-        <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <p className="mb-2 text-sm font-medium uppercase tracking-wider text-primary">Command center</p>
-            <h1 className="font-display text-4xl font-semibold tracking-tight md:text-5xl">Welcome, {session.name.split(" ")[0]}.</h1>
-            <p className="mt-2 max-w-2xl text-muted-foreground">Live operational metrics across your MP workspace, connected modules, and constituency news database.</p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {hasPermission("office_data.upload") && (
-              <button
-                type="button"
-                onClick={() => navigate("/uploads")}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:bg-primary/90"
-              >
-                <Upload className="size-3.5" />
-                Upload Documents
-              </button>
-            )}
-            {hasPermission("grievances.view") && (
-              <button
-                type="button"
-                onClick={() => navigate("/grievances")}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium hover:bg-muted"
-              >
-                Grievances
-              </button>
-            )}
-            {hasPermission("schedule.view") && (
-              <button
-                type="button"
-                onClick={() => navigate("/schedule")}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium hover:bg-muted"
-              >
-                Schedule
-              </button>
-            )}
-            {hasPermission("birthdays.view") && (
-              <button
-                type="button"
-                onClick={() => navigate("/birthdays")}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium hover:bg-muted"
-              >
-                Birthday Wishes
-              </button>
-            )}
-          </div>
+        <div className="mb-6">
+          <h1 className="font-display text-3xl font-semibold tracking-tight">
+            Command Center
+          </h1>
         </div>
 
         {summaryError ? (
           <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive">
-            <span>Unable to load live database metrics: {summaryError}</span>
+            <span>Unable to load operational metrics: {summaryError}</span>
             <button
               type="button"
               onClick={onRetrySummary}
@@ -1061,20 +1052,20 @@ function Workspace({
             </button>
           </div>
         ) : summaryLoading && !summary ? (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {cards.map((c) => (
               <div key={c.label} className="animate-pulse rounded-xl border bg-card p-5">
-                <div className="mb-6 h-5 w-5 rounded bg-muted" />
+                <div className="mb-4 h-5 w-5 rounded bg-muted" />
                 <div className="h-3 w-24 rounded bg-muted" />
                 <div className="mt-2 h-8 w-16 rounded bg-muted" />
               </div>
             ))}
           </div>
         ) : (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {cards.map((card) => (
               <div key={card.label} className="rounded-xl border bg-card p-5">
-                <card.icon className="mb-6 size-5 text-primary" />
+                <card.icon className="mb-4 size-5 text-primary" />
                 <p className="text-sm text-muted-foreground">{card.label}</p>
                 <p className="mt-1 font-display text-3xl font-semibold">
                   {card.value !== undefined && card.value !== null ? card.value : "—"}
@@ -1086,9 +1077,6 @@ function Workspace({
             ))}
           </div>
         )}
-
-        {/* MP Retrieval Engine & Intelligence Desk */}
-        <MpRetrievalWindow />
       </>
     );
   }
