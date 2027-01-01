@@ -22,6 +22,7 @@ import {
 } from '../iam/iam.decorators';
 import { IamAuthGuard, type IamAuthenticatedRequest } from '../iam/iam.guard';
 import { type OfficeSectionId } from './office-data.catalog';
+import type { CustomTemplateInputField } from './office-data-custom';
 import { MAX_OFFICE_UPLOAD_BYTES } from './office-data.parsers';
 import { OfficeDataService, type UploadedFilePayload } from './office-data.service';
 
@@ -817,5 +818,218 @@ export class OfficeDataController {
       page: page ? Number(page) : 1,
       limit: limit ? Number(limit) : 50,
     });
+  }
+
+  @Get('consolidated-overview')
+  @RequirePermissions('office_data.view')
+  consolidatedOverview(@Req() req: IamAuthenticatedRequest) {
+    return this.officeData.getConsolidatedOverview(req.iamPrincipal!);
+  }
+
+  @Get('custom-templates')
+  @RequirePermissions('office_data.view')
+  listCustomTemplates(
+    @Req() req: IamAuthenticatedRequest,
+    @Query('section') section?: string,
+    @Query('includeArchived') includeArchived?: string,
+  ) {
+    return this.officeData.listCustomTemplates(req.iamPrincipal!, {
+      section,
+      includeArchived: includeArchived === 'true',
+    });
+  }
+
+  @Get('custom-templates/:id')
+  @RequirePermissions('office_data.view')
+  getCustomTemplate(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('id') id: string,
+  ) {
+    return this.officeData.getCustomTemplate(req.iamPrincipal!, id);
+  }
+
+  @Post('custom-templates')
+  @RequirePermissions('office_data.create')
+  createCustomTemplate(
+    @Req() req: IamAuthenticatedRequest,
+    @Body()
+    body: {
+      name: string;
+      description?: string;
+      section: string;
+      targetModule?: string | null;
+      category?: string | null;
+      fields: CustomTemplateInputField[];
+    },
+  ) {
+    return this.officeData.createCustomTemplate(req.iamPrincipal!, body);
+  }
+
+  @Patch('custom-templates/:id')
+  @RequirePermissions('office_data.update')
+  updateCustomTemplate(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('id') id: string,
+    @Body()
+    body: {
+      name?: string;
+      description?: string;
+      section?: string;
+      targetModule?: string | null;
+      category?: string | null;
+      fields?: CustomTemplateInputField[];
+      changeSummary?: string;
+    },
+  ) {
+    return this.officeData.updateCustomTemplate(req.iamPrincipal!, id, body);
+  }
+
+  @Post('custom-templates/:id/duplicate')
+  @RequirePermissions('office_data.create')
+  duplicateCustomTemplate(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('id') id: string,
+  ) {
+    return this.officeData.duplicateCustomTemplate(req.iamPrincipal!, id);
+  }
+
+  @Post('custom-templates/:id/archive')
+  @RequirePermissions('office_data.archive')
+  archiveCustomTemplate(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('id') id: string,
+    @Body() body: { archive?: boolean },
+  ) {
+    return this.officeData.archiveCustomTemplate(
+      req.iamPrincipal!,
+      id,
+      body?.archive !== false,
+    );
+  }
+
+  @Get('custom-templates/:id/xlsx')
+  @RequirePermissions('office_data.view')
+  async downloadCustomTemplateXlsx(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('id') id: string,
+    @Query('version') version?: string,
+    @Res() res?: Response,
+  ) {
+    const out = await this.officeData.downloadCustomTemplateXlsx(
+      req.iamPrincipal!,
+      id,
+      version ? Number(version) : undefined,
+    );
+    res!.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    );
+    res!.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${out.filename}"`,
+    );
+    res!.setHeader('X-Content-Type-Options', 'nosniff');
+    res!.send(out.buffer);
+  }
+
+  @Get('custom-records')
+  @RequirePermissions('office_data.view')
+  listCustomRecords(
+    @Req() req: IamAuthenticatedRequest,
+    @Query('templateId') templateId?: string,
+    @Query('section') section?: string,
+    @Query('q') q?: string,
+    @Query('assemblyConstituency') assemblyConstituency?: string,
+    @Query('mandalOrMunicipality') mandalOrMunicipality?: string,
+    @Query('villageOrGp') villageOrGp?: string,
+    @Query('includeArchived') includeArchived?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.officeData.listCustomRecords(req.iamPrincipal!, {
+      templateId,
+      section,
+      q,
+      assemblyConstituency,
+      mandalOrMunicipality,
+      villageOrGp,
+      includeArchived: includeArchived === 'true',
+      page: page ? Number(page) : 1,
+      limit: limit ? Number(limit) : 25,
+    });
+  }
+
+  @Post('custom-records')
+  @RequirePermissions('office_data.create')
+  createCustomRecord(
+    @Req() req: IamAuthenticatedRequest,
+    @Body()
+    body: {
+      templateId: string;
+      values: Record<string, unknown>;
+      state?: string;
+      district?: string;
+      parliamentaryConstituency?: string;
+      assemblyConstituency?: string;
+      mandalOrMunicipality?: string;
+      villageOrGp?: string;
+      wardOrSecretariat?: string;
+      sourceDocumentId?: string;
+      isConfidential?: boolean;
+    },
+  ) {
+    return this.officeData.createCustomRecord(req.iamPrincipal!, body);
+  }
+
+  @Patch('custom-records/:id')
+  @RequirePermissions('office_data.update')
+  updateCustomRecord(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('id') id: string,
+    @Body()
+    body: {
+      values: Record<string, unknown>;
+      assemblyConstituency?: string | null;
+      mandalOrMunicipality?: string | null;
+      villageOrGp?: string | null;
+    },
+  ) {
+    return this.officeData.updateCustomRecord(req.iamPrincipal!, id, body);
+  }
+
+  @Post('custom-records/:id/archive')
+  @RequirePermissions('office_data.archive')
+  archiveCustomRecord(
+    @Req() req: IamAuthenticatedRequest,
+    @Param('id') id: string,
+    @Body() body: { archive?: boolean },
+  ) {
+    return this.officeData.archiveCustomRecord(
+      req.iamPrincipal!,
+      id,
+      body?.archive !== false,
+    );
+  }
+
+  @Post('module-imports')
+  @RequireAnyPermission('office_data.upload', 'office_data.create')
+  importToModule(
+    @Req() req: IamAuthenticatedRequest,
+    @Body()
+    body: {
+      targetModule:
+        | 'grievances'
+        | 'projects'
+        | 'events'
+        | 'followups'
+        | 'schedules'
+        | 'visits'
+        | 'birthdays';
+      rows: Array<Record<string, unknown>>;
+      sourceDocumentId?: string;
+      customMetadata?: Record<string, unknown>;
+    },
+  ) {
+    return this.officeData.importToExistingModule(req.iamPrincipal!, body);
   }
 }

@@ -5,7 +5,7 @@ import {
   BarChart3,
   Bell,
   Building2,
-  CheckCircle2,
+  Cake,
   ChevronRight,
   Eye,
   EyeOff,
@@ -18,11 +18,15 @@ import {
   Menu,
   MessageSquareWarning,
   Newspaper,
+  Pencil,
   Plus,
+  RefreshCw,
   Search,
   Send,
   Settings,
   ShieldCheck,
+  Trash2,
+  Upload,
   Users,
   X,
 } from "lucide-react";
@@ -30,7 +34,6 @@ import { Navigate, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { api, ApiError } from "@/lib/api.ts";
 import {
   clearAuthSession,
-  isOfficePortalOnlyUser,
   readAuthSession,
   resolveLandingRouteForUser,
   saveAuthSession,
@@ -40,6 +43,9 @@ import NewsDesk from "@/news/NewsDesk.tsx";
 import { CaseRecordForm, type CaseSection } from "@/CaseRecordForm.tsx";
 import { ConstituencyDirectory } from "@/ConstituencyDirectory.tsx";
 import { GrievanceUploadWorkflow } from "@/components/GrievanceUploadWorkflow.tsx";
+import { BirthdayWishesHub } from "@/components/BirthdayWishesHub.tsx";
+import { SettingsPage } from "@/components/SettingsPage.tsx";
+import { CentralizedUploadsPage } from "@/office-data/CentralizedUploadsPage.tsx";
 import { emptyPlace, PlaceFilters } from "@/PlaceFilters.tsx";
 import { matchesPlace } from "@/places.ts";
 import { ReportActions, ReportDownloads } from "@/ReportPage.tsx";
@@ -54,8 +60,21 @@ import { ForcePasswordChangeModal } from "@/iam/ForcePasswordChangeModal.tsx";
 import { AccessDeniedView } from "@/iam/AccessDeniedView.tsx";
 import { IamPage } from "@/iam/IamPage.tsx";
 
-type Section = "overview" | "grievances" | "projects" | "news" | "people" | "campaigns" | "analytics" | "outreach" | "schedule" | "iam";
-type ListSection = "grievances" | "projects" | "people" | "campaigns";
+type Section =
+  | "overview"
+  | "grievances"
+  | "projects"
+  | "news"
+  | "people"
+  | "campaigns"
+  | "outreach"
+  | "schedule"
+  | "birthdays"
+  | "analytics"
+  | "uploads"
+  | "settings"
+  | "iam";
+type ListSection = "grievances" | "projects" | "campaigns";
 type RecordItem = {
   id: string;
   title: string;
@@ -90,22 +109,54 @@ type RecordItem = {
   scannedDocuments?: ScannedDocument[];
 };
 type Session = AuthSession;
-type Summary = { counts: Record<CaseSection, number>; open: number; news: number; mongo: boolean; database_ok?: boolean; database?: string };
+type SummaryMetrics = {
+  totalGrievances: number;
+  pendingGrievances: number;
+  resolvedGrievances: number;
+  activeProjects: number;
+  completedProjects: number;
+  upcomingProgrammes: number;
+  pendingFollowups: number;
+  officeDocuments: number;
+  birthdayContacts: number;
+  birthdaysToday: number;
+};
+type Summary = {
+  counts: Record<CaseSection, number>;
+  open: number;
+  news: number;
+  mongo: boolean;
+  database_ok?: boolean;
+  database?: string;
+  metrics?: SummaryMetrics;
+};
 type NewsStats = { total?: number; positive_count?: number; negative_count?: number; problem_count?: number };
 type ChannelStatus = { status?: string; pending_articles?: number; last_error?: string | null };
+type GlobalSearchResult = {
+  id: string;
+  module: string;
+  route: string;
+  title: string;
+  subtitle: string;
+  location: string;
+  status: string;
+};
 
-const LISTED: ListSection[] = ["grievances", "projects", "people", "campaigns"];
+const LISTED: ListSection[] = ["grievances", "projects", "campaigns"];
 
 const nav: { id: Section; path: string; label: string; icon: typeof LayoutDashboard }[] = [
-  { id: "overview", path: "/", label: "Command center", icon: LayoutDashboard },
+  { id: "overview", path: "/", label: "Command Center", icon: LayoutDashboard },
   { id: "grievances", path: "/grievances", label: "Grievances", icon: MessageSquareWarning },
-  { id: "projects", path: "/projects", label: "Projects & reports", icon: Building2 },
+  { id: "projects", path: "/projects", label: "Projects & Reports", icon: Building2 },
   { id: "news", path: "/news", label: "News", icon: Newspaper },
   { id: "people", path: "/people", label: "Constituency", icon: Users },
   { id: "campaigns", path: "/campaigns", label: "Campaigns", icon: Send },
   { id: "outreach", path: "/outreach", label: "Events & Follow-ups", icon: HeartHandshake },
   { id: "schedule", path: "/schedule", label: "Schedule", icon: CalendarClock },
+  { id: "birthdays", path: "/birthdays", label: "Birthday Wishes", icon: Cake },
   { id: "analytics", path: "/analytics", label: "Analytics", icon: BarChart3 },
+  { id: "uploads", path: "/uploads", label: "Uploads", icon: Upload },
+  { id: "settings", path: "/settings", label: "Settings", icon: Settings },
   { id: "iam", path: "/iam", label: "Identity & Access Management", icon: ShieldCheck },
 ];
 
@@ -127,8 +178,14 @@ function canViewSection(sec: Section, perms: string[] | undefined): boolean {
       return hasPerm(perms, "events.view");
     case "schedule":
       return hasPerm(perms, "schedule.view");
+    case "birthdays":
+      return hasPerm(perms, "birthdays.view");
     case "analytics":
       return hasPerm(perms, "analytics.view");
+    case "uploads":
+      return hasPerm(perms, "office_data.view");
+    case "settings":
+      return hasPerm(perms, "settings.view");
     case "iam":
       return canViewIamModule(perms);
   }
@@ -140,15 +197,18 @@ function sectionFromPath(pathname: string): Section {
 }
 
 const labels: Record<Section, { title: string; description: string; icon: typeof Activity }> = {
-  overview: { title: "Command center", description: "Live counts from the constituency database.", icon: LayoutDashboard },
-  grievances: { title: "Grievances", description: "Requests saved in the database.", icon: MessageSquareWarning },
-  projects: { title: "Projects & reports", description: "Delivery updates saved in the database.", icon: ClipboardList },
+  overview: { title: "Command Center", description: "Live operational overview across the constituency database.", icon: LayoutDashboard },
+  grievances: { title: "Grievances", description: "Citizen grievances, visitor slips, supporting documents, and resolution tracking.", icon: MessageSquareWarning },
+  projects: { title: "Projects & Reports", description: "MPLADS and government development works, budgets, and reports.", icon: ClipboardList },
   news: { title: "News", description: "Constituency articles from the news database.", icon: Newspaper },
-  people: { title: "Constituency", description: "Palnadu contacts from the master sheet, by division, assembly, and role.", icon: Users },
-  campaigns: { title: "Campaigns", description: "Campaign plans saved in the database. Messages are not sent from this screen.", icon: Send },
-  outreach: { title: "Events & Follow-ups", description: "Track people who received help and those who need further assistance.", icon: HeartHandshake },
-  schedule: { title: "Schedule", description: "Visits and tasks uploaded from the upload page.", icon: CalendarClock },
-  analytics: { title: "Analytics", description: "Article totals from the news database.", icon: BarChart3 },
+  people: { title: "Constituency", description: "Palnadu contacts, master hierarchy, and official directories.", icon: Users },
+  campaigns: { title: "Campaigns", description: "Campaign plans saved in the database.", icon: Send },
+  outreach: { title: "Events & Follow-ups", description: "Track people who received assistance and pending follow-ups.", icon: HeartHandshake },
+  schedule: { title: "Schedule", description: "Programmes, visits, reminders, and WhatsApp schedule sharing.", icon: CalendarClock },
+  birthdays: { title: "Birthday Wishes", description: "Birthday contacts, templates, and WhatsApp wish delivery.", icon: Cake },
+  analytics: { title: "Analytics", description: "Connected module and news analytics across the constituency.", icon: BarChart3 },
+  uploads: { title: "Uploads", description: "Flexible document uploads, custom templates, manual entry, and canonical imports.", icon: Upload },
+  settings: { title: "Settings", description: "Account profile, operational preferences, and system health.", icon: Settings },
   iam: { title: "Identity & Access Management", description: "Manage users, roles, granular permissions, geographical scope, sessions, and audit logs.", icon: ShieldCheck },
 };
 
@@ -186,10 +246,15 @@ function App() {
   const [query, setQuery] = useState("");
   const [records, setRecords] = useState<RecordItem[]>([]);
   const [summary, setSummary] = useState<Summary | null>(null);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+  const [summaryError, setSummaryError] = useState("");
+  const [summaryTick, setSummaryTick] = useState(0);
   const [stats, setStats] = useState<NewsStats | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [panel, setPanel] = useState<"notifications" | "settings" | null>(null);
   const [panelBody, setPanelBody] = useState("");
+  const [searchResults, setSearchResults] = useState<GlobalSearchResult[]>([]);
+  const [searchOpen, setSearchOpen] = useState(false);
 
   const sectionCacheRef = useRef<Record<string, RecordItem[]>>({});
 
@@ -230,7 +295,6 @@ function App() {
   );
 
   const permissionsLoaded = Array.isArray(session?.effectivePermissions);
-  const officeOnlyUser = permissionsLoaded && isOfficePortalOnlyUser(session);
   const visibleNav = useMemo(
     () =>
       permissionsLoaded
@@ -276,32 +340,65 @@ function App() {
   }, [session?.token, expireOn401]);
 
   useEffect(() => {
-    if (!session || session.mustChangePassword || officeOnlyUser) return;
+    if (!session || session.mustChangePassword) return;
     let cancelled = false;
-    const load = async () => {
-      try {
-        const canNewsStats =
-          canViewSection("news", session.effectivePermissions) ||
-          canViewSection("overview", session.effectivePermissions);
-        const [nextSummary, nextStats] = await Promise.all([
-          api<Summary>("/api/workspace/summary", { token: session.token }),
-          canNewsStats ? api<NewsStats>("/api/news/stats") : Promise.resolve(null),
-        ]);
-        if (!cancelled) {
-          setSummary(nextSummary);
-          if (nextStats) setStats(nextStats);
-          setNotice(null);
-        }
-      } catch (err) {
+    setSummaryLoading(true);
+    setSummaryError("");
+    const canNewsStats =
+      canViewSection("news", session.effectivePermissions) ||
+      canViewSection("overview", session.effectivePermissions);
+    Promise.all([
+      api<Summary>("/api/workspace/summary", { token: session.token }),
+      canNewsStats ? api<NewsStats>("/api/news/stats") : Promise.resolve(null),
+    ])
+      .then(([nextSummary, nextStats]) => {
+        if (cancelled) return;
+        setSummary(nextSummary);
+        if (nextStats) setStats(nextStats);
+        setNotice(null);
+      })
+      .catch((err) => {
         if (cancelled || expireOn401(err)) return;
-        setNotice(err instanceof Error ? err.message : "Could not reach the database");
-      }
-    };
-    void load();
+        const msg = err instanceof Error ? err.message : "Could not reach the database";
+        setSummaryError(msg);
+        setNotice(msg);
+      })
+      .finally(() => {
+        if (!cancelled) setSummaryLoading(false);
+      });
     return () => {
       cancelled = true;
     };
-  }, [session, records.length, expireOn401, officeOnlyUser]);
+  }, [session, records.length, summaryTick, expireOn401]);
+
+  useEffect(() => {
+    if (!session || session.mustChangePassword) {
+      setSearchResults([]);
+      return;
+    }
+    const q = query.trim();
+    if (q.length < 2) {
+      setSearchResults([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      api<{ results: GlobalSearchResult[] }>(
+        `/api/workspace/search?q=${encodeURIComponent(q)}`,
+        { token: session.token },
+      )
+        .then((res) => {
+          if (!cancelled) setSearchResults(res.results || []);
+        })
+        .catch(() => {
+          if (!cancelled) setSearchResults([]);
+        });
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [query, session]);
 
   useEffect(() => {
     if (!session || !isListSection(section) || !sectionAllowed) {
@@ -341,15 +438,11 @@ function App() {
 
   useEffect(() => {
     if (!session || session.mustChangePassword || !permissionsLoaded) return;
-    if (officeOnlyUser) {
-      navigate("/office-data-upload", { replace: true });
-      return;
-    }
     const landing = resolveLandingRouteForUser(session);
     if (pathname === "/" && landing !== "/") {
       navigate(landing, { replace: true });
     }
-  }, [session, permissionsLoaded, officeOnlyUser, pathname, navigate]);
+  }, [session, permissionsLoaded, pathname, navigate]);
 
   const handleAuthenticatedSuccess = (next: Session) => {
     setLoginNotice("");
@@ -359,11 +452,11 @@ function App() {
       return;
     }
     if (
-      routeState.returnTo === "/office-data-upload" &&
-      !isOfficePortalOnlyUser(next) &&
-      hasPerm(next.effectivePermissions, "office_data.view")
+      routeState.returnTo &&
+      routeState.returnTo !== "/" &&
+      routeState.returnTo !== "/office-data-upload"
     ) {
-      navigate("/office-data-upload", { replace: true });
+      navigate(routeState.returnTo, { replace: true });
       return;
     }
     const dest = resolveLandingRouteForUser(next);
@@ -416,20 +509,14 @@ function App() {
           saveAuthSession(updated);
           setSession(updated);
           const dest = resolveLandingRouteForUser(updated);
-          if (dest !== "/office-data-upload") {
-            setNotice(
-              message ||
-                "Password changed successfully. Your account is now ready to use.",
-            );
-          }
+          setNotice(
+            message ||
+              "Password changed successfully. Your account is now ready to use.",
+          );
           navigate(dest, { replace: true });
         }}
       />
     );
-  }
-
-  if (permissionsLoaded && officeOnlyUser) {
-    return <Navigate to="/office-data-upload" replace />;
   }
 
   const approveRecord = async (id: string) => {
@@ -482,7 +569,33 @@ function App() {
     }
   };
 
+  const deleteRecord = async (id: string) => {
+    await api(`/api/workspace/records/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      token: session.token,
+    });
+    setRecords((current) => {
+      const next = current.filter((item) => item.id !== id);
+      if (isListSection(section)) sectionCacheRef.current[section] = next;
+      return next;
+    });
+  };
+
+  const editRecord = async (id: string, body: Record<string, string | string[]>) => {
+    const updated = await api<RecordItem>(`/api/workspace/records/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      token: session.token,
+      body,
+    });
+    updateRecordItem(id, updated);
+  };
+
   const openPanel = async (next: "notifications" | "settings") => {
+    if (next === "settings" && hasPerm(session.effectivePermissions, "settings.view")) {
+      setPanel(null);
+      navigate("/settings");
+      return;
+    }
     setPanel((current) => (current === next ? null : next));
     try {
       if (next === "notifications") {
@@ -549,7 +662,46 @@ function App() {
         <main className="md:pl-72">
           <header className="sticky top-0 z-20 flex h-20 items-center justify-between border-b bg-background/90 px-5 backdrop-blur md:px-10">
             <button className="md:hidden" onClick={() => setSidebarOpen(true)} aria-label="Open menu"><Menu className="size-5" /></button>
-            <div className="relative hidden w-80 md:block"><Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" /><input value={query} onChange={(event) => setQuery(event.target.value)} className="h-9 w-full rounded-lg border bg-muted/30 pl-9 pr-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="Search saved records" /></div>
+            <div className="relative hidden w-96 md:block">
+              <Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" />
+              <input
+                value={query}
+                onFocus={() => setSearchOpen(true)}
+                onBlur={() => window.setTimeout(() => setSearchOpen(false), 180)}
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  setSearchOpen(true);
+                }}
+                className="h-9 w-full rounded-lg border bg-muted/30 pl-9 pr-3 text-sm outline-none focus:ring-2 focus:ring-ring"
+                placeholder="Search grievances, projects, documents, contacts…"
+              />
+              {searchOpen && query.trim().length >= 2 && searchResults.length > 0 && (
+                <div className="absolute left-0 right-0 top-11 z-40 max-h-80 overflow-y-auto rounded-xl border bg-popover p-1.5 shadow-xl">
+                  {searchResults.map((res) => (
+                    <button
+                      key={`${res.module}-${res.id}`}
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        setSearchOpen(false);
+                        navigate(res.route);
+                      }}
+                      className="flex w-full items-start justify-between gap-2 rounded-lg px-3 py-2 text-left text-xs hover:bg-muted"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-medium text-foreground">{res.title}</p>
+                        <p className="truncate text-[11px] text-muted-foreground">
+                          {res.module} {res.location ? `· ${res.location}` : ""} {res.subtitle ? `· ${res.subtitle}` : ""}
+                        </p>
+                      </div>
+                      <span className="shrink-0 rounded border px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                        {res.status || res.module}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
             <div className="flex items-center gap-3">
               <span className="hidden text-sm text-muted-foreground sm:inline">{(summary?.database_ok ?? summary?.mongo) ? "Database connected" : "Checking database"}</span>
               <button className="flex size-9 items-center justify-center rounded-lg border text-muted-foreground hover:bg-muted" aria-label="Notifications" onClick={() => void openPanel("notifications")}><Bell className="size-4" /></button>
@@ -583,7 +735,24 @@ function App() {
                 }
               />
             ) : (
-              <Workspace section={section} records={visible} summary={summary} stats={stats} token={session.token} onAdd={(body) => addRecord(section as CaseSection, body)} onApprove={approveRecord} onUpdateRecord={updateRecordItem} onUploaded={refreshSection} />
+              <Workspace
+                section={section}
+                session={session}
+                records={visible}
+                summary={summary}
+                summaryLoading={summaryLoading}
+                summaryError={summaryError}
+                onRetrySummary={() => setSummaryTick((t) => t + 1)}
+                stats={stats}
+                token={session.token}
+                onAdd={(body) => addRecord(section as CaseSection, body)}
+                onEdit={editRecord}
+                onDelete={deleteRecord}
+                onApprove={approveRecord}
+                onUpdateRecord={updateRecordItem}
+                onUploaded={refreshSection}
+                onSignOut={signOut}
+              />
             )}
           </div>
         </main>
@@ -635,7 +804,7 @@ function Login({ notice, onLogin }: { notice?: string; onLogin: (session: Sessio
         <p className="mt-1 text-sm text-muted-foreground">Sign in with the account stored in the database.</p>
         {notice && <p className="mt-4 rounded-lg bg-amber-500/10 px-3 py-2 text-sm text-amber-700">{notice}</p>}
         <form data-auth-form="true" onSubmit={(event) => void submit(event)} className="mt-6 space-y-4">
-          <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required className="h-11 w-full rounded-lg border bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="Email address" />
+          <input type="text" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} required className="h-11 w-full rounded-lg border bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="Email address or username" />
           <div className="relative">
             <input type={showPassword ? "text" : "password"} value={password} onChange={(event) => setPassword(event.target.value)} minLength={8} required className="h-11 w-full rounded-lg border bg-background px-3 pr-10 text-sm outline-none focus:ring-2 focus:ring-ring" placeholder="Password (8+ characters)" />
             <button type="button" aria-label={showPassword ? "Hide password" : "Show password"} onClick={() => setShowPassword((current) => !current)} className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground">
@@ -650,11 +819,46 @@ function Login({ notice, onLogin }: { notice?: string; onLogin: (session: Sessio
   );
 }
 
-function Workspace({ section, records, summary, stats, token, onAdd, onApprove, onUpdateRecord, onUploaded }: { section: Section; records: RecordItem[]; summary: Summary | null; stats: NewsStats | null; token: string; onAdd: (body: Record<string, string | string[]>) => Promise<void>; onApprove: (id: string) => Promise<string>; onUpdateRecord: (id: string, updated: Partial<RecordItem>) => void; onUploaded: () => void }) {
+function Workspace({
+  section,
+  session,
+  records,
+  summary,
+  summaryLoading,
+  summaryError,
+  onRetrySummary,
+  stats,
+  token,
+  onAdd,
+  onEdit,
+  onDelete,
+  onApprove,
+  onUpdateRecord,
+  onUploaded,
+  onSignOut,
+}: {
+  section: Section;
+  session: Session;
+  records: RecordItem[];
+  summary: Summary | null;
+  summaryLoading: boolean;
+  summaryError: string;
+  onRetrySummary: () => void;
+  stats: NewsStats | null;
+  token: string;
+  onAdd: (body: Record<string, string | string[]>) => Promise<void>;
+  onEdit: (id: string, body: Record<string, string | string[]>) => Promise<void>;
+  onDelete: (id: string) => Promise<void>;
+  onApprove: (id: string) => Promise<string>;
+  onUpdateRecord: (id: string, updated: Partial<RecordItem>) => void;
+  onUploaded: () => void;
+  onSignOut: () => void;
+}) {
   const navigate = useNavigate();
   const { hasPermission } = usePermissions();
   const [showForm, setShowForm] = useState(false);
   const [showUploadWorkflow, setShowUploadWorkflow] = useState(false);
+  const [editingItem, setEditingItem] = useState<RecordItem | null>(null);
   const [approving, setApproving] = useState("");
   const [approveNote, setApproveNote] = useState("");
   const [place, setPlace] = useState(emptyPlace);
@@ -666,8 +870,9 @@ function Workspace({ section, records, summary, stats, token, onAdd, onApprove, 
   useEffect(() => {
     setPlace(emptyPlace);
     setShowUploadWorkflow(false);
+    setShowForm(false);
+    setEditingItem(null);
   }, [section]);
-  const tracked = useMemo(() => (summary ? Object.values(summary.counts).reduce((sum, value) => sum + value, 0) : 0), [summary]);
 
   if (section === "iam") {
     return <IamPage token={token} />;
@@ -677,23 +882,117 @@ function Workspace({ section, records, summary, stats, token, onAdd, onApprove, 
     return <NewsDesk />;
   }
 
+  if (section === "birthdays") {
+    return <BirthdayWishesHub onUnauthorized={onSignOut} />;
+  }
+
+  if (section === "uploads") {
+    return <CentralizedUploadsPage token={token} />;
+  }
+
+  if (section === "settings") {
+    return <SettingsPage session={session} />;
+  }
+
   if (section === "overview") {
+    const m = summary?.metrics;
+    const cards = [
+      { label: "Total grievances", value: m?.totalGrievances ?? summary?.counts?.grievances, icon: MessageSquareWarning, sub: m ? `${m.pendingGrievances} pending · ${m.resolvedGrievances} resolved` : undefined },
+      { label: "Development projects", value: m ? m.activeProjects + m.completedProjects : summary?.counts?.projects, icon: Building2, sub: m ? `${m.activeProjects} active · ${m.completedProjects} completed` : undefined },
+      { label: "Upcoming programmes", value: m?.upcomingProgrammes, icon: CalendarClock, sub: "Schedules & constituency visits" },
+      { label: "Pending follow-ups", value: m?.pendingFollowups, icon: HeartHandshake, sub: "Beneficiaries & action items" },
+      { label: "Office documents", value: m?.officeDocuments, icon: FileText, sub: "Active stored uploads" },
+      { label: "Birthday reminders", value: m?.birthdayContacts, icon: Cake, sub: m ? `${m.birthdaysToday} birthday(s) today` : undefined },
+      { label: "News articles", value: summary?.news ?? stats?.total, icon: Newspaper, sub: "Constituency news DB" },
+      { label: "Open items", value: summary?.open, icon: Activity, sub: "Pending or in progress" },
+    ];
     return (
       <>
-        <div className="mb-10">
-          <p className="mb-2 text-sm font-medium uppercase tracking-wider text-primary">Command center</p>
-          <h1 className="font-display text-4xl font-semibold tracking-tight md:text-5xl">Good morning.</h1>
-          <p className="mt-3 max-w-xl text-muted-foreground">Counts below come from the constituency database. News articles stay in the news collection.</p>
+        <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <p className="mb-2 text-sm font-medium uppercase tracking-wider text-primary">Command center</p>
+            <h1 className="font-display text-4xl font-semibold tracking-tight md:text-5xl">Welcome, {session.name.split(" ")[0]}.</h1>
+            <p className="mt-2 max-w-2xl text-muted-foreground">Live operational metrics across your MP workspace, connected modules, and constituency news database.</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {hasPermission("office_data.upload") && (
+              <button
+                type="button"
+                onClick={() => navigate("/uploads")}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+              >
+                <Upload className="size-3.5" />
+                Upload Documents
+              </button>
+            )}
+            {hasPermission("grievances.view") && (
+              <button
+                type="button"
+                onClick={() => navigate("/grievances")}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium hover:bg-muted"
+              >
+                Grievances
+              </button>
+            )}
+            {hasPermission("schedule.view") && (
+              <button
+                type="button"
+                onClick={() => navigate("/schedule")}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium hover:bg-muted"
+              >
+                Schedule
+              </button>
+            )}
+            {hasPermission("birthdays.view") && (
+              <button
+                type="button"
+                onClick={() => navigate("/birthdays")}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium hover:bg-muted"
+              >
+                Birthday Wishes
+              </button>
+            )}
+          </div>
         </div>
-        <div className="grid gap-4 sm:grid-cols-3">
-          {[
-            { label: "Open items", value: summary?.open ?? "—", icon: Activity },
-            { label: "Saved records", value: tracked, icon: FileText },
-            { label: "News articles", value: summary?.news ?? stats?.total ?? "—", icon: Newspaper },
-          ].map((card) => (
-            <div key={card.label} className="rounded-xl border bg-card p-5"><card.icon className="mb-8 size-5 text-primary" /><p className="text-sm text-muted-foreground">{card.label}</p><p className="mt-1 font-display text-3xl font-semibold">{card.value}</p></div>
-          ))}
-        </div>
+
+        {summaryError ? (
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive">
+            <span>Unable to load live database metrics: {summaryError}</span>
+            <button
+              type="button"
+              onClick={onRetrySummary}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-destructive/40 px-3 text-xs font-medium hover:bg-destructive/20"
+            >
+              <RefreshCw className="size-3.5" />
+              Retry
+            </button>
+          </div>
+        ) : summaryLoading && !summary ? (
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {cards.map((c) => (
+              <div key={c.label} className="animate-pulse rounded-xl border bg-card p-5">
+                <div className="mb-6 h-5 w-5 rounded bg-muted" />
+                <div className="h-3 w-24 rounded bg-muted" />
+                <div className="mt-2 h-8 w-16 rounded bg-muted" />
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {cards.map((card) => (
+              <div key={card.label} className="rounded-xl border bg-card p-5">
+                <card.icon className="mb-6 size-5 text-primary" />
+                <p className="text-sm text-muted-foreground">{card.label}</p>
+                <p className="mt-1 font-display text-3xl font-semibold">
+                  {card.value !== undefined && card.value !== null ? card.value : "—"}
+                </p>
+                {card.sub ? (
+                  <p className="mt-1 text-xs text-muted-foreground">{card.sub}</p>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        )}
 
         {/* MP Retrieval Engine & Intelligence Desk */}
         <MpRetrievalWindow />
@@ -725,24 +1024,80 @@ function Workspace({ section, records, summary, stats, token, onAdd, onApprove, 
         : section === "campaigns"
           ? hasPermission("campaigns.create")
           : false;
+  const canEditInSection =
+    section === "grievances"
+      ? hasPermission("grievances.update") || hasPermission("grievances.update_own")
+      : section === "projects"
+        ? hasPermission("projects.update") || hasPermission("projects.update_own")
+        : section === "campaigns"
+          ? hasPermission("campaigns.update") || hasPermission("campaigns.update_own")
+          : false;
+  const canDeleteInSection =
+    section === "grievances"
+      ? hasPermission("grievances.delete")
+      : section === "projects"
+        ? hasPermission("projects.delete")
+        : section === "campaigns"
+          ? hasPermission("campaigns.delete")
+          : false;
   const canApproveGrievances = hasPermission("grievances.approve");
 
   return (
     <>
       <div className="mb-8 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-        {section !== "grievances" && <SectionHeading meta={meta} />}
-        <div className={`flex flex-wrap gap-2 ${section === "grievances" ? "sm:ml-auto" : ""}`}>
+        <SectionHeading meta={meta} />
+        <div className="flex flex-wrap gap-2">
           {(section === "grievances" || section === "projects") && <ReportDownloads token={token} section={section} />}
-          {canCreateInSection ? (
+          {hasPermission("office_data.upload") && (
             <button
-              onClick={() => {
-                if (section === "grievances") {
-                  setShowUploadWorkflow((open) => !open);
+              type="button"
+              onClick={() =>
+                navigate(
+                  `/uploads?section=existing_modules&module=${encodeURIComponent(
+                    section === "projects" ? "projects" : "grievances",
+                  )}`,
+                )
+              }
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border px-3.5 text-sm font-medium hover:bg-muted"
+            >
+              <Upload className="size-4" />
+              Import via Uploads
+            </button>
+          )}
+          {canCreateInSection && section === "grievances" ? (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowUploadWorkflow((v) => !v);
                   setShowForm(false);
-                  return;
-                }
-                setShowForm((open) => !open);
+                  setEditingItem(null);
+                }}
+                className="flex h-10 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+              >
+                <Plus className="size-4" />
+                2-Doc AI Upload
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowForm((v) => !v);
+                  setShowUploadWorkflow(false);
+                  setEditingItem(null);
+                }}
+                className="flex h-10 items-center justify-center gap-2 rounded-lg border px-3.5 text-sm font-medium hover:bg-muted"
+              >
+                <Plus className="size-4" />
+                Manual Entry
+              </button>
+            </>
+          ) : canCreateInSection ? (
+            <button
+              type="button"
+              onClick={() => {
+                setShowForm((v) => !v);
                 setShowUploadWorkflow(false);
+                setEditingItem(null);
               }}
               className="flex h-10 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90"
             >
@@ -764,8 +1119,56 @@ function Workspace({ section, records, summary, stats, token, onAdd, onApprove, 
           />
         </div>
       )}
-      {showForm && section === "campaigns" && <SimpleRecordForm key={section} section="campaigns" onSubmit={onAdd} />}
-      {showForm && isListSection(section) && section !== "campaigns" && section !== "grievances" && <CaseRecordForm key={section} section={section} token={token} onSubmit={onAdd} />}
+      {showForm && section === "campaigns" && (
+        <SimpleRecordForm
+          key={section}
+          section="campaigns"
+          onSubmit={async (body) => {
+            await onAdd(body);
+            setShowForm(false);
+          }}
+          onCancel={() => setShowForm(false)}
+        />
+      )}
+      {showForm && isListSection(section) && section !== "campaigns" && (
+        <CaseRecordForm
+          key={section}
+          section={section as CaseSection}
+          token={token}
+          onSubmit={async (body) => {
+            await onAdd(body);
+            setShowForm(false);
+          }}
+          onCancel={() => setShowForm(false)}
+        />
+      )}
+      {editingItem && section === "campaigns" && (
+        <SimpleRecordForm
+          key={`edit-${editingItem.id}`}
+          section="campaigns"
+          initial={editingItem}
+          submitLabel="Save Changes"
+          onSubmit={async (body) => {
+            await onEdit(editingItem.id, body);
+            setEditingItem(null);
+          }}
+          onCancel={() => setEditingItem(null)}
+        />
+      )}
+      {editingItem && isListSection(section) && section !== "campaigns" && (
+        <CaseRecordForm
+          key={`edit-${editingItem.id}`}
+          section={section as CaseSection}
+          initial={editingItem}
+          submitLabel="Save Changes"
+          token={token}
+          onSubmit={async (body) => {
+            await onEdit(editingItem.id, body);
+            setEditingItem(null);
+          }}
+          onCancel={() => setEditingItem(null)}
+        />
+      )}
       {located && <PlaceFilters value={place} onChange={setPlace} />}
       <div className="mb-4 flex items-center gap-4 text-sm text-muted-foreground"><span>{shown.length} records</span><span>{open} active</span></div>
       {approveNote && <p className="mb-4 rounded-lg bg-primary/10 px-3 py-2 text-sm">{approveNote}</p>}
@@ -803,7 +1206,7 @@ function Workspace({ section, records, summary, stats, token, onAdd, onApprove, 
               {item.progressRemarks ? <p className="mt-1 text-sm text-muted-foreground"><span className="font-medium text-foreground">Work update:</span> {item.progressRemarks}</p> : null}
               {item.status === "Reviewed" && item.followUpDepartment ? <p className="mt-1 text-sm text-muted-foreground">Follow up sent to {item.followUpDepartment}.</p> : null}
               {item.status === "Approved" && item.followUpDepartment ? <p className="mt-1 text-sm text-muted-foreground">The department, the leader, and the person who raised it were messaged.</p> : null}
-{section === "grievances" && !item.id.startsWith("demo-") && (
+              {section === "grievances" && !item.id.startsWith("demo-") && (
                 <GrievanceDocumentSection
                   record={item}
                   token={token}
@@ -812,6 +1215,35 @@ function Workspace({ section, records, summary, stats, token, onAdd, onApprove, 
               )}
               <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
                 {(section === "grievances" || section === "projects") && <ReportActions token={token} section={section} id={item.id} />}
+                {canEditInSection && !item.id.startsWith("demo-") && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingItem(item);
+                      setShowForm(false);
+                      setShowUploadWorkflow(false);
+                    }}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium hover:bg-muted"
+                  >
+                    <Pencil className="size-3.5" />
+                    Edit
+                  </button>
+                )}
+                {canDeleteInSection && !item.id.startsWith("demo-") && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!window.confirm(`Delete "${item.fullName || item.title}"?`)) return;
+                      void onDelete(item.id).catch((err: unknown) =>
+                        setApproveNote(err instanceof Error ? err.message : "Delete failed"),
+                      );
+                    }}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium text-destructive hover:bg-destructive/10"
+                  >
+                    <Trash2 className="size-3.5" />
+                    Delete
+                  </button>
+                )}
                 {section === "grievances" && canApproveGrievances && !item.id.startsWith("demo-") && item.status !== "Approved" && (
                   <button
                     type="button"

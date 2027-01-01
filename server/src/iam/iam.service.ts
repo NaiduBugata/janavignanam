@@ -29,6 +29,7 @@ import {
   IAM_MODULES,
   PERMISSION_REGISTRY,
   PROTECTED_SYSTEM_ROLES,
+  RETIRED_ROLE_IDS,
   SYSTEM_ROLE_MAP,
   SYSTEM_ROLE_PRESETS,
   VALID_PERMISSION_IDS,
@@ -220,6 +221,87 @@ export class IamService implements OnModuleInit {
         `IAM index initialization skipped: ${err instanceof Error ? err.message : String(err)}`,
       );
     });
+    await this.retireLegacyAccounts().catch((err) => {
+      this.logger.warn(
+        `Legacy account retirement check skipped: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    });
+  }
+
+  /**
+   * Idempotently deactivates legacy staff accounts (e.g. office_data_operator, pa)
+   * while preserving the user record, uploaded documents, records, and audit history.
+   */
+  async retireLegacyAccounts(): Promise<{ deactivatedCount: number }> {
+    const ok = await this.db.ensureConnected().catch(() => false);
+    if (!ok) return { deactivatedCount: 0 };
+    const users = await this.db
+      .collection(USERS_COLL)
+      .find({})
+      .toArray()
+      .catch(() => []);
+    let deactivatedCount = 0;
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+
+    for (const u of users) {
+      const rawRole = normalizeRoleId(u.role);
+      const rawWs =
+        typeof u.workspaceId === 'string' && u.workspaceId.trim()
+          ? u.workspaceId.trim()
+          : '';
+      const isLegacyOwner = !rawRole && !rawWs && !u.iamManaged;
+      if (isLegacyOwner) continue;
+      if (!RETIRED_ROLE_IDS.has(rawRole)) continue;
+      if (String(u.status || '').toLowerCase() === 'inactive' && u.retiredRole) {
+        continue;
+      }
+
+      const userId = String(u._id);
+      const workspaceId = rawWs || 'default';
+      await this.db.collection(USERS_COLL).findOneAndUpdate(
+        { _id: u._id },
+        {
+          $set: {
+            status: 'inactive',
+            retiredRole: rawRole,
+            deactivatedAt: now,
+            deactivatedReason:
+              'Legacy staff role retired during consolidation to Admin and MP roles.',
+            sessionsRevokedBefore: nowMs,
+            permissionVersion: (Number(u.permissionVersion) || 1) + 1,
+            updatedAt: now,
+          },
+        },
+      );
+      await this.revokeAllUserSessionsInDb(workspaceId, userId, now).catch(
+        () => 0,
+      );
+      this.invalidateUserCache(userId);
+      await this.recordAudit({
+        actorUserId: 'system',
+        actorEmail: 'system@janavignanam.local',
+        targetId: userId,
+        targetType: 'user',
+        workspaceId,
+        action: 'legacy_account.deactivated',
+        outcome: 'success',
+        previousValues: { role: rawRole, status: u.status || 'active' },
+        updatedValues: {
+          status: 'inactive',
+          retiredRole: rawRole,
+          email: String(u.email || ''),
+        },
+      });
+      deactivatedCount += 1;
+    }
+
+    if (deactivatedCount > 0) {
+      this.logger.log(
+        `Safely retired ${deactivatedCount} legacy staff account(s) while preserving historical data.`,
+      );
+    }
+    return { deactivatedCount };
   }
 
   private async ensureIndexes(): Promise<void> {
@@ -591,6 +673,11 @@ export class IamService implements OnModuleInit {
       parsed.sessionId,
     );
 
+    if (principal.isRetiredRole) {
+      throw new UnauthorizedException(
+        'This legacy staff role has been retired. Please sign in with an authorized MP or Admin account.',
+      );
+    }
     if (principal.status === 'suspended') {
       throw new UnauthorizedException(
         'Your account has been suspended. Contact the workspace administrator.',
@@ -666,6 +753,21 @@ export class IamService implements OnModuleInit {
         : 'default';
     const customRole = await this.findCustomRole(String(doc.role || ''), ws);
     const preCheck = buildAuthenticatedPrincipal(doc, customRole);
+    if (preCheck.isRetiredRole) {
+      await this.recordAudit({
+        actorUserId: preCheck.id,
+        actorEmail: preCheck.email,
+        targetId: preCheck.id,
+        targetType: 'user',
+        workspaceId: preCheck.workspaceId,
+        action: 'LEGACY_ROLE_LOGIN_BLOCKED',
+        outcome: 'denied',
+        updatedValues: { role: preCheck.role },
+      });
+      throw new UnauthorizedException(
+        'This legacy staff role has been retired. Please sign in with an authorized MP or Admin account.',
+      );
+    }
     if (preCheck.status === 'suspended') {
       throw new UnauthorizedException(
         'Your account has been suspended. Contact the workspace administrator.',
@@ -750,6 +852,70 @@ export class IamService implements OnModuleInit {
       doc,
       userAgent,
     );
+    return {
+      token,
+      user: sanitizeUserResponse(principal),
+    };
+  }
+
+  /**
+   * Issues an IAM session for the configured platform Admin credentials (ADMIN_USERNAME/ADMIN_PASSWORD)
+   * on the common login page without storing or mutating plaintext passwords.
+   */
+  async loginPlatformAdmin(
+    email: string,
+    userAgent = '',
+  ): Promise<{
+    token: string;
+    user: ReturnType<typeof sanitizeUserResponse>;
+  }> {
+    await this.ready();
+    const normalized = String(email || '')
+      .trim()
+      .toLowerCase();
+    const now = new Date().toISOString();
+    let doc = await this.db
+      .collection(USERS_COLL)
+      .findOne({ email: normalized });
+    if (!doc) {
+      const adminDoc = {
+        _id: 'admin_platform_env',
+        email: normalized,
+        name: 'Administrator',
+        role: 'superadmin',
+        workspaceId: 'default',
+        status: 'active',
+        mustChangePassword: false,
+        onboardingCompleted: true,
+        iamManaged: true,
+        isEnvAdmin: true,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await this.db.collection(USERS_COLL).insertOne(adminDoc);
+      doc = adminDoc;
+    } else {
+      const roleNorm = normalizeRoleId(doc.role);
+      if (roleNorm !== 'superadmin') {
+        throw new UnauthorizedException('Email or password is incorrect');
+      }
+      if (doc.status === 'suspended' || doc.status === 'inactive') {
+        throw new UnauthorizedException('Your account is not active.');
+      }
+    }
+    const { token, principal } = await this.createSessionForUser(
+      doc,
+      userAgent,
+    );
+    await this.recordAudit({
+      actorUserId: principal.id,
+      actorEmail: principal.email,
+      targetId: principal.id,
+      targetType: 'user',
+      workspaceId: principal.workspaceId,
+      action: 'admin.login',
+      outcome: 'success',
+    });
     return {
       token,
       user: sanitizeUserResponse(principal),
@@ -1662,6 +1828,7 @@ export class IamService implements OnModuleInit {
   private async resolveRoleForAssignment(
     roleId: string,
     workspaceId: string,
+    allowSuperAdmin = false,
   ): Promise<{
     id: string;
     name: string;
@@ -1669,9 +1836,14 @@ export class IamService implements OnModuleInit {
     isProtected: boolean;
   }> {
     const normalized = normalizeRoleId(roleId);
-    if (normalized === 'superadmin') {
+    if (RETIRED_ROLE_IDS.has(normalized)) {
+      throw new BadRequestException(
+        'Legacy staff roles have been retired. Only Admin and MP roles are supported.',
+      );
+    }
+    if (normalized === 'superadmin' && !allowSuperAdmin) {
       throw new ForbiddenException(
-        'Platform superadmin role cannot be assigned within a workspace.',
+        'Platform Admin role cannot be assigned by non-Admin users.',
       );
     }
     const sys = SYSTEM_ROLE_MAP.get(normalized);
@@ -1797,6 +1969,7 @@ export class IamService implements OnModuleInit {
         const roleInfo = await this.resolveRoleForAssignment(
           dto.role,
           actor.workspaceId,
+          actor.isSuperAdmin,
         );
         const grants = dto.permissionGrants || [];
         const denials = dto.permissionDenials || [];
@@ -2406,6 +2579,7 @@ export class IamService implements OnModuleInit {
       const roleInfo = await this.resolveRoleForAssignment(
         dto.role,
         actor.workspaceId,
+        actor.isSuperAdmin,
       );
       const delegation = validateDelegationAuthority({
         actor,
@@ -2624,6 +2798,7 @@ export class IamService implements OnModuleInit {
     const roleInfo = await this.resolveRoleForAssignment(
       roleId,
       actor.workspaceId,
+      actor.isSuperAdmin,
     );
     const grants = [...new Set(dto.permissionGrants)];
     const denials = [...new Set(dto.permissionDenials)];
@@ -3604,8 +3779,9 @@ export class IamService implements OnModuleInit {
       userCounts.set(p.role, (userCounts.get(p.role) || 0) + 1);
     }
 
-    const system = SYSTEM_ROLE_PRESETS.filter((r) => r.id !== 'superadmin').map(
-      (r) => ({
+    const system = SYSTEM_ROLE_PRESETS.filter(
+      (r) => actor.isSuperAdmin || r.id !== 'superadmin',
+    ).map((r) => ({
         id: r.id,
         name: r.name,
         description: r.description,

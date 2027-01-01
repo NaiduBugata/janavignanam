@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { Pencil, Plus, Share2 } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { Pencil, Plus, Share2, Trash2, Upload } from "lucide-react";
 import { api } from "@/lib/api.ts";
 import { usePermissions } from "@/iam/PermissionsContext";
 import { ScheduleFormModal } from "./ScheduleFormModal.tsx";
@@ -23,9 +24,11 @@ const VIEW_TABS: Array<{ id: ScheduleViewFilter; label: string }> = [
 ];
 
 export function SchedulePage({ token }: { token: string }) {
+  const navigate = useNavigate();
   const { permissionsLoaded, hasPermission, hasAnyPermission } = usePermissions();
   const canCreate = !permissionsLoaded || hasPermission("schedule.create");
   const canUpdate = !permissionsLoaded || hasPermission("schedule.update");
+  const canDelete = !permissionsLoaded || hasPermission("events.delete") || hasPermission("visits.delete");
   const canShare =
     !permissionsLoaded ||
     hasAnyPermission(["schedule.share_whatsapp", "schedule.generate_image"]);
@@ -124,6 +127,14 @@ export function SchedulePage({ token }: { token: string }) {
               Share Schedule
             </button>
           ) : null}
+          <button
+            type="button"
+            onClick={() => navigate("/uploads?section=existing_modules&module=schedules")}
+            className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border bg-background px-4 text-sm font-medium hover:bg-muted"
+          >
+            <Upload className="size-4" />
+            Import Visits / Schedule
+          </button>
         </div>
       </div>
 
@@ -277,6 +288,22 @@ export function SchedulePage({ token }: { token: string }) {
                       >
                         <Share2 className="size-3.5" />
                         Share
+                      </button>
+                    ) : null}
+                    {canDelete && !item.id.startsWith("demo-") ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!window.confirm(`Delete schedule "${item.title || "Untitled"}"?`)) return;
+                          void api(`/api/workspace/records/${encodeURIComponent(item.id)}`, {
+                            method: "DELETE",
+                            token,
+                          }).then(() => void loadSchedules());
+                        }}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium text-destructive hover:bg-destructive/10"
+                      >
+                        <Trash2 className="size-3.5" />
+                        Delete
                       </button>
                     ) : null}
                   </div>

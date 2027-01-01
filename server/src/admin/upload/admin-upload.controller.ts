@@ -7,16 +7,23 @@ import {
   Post,
   Res,
   UploadedFile,
+  UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
-import { AdminOnly } from '../../common/decorators/admin.decorator';
+import {
+  AllowPlatformAdminToken,
+  RequirePermissions,
+} from '../../iam/iam.decorators';
+import { IamAuthGuard } from '../../iam/iam.guard';
 import { UPLOAD_KINDS, UPLOAD_SPECS } from './admin-upload';
 import { AdminUploadService } from './admin-upload.service';
 
 @Controller('api/admin/upload')
-@AdminOnly()
+@UseGuards(IamAuthGuard)
+@AllowPlatformAdminToken()
+@RequirePermissions('office_data.upload')
 export class AdminUploadController {
   constructor(private readonly uploads: AdminUploadService) {}
 

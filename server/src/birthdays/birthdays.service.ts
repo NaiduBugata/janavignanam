@@ -9,6 +9,10 @@ import {
 } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service';
 import {
+  parseSpreadsheetBuffer,
+  validateSpreadsheetUpload,
+} from '../office-data/office-data.parsers';
+import {
   contactRole,
   setStaffDirectory,
   staffRole,
@@ -106,10 +110,13 @@ export class BirthdaysService implements OnModuleInit {
     return (await this.contacts()).filter((contact) => wanted.has(contact.id));
   }
 
-  async list(): Promise<BirthdayContact[]> {
+  async list(options: { includeArchived?: boolean } = {}): Promise<BirthdayContact[]> {
     const contacts = await this.contacts();
+    const visible = options.includeArchived
+      ? contacts
+      : contacts.filter((c) => !c.isArchived);
     const today = todayInIndia();
-    return contacts.sort(
+    return visible.sort(
       (a, b) =>
         upcoming(a.birthday, today).localeCompare(
           upcoming(b.birthday, today),
@@ -150,6 +157,183 @@ export class BirthdaysService implements OnModuleInit {
     return toContact({ ...doc, _id: inserted.insertedId });
   }
 
+  async update(
+    id: string,
+    input: Partial<BirthdayInput> & { allowReplies?: boolean; isArchived?: boolean },
+  ): Promise<BirthdayContact> {
+    const doc = await this.findDoc(id);
+    const patch: Record<string, unknown> = {
+      updatedAt: new Date().toISOString(),
+    };
+    if (input.name !== undefined) {
+      const name = text(input.name, 80);
+      if (!name) throw new BadRequestException('Name is required.');
+      patch.name = name;
+    }
+    if (input.phone !== undefined) {
+      const phone = normalizeContactPhone(input.phone);
+      const existing = await this.contacts();
+      if (existing.some((c) => c.id !== id && c.phone === phone)) {
+        throw new ConflictException(
+          'This phone number is already in the birthday list.',
+        );
+      }
+      patch.phone = phone;
+    }
+    if (input.birthday !== undefined) {
+      const rawBday = String(input.birthday || '').trim();
+      if (!rawBday) {
+        patch.birthday = '';
+        patch.birthYear = null;
+      } else {
+        const parsed = parseBirthday(rawBday);
+        patch.birthday = parsed.birthday;
+        patch.birthYear = parsed.birthYear;
+      }
+    }
+    if (input.place !== undefined) patch.place = text(input.place, 120);
+    if (input.designation !== undefined)
+      patch.designation = text(input.designation, 120);
+    if (input.notes !== undefined) patch.notes = text(input.notes, 500);
+    if (input.language !== undefined)
+      patch.language = input.language === 'te' ? 'te' : 'en';
+    if (input.allowReplies !== undefined)
+      patch.allowReplies =
+        contactRole(doc.role) === 'user' ? Boolean(input.allowReplies) : true;
+    if (input.isArchived !== undefined) {
+      patch.isArchived = Boolean(input.isArchived);
+      patch.archivedAt = input.isArchived ? new Date().toISOString() : null;
+    }
+
+    await this.db
+      .collection(CONTACTS)
+      .updateOne({ _id: doc._id }, { $set: patch });
+    await this.refreshMuted();
+    return toContact({ ...doc, ...patch });
+  }
+
+  async importFile(file: { originalname?: string; buffer?: Buffer } | undefined): Promise<{
+    fileName: string;
+    totalRows: number;
+    imported: number;
+    duplicates: number;
+    failed: number;
+    errors: Array<{ row: number; reason: string }>;
+  }> {
+    if (!file?.buffer || !file.originalname) {
+      throw new BadRequestException('Please choose an Excel (.xlsx) or CSV file.');
+    }
+    const validated = validateSpreadsheetUpload(
+      file.originalname,
+      file.buffer,
+      file.buffer.length,
+    );
+    const parsed = await parseSpreadsheetBuffer(validated.ext, file.buffer);
+    const activeSheet = parsed.worksheets[0];
+    if (!activeSheet || activeSheet.rows.length === 0) {
+      throw new BadRequestException('No contact rows found in the uploaded file.');
+    }
+    const mappedRows: Array<{ rowNumber: number; values: Record<string, string> }> =
+      activeSheet.rows.map((r) => {
+        const obj: Record<string, string> = {};
+        activeSheet.headers.forEach((h, idx) => {
+          obj[h] = String(r.cells[idx] ?? '').trim();
+        });
+        return { rowNumber: r.rowNumber, values: obj };
+      });
+    const pick = (row: Record<string, string>, keys: string[]) => {
+      for (const [col, val] of Object.entries(row)) {
+        const norm = col.toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (keys.some((k) => norm.includes(k)) && String(val || '').trim()) {
+          return String(val).trim();
+        }
+      }
+      return '';
+    };
+    const existing = await this.contacts();
+    const seenPhones = new Set(existing.map((c) => c.phone));
+    let imported = 0;
+    let duplicates = 0;
+    const errors: Array<{ row: number; reason: string }> = [];
+
+    for (let i = 0; i < mappedRows.length; i++) {
+      const { rowNumber, values: row } = mappedRows[i];
+      const name = pick(row, ['name', 'fullname', 'contactname']);
+      const phoneRaw = pick(row, ['phone', 'whatsapp', 'mobile', 'number']);
+      if (!name || !phoneRaw) {
+        errors.push({
+          row: rowNumber,
+          reason: !name ? 'Missing name' : 'Missing phone/WhatsApp number',
+        });
+        continue;
+      }
+      let phone = '';
+      try {
+        phone = normalizeContactPhone(phoneRaw);
+      } catch (err) {
+        errors.push({
+          row: rowNumber,
+          reason: err instanceof Error ? err.message : 'Invalid phone number',
+        });
+        continue;
+      }
+      if (seenPhones.has(phone)) {
+        duplicates += 1;
+        continue;
+      }
+      const bdayRaw = pick(row, ['birthday', 'dob', 'birthdate', 'date']);
+      let birthday = '';
+      let birthYear: number | null = null;
+      if (bdayRaw) {
+        try {
+          const b = parseBirthday(bdayRaw);
+          birthday = b.birthday;
+          birthYear = b.birthYear;
+        } catch (err) {
+          errors.push({
+            row: rowNumber,
+            reason: err instanceof Error ? err.message : 'Invalid birthday format',
+          });
+          continue;
+        }
+      }
+      const langRaw = pick(row, ['language', 'lang']).toLowerCase();
+      const language: WishLanguage =
+        langRaw === 'te' || langRaw.includes('telugu') ? 'te' : 'en';
+      const doc: Record<string, unknown> = {
+        name: text(name, 80),
+        phone,
+        birthday,
+        birthYear,
+        place: text(pick(row, ['place', 'village', 'mandal', 'constituency']), 120),
+        designation: text(pick(row, ['designation', 'role', 'title']), 120),
+        notes: text(pick(row, ['notes', 'remarks']), 500),
+        language,
+        createdAt: new Date().toISOString(),
+        lastWish: null,
+        lastInboundAt: null,
+        allowReplies: false,
+        role: 'user',
+        isArchived: false,
+      };
+      await this.db.collection(CONTACTS).insertOne(doc);
+      seenPhones.add(phone);
+      imported += 1;
+    }
+
+    if (imported > 0) {
+      await this.refreshMuted();
+    }
+    return {
+      fileName: file.originalname,
+      totalRows: activeSheet.rows.length,
+      imported,
+      duplicates,
+      failed: errors.length,
+      errors: errors.slice(0, 50),
+    };
+  }
+
   async remove(id: string): Promise<void> {
     const doc = await this.findDoc(id);
     await this.db.collection(CONTACTS).deleteOne({ _id: doc._id });
@@ -183,8 +367,8 @@ export class BirthdaysService implements OnModuleInit {
     if (this.sending) return summary;
     this.sending = true;
     try {
-      const due = (await this.contacts()).filter((contact) =>
-        isDue(contact, day),
+      const due = (await this.contacts()).filter(
+        (contact) => !contact.isArchived && isDue(contact, day),
       );
       summary.due = due.length;
       for (const contact of due) {
@@ -358,5 +542,7 @@ function toContact(doc: Record<string, unknown>): BirthdayContact {
       ['superadmin', 'admin', 'mp'].includes(contactRole(doc.role)) ||
       doc.allowReplies === true,
     role: contactRole(doc.role) === 'mp' ? 'mp' : staffRole(doc.role),
+    isArchived: doc.isArchived === true,
+    archivedAt: doc.archivedAt ? String(doc.archivedAt) : null,
   };
 }

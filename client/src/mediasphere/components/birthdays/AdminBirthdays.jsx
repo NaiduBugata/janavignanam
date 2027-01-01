@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Cake, Send, Trash2, UserPlus } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Archive, Cake, Pencil, RotateCcw, Search, Send, Trash2, Upload, UserPlus, X } from 'lucide-react';
 import {
   addBirthday,
   deleteBirthday,
   formatBirthday,
+  importBirthdays,
   isBirthdayToday,
   listBirthdays,
   sendBirthdayWish,
   setBirthdayReplies,
+  updateBirthday,
 } from '../../services/birthdaysApi';
 import { apiErrorMessage } from '../../services/visitsApi';
 import { formatDateTime } from '../../utils/format';
@@ -45,6 +47,13 @@ export default function AdminBirthdays({ onUnauthorized }) {
   const [formMessage, setFormMessage] = useState({ kind: '', text: '' });
   const [listMessage, setListMessage] = useState({ kind: '', text: '' });
   const [busyId, setBusyId] = useState('');
+  const [query, setQuery] = useState('');
+  const [langFilter, setLangFilter] = useState('all');
+  const [whenFilter, setWhenFilter] = useState('all');
+  const [includeArchived, setIncludeArchived] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [importing, setImporting] = useState(false);
+  const importInputRef = useRef(null);
 
   const handleError = useCallback(
     (err, fallback) => {
@@ -60,14 +69,14 @@ export default function AdminBirthdays({ onUnauthorized }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      setInfo(await listBirthdays());
+      setInfo(await listBirthdays({ includeArchived }));
     } catch (err) {
       const text = handleError(err, 'Could not load birthdays');
       if (text) setListMessage({ kind: 'error', text });
     } finally {
       setLoading(false);
     }
-  }, [handleError]);
+  }, [handleError, includeArchived]);
 
   useEffect(() => {
     load();
@@ -137,7 +146,7 @@ export default function AdminBirthdays({ onUnauthorized }) {
   };
 
   const remove = async (contact) => {
-    if (!window.confirm(`Remove ${contact.name} from the birthday list?`)) return;
+    if (!window.confirm(`Permanently remove ${contact.name} from the birthday list?`)) return;
     setBusyId(contact.id);
     setListMessage({ kind: '', text: '' });
     try {
@@ -152,7 +161,92 @@ export default function AdminBirthdays({ onUnauthorized }) {
     }
   };
 
-  const todays = info.contacts.filter((contact) => isBirthdayToday(contact.birthday, info.today));
+  const toggleArchive = async (contact) => {
+    const nextArchived = !contact.isArchived;
+    if (
+      nextArchived &&
+      !window.confirm(`Archive ${contact.name}? Automated wishes will pause without deleting their record.`)
+    ) {
+      return;
+    }
+    setBusyId(contact.id);
+    setListMessage({ kind: '', text: '' });
+    try {
+      await updateBirthday(contact.id, { isArchived: nextArchived });
+      setListMessage({
+        kind: 'success',
+        text: `${contact.name} ${nextArchived ? 'archived' : 'restored'}.`,
+      });
+      await load();
+    } catch (err) {
+      const text = handleError(err, 'Update failed');
+      if (text) setListMessage({ kind: 'error', text });
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const saveEdit = async (event) => {
+    event.preventDefault();
+    if (!editing) return;
+    setBusyId(editing.id);
+    setListMessage({ kind: '', text: '' });
+    try {
+      await updateBirthday(editing.id, {
+        name: editing.name.trim(),
+        phone: editing.phone.trim(),
+        birthday: editing.birthdayInput.trim(),
+        place: editing.place.trim(),
+        designation: editing.designation.trim(),
+        notes: editing.notes.trim(),
+        language: editing.language,
+      });
+      setListMessage({ kind: 'success', text: `Updated ${editing.name.trim()}.` });
+      setEditing(null);
+      await load();
+    } catch (err) {
+      const text = handleError(err, 'Update failed');
+      if (text) setListMessage({ kind: 'error', text });
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const handleImportFile = async (file) => {
+    setImporting(true);
+    setListMessage({ kind: '', text: '' });
+    try {
+      const res = await importBirthdays(file);
+      setListMessage({
+        kind: 'success',
+        text: `Imported ${res.imported} contact(s) from ${res.fileName} (${res.duplicates} duplicate(s) skipped, ${res.failed} failed).`,
+      });
+      await load();
+    } catch (err) {
+      const text = handleError(err, 'Birthday list import failed');
+      if (text) setListMessage({ kind: 'error', text });
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const todays = info.contacts.filter((contact) => !contact.isArchived && isBirthdayToday(contact.birthday, info.today));
+  const filteredContacts = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return info.contacts.filter((c) => {
+      if (langFilter !== 'all' && c.language !== langFilter) return false;
+      if (whenFilter === 'today' && !isBirthdayToday(c.birthday, info.today)) return false;
+      if (whenFilter === 'with_birthday' && !c.birthday) return false;
+      if (q) {
+        const hay = [c.name, c.phone, c.place, c.designation, c.notes]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [info.contacts, info.today, query, langFilter, whenFilter]);
 
   return (
     <div className="space-y-5">
@@ -179,7 +273,31 @@ export default function AdminBirthdays({ onUnauthorized }) {
       </section>
 
       <section className="rounded-2xl border border-msline bg-surface p-5 shadow-soft space-y-4">
-        <h2 className="text-sm font-bold uppercase tracking-wide text-msmuted">Add a contact</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-sm font-bold uppercase tracking-wide text-msmuted">Add or import birthday contacts</h2>
+          <div>
+            <input
+              ref={importInputRef}
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleImportFile(f);
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              disabled={importing}
+              onClick={() => importInputRef.current?.click()}
+              className="inline-flex items-center gap-2 rounded-lg border border-msline bg-surface px-3.5 py-2 text-xs font-semibold text-app hover:border-primary/60 disabled:opacity-60"
+            >
+              <Upload className="h-3.5 w-3.5" aria-hidden />
+              {importing ? 'Importing…' : 'Upload Excel / CSV list'}
+            </button>
+          </div>
+        </div>
         <form onSubmit={submit} className="grid gap-4 md:grid-cols-3">
           <label className="block text-sm">
             <span className="text-msmuted">Name (used in the wish) *</span>
@@ -242,20 +360,57 @@ export default function AdminBirthdays({ onUnauthorized }) {
       </section>
 
       <section className="rounded-2xl border border-msline bg-surface p-5 shadow-soft">
-        <div className="flex items-center justify-between gap-3 mb-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <h2 className="text-sm font-bold uppercase tracking-wide text-msmuted">
-            Birthday contacts{info.contacts.length ? ` (${info.contacts.length})` : ''}
+            Birthday contacts{filteredContacts.length ? ` (${filteredContacts.length})` : ''}
             {todays.length ? ` · ${todays.length} today` : ''}
           </h2>
-          <button type="button" onClick={load} className="rounded-md border border-msline bg-surface px-3 py-1.5 text-sm font-medium">
-            Refresh
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-msmuted" />
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search name, phone, place…"
+                className="input-field !py-1.5 !pl-8 !text-xs w-48"
+              />
+            </div>
+            <select
+              value={whenFilter}
+              onChange={(e) => setWhenFilter(e.target.value)}
+              className="input-field !py-1.5 !text-xs w-auto"
+            >
+              <option value="all">All dates</option>
+              <option value="today">Today&apos;s birthdays</option>
+              <option value="with_birthday">With birthday</option>
+            </select>
+            <select
+              value={langFilter}
+              onChange={(e) => setLangFilter(e.target.value)}
+              className="input-field !py-1.5 !text-xs w-auto"
+            >
+              <option value="all">All languages</option>
+              <option value="en">English</option>
+              <option value="te">Telugu</option>
+            </select>
+            <label className="flex items-center gap-1.5 text-xs text-msmuted px-1">
+              <input
+                type="checkbox"
+                checked={includeArchived}
+                onChange={(e) => setIncludeArchived(e.target.checked)}
+              />
+              Archived
+            </label>
+            <button type="button" onClick={load} className="rounded-md border border-msline bg-surface px-3 py-1.5 text-xs font-medium">
+              Refresh
+            </button>
+          </div>
         </div>
         <Message message={listMessage} />
         {loading && info.contacts.length === 0 ? (
           <p className="text-sm text-msmuted">Loading…</p>
-        ) : info.contacts.length === 0 ? (
-          <p className="text-sm text-msmuted">No contacts yet.</p>
+        ) : filteredContacts.length === 0 ? (
+          <p className="text-sm text-msmuted">No matching contacts.</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="min-w-full text-sm">
@@ -272,7 +427,7 @@ export default function AdminBirthdays({ onUnauthorized }) {
                 </tr>
               </thead>
               <tbody>
-                {info.contacts.map((contact) => {
+                {filteredContacts.map((contact) => {
                   const today = isBirthdayToday(contact.birthday, info.today);
                   return (
                     <tr key={contact.id} className={`border-b border-msline/60 align-top ${today ? 'bg-primary/5' : ''}`}>
@@ -319,15 +474,52 @@ export default function AdminBirthdays({ onUnauthorized }) {
                         )}
                       </td>
                       <td className="py-2.5 whitespace-nowrap">
-                        <div className="flex items-center gap-3">
+                        <div className="flex items-center gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditing({
+                                id: contact.id,
+                                name: contact.name || '',
+                                phone: contact.phone || '',
+                                birthdayInput: contact.birthday
+                                  ? `${contact.birthday.split('-').reverse().join('-')}${contact.birthYear ? `-${contact.birthYear}` : ''}`
+                                  : '',
+                                place: contact.place || '',
+                                designation: contact.designation || '',
+                                notes: contact.notes || '',
+                                language: contact.language || 'en',
+                              })
+                            }
+                            disabled={busyId === contact.id}
+                            className="inline-flex items-center gap-1 text-msmuted hover:text-app font-medium disabled:opacity-60"
+                          >
+                            <Pencil className="h-3.5 w-3.5" aria-hidden /> Edit
+                          </button>
                           <button
                             type="button"
                             onClick={() => send(contact)}
-                            disabled={busyId === contact.id}
+                            disabled={busyId === contact.id || contact.isArchived}
                             className="inline-flex items-center gap-1 text-primary font-medium hover:underline disabled:opacity-60"
                           >
-                            <Send className="h-4 w-4" aria-hidden />
+                            <Send className="h-3.5 w-3.5" aria-hidden />
                             {busyId === contact.id ? 'Working…' : 'Send now'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => toggleArchive(contact)}
+                            disabled={busyId === contact.id}
+                            className="inline-flex items-center gap-1 text-msmuted hover:text-app font-medium disabled:opacity-60"
+                          >
+                            {contact.isArchived ? (
+                              <>
+                                <RotateCcw className="h-3.5 w-3.5" aria-hidden /> Restore
+                              </>
+                            ) : (
+                              <>
+                                <Archive className="h-3.5 w-3.5" aria-hidden /> Archive
+                              </>
+                            )}
                           </button>
                           <button
                             type="button"
@@ -335,7 +527,7 @@ export default function AdminBirthdays({ onUnauthorized }) {
                             disabled={busyId === contact.id}
                             className="inline-flex items-center gap-1 text-red-500 font-medium hover:underline disabled:opacity-60"
                           >
-                            <Trash2 className="h-4 w-4" aria-hidden /> Remove
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden /> Remove
                           </button>
                         </div>
                       </td>
@@ -347,6 +539,90 @@ export default function AdminBirthdays({ onUnauthorized }) {
           </div>
         )}
       </section>
+
+      {editing ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <form onSubmit={saveEdit} className="w-full max-w-lg rounded-2xl border border-msline bg-surface p-5 space-y-3">
+            <div className="flex items-center justify-between border-b border-msline pb-2">
+              <h3 className="text-base font-semibold text-app">Edit Birthday Contact</h3>
+              <button type="button" onClick={() => setEditing(null)} className="text-msmuted hover:text-app">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="text-xs">
+                <span className="text-msmuted">Name *</span>
+                <input
+                  className="input-field mt-1 w-full"
+                  value={editing.name}
+                  onChange={(e) => setEditing((c) => ({ ...c, name: e.target.value }))}
+                  required
+                />
+              </label>
+              <label className="text-xs">
+                <span className="text-msmuted">WhatsApp number *</span>
+                <input
+                  className="input-field mt-1 w-full"
+                  value={editing.phone}
+                  onChange={(e) => setEditing((c) => ({ ...c, phone: e.target.value }))}
+                  required
+                />
+              </label>
+              <label className="text-xs">
+                <span className="text-msmuted">Birthday (DD-MM-YYYY or DD-MM)</span>
+                <input
+                  className="input-field mt-1 w-full"
+                  value={editing.birthdayInput}
+                  onChange={(e) => setEditing((c) => ({ ...c, birthdayInput: e.target.value }))}
+                />
+              </label>
+              <label className="text-xs">
+                <span className="text-msmuted">Language</span>
+                <select
+                  className="input-field mt-1 w-full"
+                  value={editing.language}
+                  onChange={(e) => setEditing((c) => ({ ...c, language: e.target.value }))}
+                >
+                  <option value="en">English</option>
+                  <option value="te">Telugu</option>
+                </select>
+              </label>
+              <label className="text-xs">
+                <span className="text-msmuted">Place</span>
+                <input
+                  className="input-field mt-1 w-full"
+                  value={editing.place}
+                  onChange={(e) => setEditing((c) => ({ ...c, place: e.target.value }))}
+                />
+              </label>
+              <label className="text-xs">
+                <span className="text-msmuted">Designation</span>
+                <input
+                  className="input-field mt-1 w-full"
+                  value={editing.designation}
+                  onChange={(e) => setEditing((c) => ({ ...c, designation: e.target.value }))}
+                />
+              </label>
+              <label className="text-xs sm:col-span-2">
+                <span className="text-msmuted">Notes</span>
+                <input
+                  className="input-field mt-1 w-full"
+                  value={editing.notes}
+                  onChange={(e) => setEditing((c) => ({ ...c, notes: e.target.value }))}
+                />
+              </label>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setEditing(null)} className="rounded-lg border border-msline px-4 py-2 text-xs">
+                Cancel
+              </button>
+              <button type="submit" disabled={busyId === editing.id} className="rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-white">
+                {busyId === editing.id ? 'Saving…' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
     </div>
   );
 }

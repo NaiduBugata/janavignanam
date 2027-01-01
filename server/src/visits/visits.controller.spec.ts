@@ -5,7 +5,7 @@ import { Test } from '@nestjs/testing';
 import ExcelJS from 'exceljs';
 import request from 'supertest';
 import { AdminAuthService } from '../admin/auth/admin-auth.service';
-import { AdminAuthGuard } from '../common/guards/admin-auth.guard';
+import { IamAuthGuard } from '../iam/iam.guard';
 import { DatabaseService } from '../database/database.service';
 import { matches } from '../database/pg-collection';
 import { ObjectId } from 'mongodb';
@@ -78,7 +78,7 @@ describe('Visits HTTP API', () => {
       providers: [
         VisitsService,
         AdminAuthService,
-        AdminAuthGuard,
+        IamAuthGuard,
         { provide: ConfigService, useValue: config },
         { provide: DatabaseService, useValue: fakeDb() },
       ],

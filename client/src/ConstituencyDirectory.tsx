@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { api } from "@/lib/api.ts";
+import { officeDataApi } from "@/office-data/officeDataApi";
+import type { OfficeRecordItem } from "@/office-data/officeDataTypes";
 import { ConstituencyMap } from "./constituency/ConstituencyMap";
 import { ConstituencyStatsCard, type ContactStats } from "./constituency/ConstituencyStatsCard";
 import { getConstituency } from "./constituency/constituency-data";
-import { MapPin, Search, X } from "lucide-react";
+import { Building2, MapPin, Search, Upload, Users, X } from "lucide-react";
 
 type Contact = {
   name?: string;
@@ -58,6 +61,12 @@ function marked(value: string | undefined): boolean {
 }
 
 export function ConstituencyDirectory({ token }: { token: string }) {
+  const navigate = useNavigate();
+  const [subtab, setSubtab] = useState<"directory" | "master">("directory");
+  const [masterLocations, setMasterLocations] = useState<OfficeRecordItem[]>([]);
+  const [masterOfficials, setMasterOfficials] = useState<OfficeRecordItem[]>([]);
+  const [masterLoading, setMasterLoading] = useState(false);
+
   const [q, setQ] = useState("");
   const [query, setQuery] = useState("");
   const [division, setDivision] = useState("");
@@ -77,6 +86,27 @@ export function ConstituencyDirectory({ token }: { token: string }) {
     }, 300);
     return () => window.clearTimeout(timer);
   }, [q]);
+
+  useEffect(() => {
+    if (subtab !== "master") return;
+    let cancelled = false;
+    setMasterLoading(true);
+    Promise.all([
+      officeDataApi.listRecords(token, { section: "constituency_location", limit: 100 }).catch(() => ({ rows: [] })),
+      officeDataApi.listRecords(token, { section: "representatives_officials", limit: 100 }).catch(() => ({ rows: [] })),
+    ])
+      .then(([locs, offs]) => {
+        if (cancelled) return;
+        setMasterLocations(locs.rows || []);
+        setMasterOfficials(offs.rows || []);
+      })
+      .finally(() => {
+        if (!cancelled) setMasterLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, subtab]);
 
   // Fetch contacts with active filters
   useEffect(() => {
@@ -206,6 +236,140 @@ export function ConstituencyDirectory({ token }: { token: string }) {
         </div>
       </div>
 
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setSubtab("directory")}
+            className={`inline-flex h-9 items-center gap-2 rounded-lg border px-3.5 text-xs font-medium ${
+              subtab === "directory"
+                ? "border-primary bg-primary text-primary-foreground"
+                : "bg-card text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <MapPin className="size-3.5" />
+            Constituency Map & Contacts
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubtab("master")}
+            className={`inline-flex h-9 items-center gap-2 rounded-lg border px-3.5 text-xs font-medium ${
+              subtab === "master"
+                ? "border-primary bg-primary text-primary-foreground"
+                : "bg-card text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <Building2 className="size-3.5" />
+            Centralized Master Data & Officials
+          </button>
+        </div>
+        <button
+          type="button"
+          onClick={() => navigate("/uploads?section=constituency_location")}
+          className="inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium hover:bg-muted"
+        >
+          <Upload className="size-3.5" />
+          Upload Constituency / Official Data
+        </button>
+      </div>
+
+      {subtab === "master" ? (
+        <div className="space-y-4">
+          {masterLoading ? (
+            <div className="rounded-xl border bg-card p-6 text-xs text-muted-foreground">
+              Loading centralized constituency master data…
+            </div>
+          ) : (
+            <>
+              <div className="rounded-xl border bg-card p-4 space-y-3">
+                <h3 className="font-display text-sm font-semibold flex items-center gap-2">
+                  <MapPin className="size-4 text-primary" />
+                  Location Profiles, Demographics & Public Facilities ({masterLocations.length})
+                </h3>
+                {masterLocations.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    No centralized location profiles uploaded yet. Use Uploads → Constituency & Location to add master geographical, population, or facility records.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b text-muted-foreground">
+                        <tr>
+                          <th className="py-2 pr-3">Category</th>
+                          <th className="py-2 pr-3">Location</th>
+                          <th className="py-2 pr-3">Population / Electors</th>
+                          <th className="py-2 pr-3">Facility</th>
+                          <th className="py-2">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {masterLocations.map((r) => (
+                          <tr key={r.id} className="border-b last:border-0">
+                            <td className="py-2 pr-3 font-medium">{r.category}</td>
+                            <td className="py-2 pr-3 text-muted-foreground">
+                              {[String(r.villageOrGp || ""), String(r.mandalOrMunicipality || ""), String(r.assemblyConstituency || "")]
+                                .filter(Boolean)
+                                .join(", ") || "—"}
+                            </td>
+                            <td className="py-2 pr-3">
+                              {r.populationCount != null ? `Pop: ${String(r.populationCount)}` : ""}
+                              {r.aggregateElectorCount != null ? ` · Voters: ${String(r.aggregateElectorCount)}` : ""}
+                            </td>
+                            <td className="py-2 pr-3">{String(r.facilityName || "—")}</td>
+                            <td className="py-2 text-muted-foreground">{r.verificationStatus}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-xl border bg-card p-4 space-y-3">
+                <h3 className="font-display text-sm font-semibold flex items-center gap-2">
+                  <Users className="size-4 text-primary" />
+                  Elected Representatives & Government Officials ({masterOfficials.length})
+                </h3>
+                {masterOfficials.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    No centralized representatives or officials uploaded yet. Use Uploads → Representatives & Officials to upload or enter officeholder directories.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b text-muted-foreground">
+                        <tr>
+                          <th className="py-2 pr-3">Name</th>
+                          <th className="py-2 pr-3">Designation</th>
+                          <th className="py-2 pr-3">Department / Jurisdiction</th>
+                          <th className="py-2 pr-3">Contact</th>
+                          <th className="py-2">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {masterOfficials.map((r) => (
+                          <tr key={r.id} className="border-b last:border-0">
+                            <td className="py-2 pr-3 font-medium">{String(r.fullName || "—")}</td>
+                            <td className="py-2 pr-3">{String(r.officialDesignation || r.category || "—")}</td>
+                            <td className="py-2 pr-3 text-muted-foreground">
+                              {[String(r.department || ""), String(r.mandalOrMunicipality || ""), String(r.assemblyConstituency || "")]
+                                .filter(Boolean)
+                                .join(" · ") || "—"}
+                            </td>
+                            <td className="py-2 pr-3">{String(r.officePhone || r.officialEmail || "—")}</td>
+                            <td className="py-2 text-muted-foreground">{r.verificationStatus}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      ) : (
+      <>
       {/* Interactive Map & Statistics Summary Grid */}
       <div className="grid gap-5 lg:grid-cols-[1.3fr_1fr]">
         <ConstituencyMap
@@ -490,6 +654,8 @@ export function ConstituencyDirectory({ token }: { token: string }) {
             </tbody>
           </table>
         </div>
+      )}
+      </>
       )}
     </div>
   );

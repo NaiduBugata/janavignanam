@@ -5,6 +5,7 @@ import {
   HttpCode,
   HttpStatus,
   Post,
+  UseGuards,
 } from '@nestjs/common';
 import {
   ArrayMaxSize,
@@ -16,7 +17,11 @@ import {
   IsString,
   MaxLength,
 } from 'class-validator';
-import { AdminOnly } from '../common/decorators/admin.decorator';
+import {
+  AllowPlatformAdminToken,
+  RequirePermissions,
+} from '../iam/iam.decorators';
+import { IamAuthGuard } from '../iam/iam.guard';
 import { ContactMessagesService, MAX_RECIPIENTS } from './messages.service';
 
 export class SendMessageDto {
@@ -50,21 +55,25 @@ export class SendMessageDto {
 }
 
 @Controller('api/admin/messages')
-@AdminOnly()
+@UseGuards(IamAuthGuard)
+@AllowPlatformAdminToken()
 export class MessagesController {
   constructor(private readonly messages: ContactMessagesService) {}
 
   @Get()
+  @RequirePermissions('whatsapp_messages.view')
   async history() {
     return { messages: await this.messages.history() };
   }
 
   @Get('templates')
+  @RequirePermissions('whatsapp_messages.view')
   async templates() {
     return { templates: await this.messages.templates() };
   }
 
   @Post()
+  @RequirePermissions('whatsapp_messages.send')
   @HttpCode(HttpStatus.OK)
   async send(@Body() body: SendMessageDto) {
     return { results: await this.messages.send(body) };

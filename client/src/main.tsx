@@ -1,19 +1,31 @@
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import App from "./App.tsx";
-import AdminDesk from "./news/AdminDesk.tsx";
 import AcceptInvitePage from "./AcceptInvitePage.tsx";
 import ActivateAccountPage from "./ActivateAccountPage.tsx";
 import ProgressPage from "./ProgressPage.tsx";
 import ReportPage from "./ReportPage.tsx";
-import UploadPage from "./UploadPage.tsx";
-import {
-  OfficeDataUploadLoginPage,
-  OfficeDataUploadPortal,
-} from "./office-data/OfficeDataUploadPortal.tsx";
+import { readAuthSession, resolveLandingRouteForUser } from "./lib/authSession.ts";
 import { registerPwaUpdates } from "./pwa.ts";
 
 registerPwaUpdates();
+
+export function LegacyRouteRedirect({ target }: { target: "uploads" | "module_imports" | "admin" }) {
+	const session = readAuthSession();
+	if (!session?.token) {
+		return <Navigate to="/" replace />;
+	}
+	if (target === "admin") {
+		const isAdmin =
+			session.isSuperAdmin ||
+			["superadmin", "admin"].includes((session.role || "").toLowerCase());
+		return <Navigate to={isAdmin ? "/iam" : resolveLandingRouteForUser(session)} replace />;
+	}
+	if (target === "module_imports") {
+		return <Navigate to="/uploads?section=existing_modules" replace />;
+	}
+	return <Navigate to="/uploads" replace />;
+}
 
 try {
 	let theme = localStorage.getItem("theme");
@@ -35,11 +47,11 @@ createRoot(document.getElementById("root")!).render(
 			<Route path="/activate-account/:token" element={<ActivateAccountPage />} />
 			<Route path="/progress/:token" element={<ProgressPage />} />
 			<Route path="/reports/:id" element={<ReportPage />} />
-			<Route path="/upload" element={<UploadPage />} />
-			<Route path="/office-data-upload/login" element={<OfficeDataUploadLoginPage />} />
-			<Route path="/office-data-upload" element={<OfficeDataUploadPortal />} />
-			<Route path="/@admin" element={<AdminDesk />} />
-			<Route path="/news/@admin" element={<Navigate to="/@admin" replace />} />
+			<Route path="/upload" element={<LegacyRouteRedirect target="module_imports" />} />
+			<Route path="/office-data-upload/login" element={<Navigate to="/" replace />} />
+			<Route path="/office-data-upload" element={<LegacyRouteRedirect target="uploads" />} />
+			<Route path="/@admin" element={<LegacyRouteRedirect target="admin" />} />
+			<Route path="/news/@admin" element={<LegacyRouteRedirect target="admin" />} />
 			<Route path="*" element={<App />} />
 		</Routes>
 	</BrowserRouter>,

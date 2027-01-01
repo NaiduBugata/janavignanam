@@ -229,7 +229,136 @@ export type DocumentProcessingStatus =
   | "processing"
   | "extraction_completed"
   | "review_required"
-  | "extraction_failed";
+  | "extraction_failed"
+  | "imported"
+  | "archived";
+
+export type CustomFieldType =
+  | "short_text"
+  | "long_text"
+  | "integer"
+  | "decimal"
+  | "currency"
+  | "percentage"
+  | "date"
+  | "datetime"
+  | "dropdown"
+  | "multi_select"
+  | "boolean"
+  | "email"
+  | "phone"
+  | "location"
+  | "url"
+  | "record_ref"
+  | "attachment";
+
+export interface CustomTemplateFieldDef {
+  fieldKey: string;
+  label: string;
+  type: CustomFieldType;
+  required: boolean;
+  order: number;
+  defaultValue?: string | number | boolean | string[];
+  validation?: {
+    min?: number;
+    max?: number;
+    minLength?: number;
+    maxLength?: number;
+    pattern?: string;
+  };
+  options?: string[];
+  description?: string;
+  exampleValue?: string;
+  mappedCanonicalField?: string;
+}
+
+export interface CustomTemplateItem {
+  id: string;
+  workspaceId: string;
+  name: string;
+  description: string;
+  section: string;
+  targetModule: string | null;
+  category: string | null;
+  currentVersion: number;
+  isArchived: boolean;
+  archivedAt?: string | null;
+  createdBy: string;
+  updatedBy?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  fields: CustomTemplateFieldDef[];
+}
+
+export interface CustomTemplateVersion {
+  id: string;
+  versionNumber: number;
+  name: string;
+  description: string;
+  section: string;
+  targetModule: string | null;
+  fields: CustomTemplateFieldDef[];
+  changeSummary: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface CustomRecordItem {
+  id: string;
+  templateId: string;
+  templateName: string;
+  templateVersion: number;
+  section: string;
+  targetModule: string | null;
+  canonicalRecordId: string | null;
+  values: Record<string, unknown>;
+  fields: CustomTemplateFieldDef[];
+  assemblyConstituency?: string | null;
+  mandalOrMunicipality?: string | null;
+  villageOrGp?: string | null;
+  sourceDocumentId?: string | null;
+  verificationStatus: string;
+  isConfidential: boolean;
+  isArchived: boolean;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ExistingImportModule =
+  | "grievances"
+  | "projects"
+  | "events"
+  | "followups"
+  | "schedules"
+  | "visits"
+  | "birthdays";
+
+export interface ModuleImportResult {
+  targetModule: string;
+  total: number;
+  imported: number;
+  duplicates: number;
+  conflicts: number;
+  createdIds: string[];
+  failed: Array<{ row: number; reason: string }>;
+}
+
+export interface ConsolidatedOverview {
+  locationProfiles: number;
+  representativesAndOfficials: number;
+  welfareRecords: number;
+  welfareBeneficiaries: number;
+  welfareSanctionedInr: number;
+  welfareReleasedInr: number;
+  welfareExpenditureInr: number;
+  developmentProjects: number;
+  projectsSanctionedInr: number;
+  projectsExpenditureInr: number;
+  officeActivities: number;
+  activeDocuments: number;
+  customTemplates: number;
+}
 
 export interface FlexibleWorksheetTable {
   tableIndex: number;
@@ -367,6 +496,10 @@ export function formatProcessingLabel(status?: string): string {
       return "Review required";
     case "extraction_failed":
       return "Extraction failed";
+    case "imported":
+      return "Imported";
+    case "archived":
+      return "Archived";
     default:
       return status || "Uploaded";
   }
@@ -375,15 +508,16 @@ export function formatProcessingLabel(status?: string): string {
 export function processingBadgeClass(status?: string): string {
   switch (status) {
     case "extraction_completed":
-      return "bg-emerald-500/15 text-emerald-700 border-emerald-500/30";
+    case "imported":
+      return "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
     case "review_required":
-      return "bg-amber-500/15 text-amber-800 border-amber-500/30";
+      return "bg-amber-500/15 text-amber-400 border-amber-500/30";
     case "extraction_failed":
-      return "bg-rose-500/15 text-rose-700 border-rose-500/30";
+      return "bg-rose-500/15 text-rose-400 border-rose-500/30";
     case "processing":
-      return "bg-sky-500/15 text-sky-700 border-sky-500/30";
+      return "bg-sky-500/15 text-sky-400 border-sky-500/30";
     default:
-      return "bg-slate-100 text-slate-700 border-slate-300";
+      return "bg-muted text-muted-foreground border-border";
   }
 }
 

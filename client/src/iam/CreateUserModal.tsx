@@ -73,12 +73,12 @@ export function CreateUserModal({
 
   // Section B
   const assignableRoles = useMemo(
-    () => roles.filter((r) => r.id !== "superadmin" && r.isActive),
+    () => roles.filter((r) => r.isActive),
     [roles],
   );
   const [role, setRole] = useState<string>(() => {
-    const pa = assignableRoles.find((r) => r.id === "pa");
-    return pa ? pa.id : assignableRoles[0]?.id || "viewer";
+    const mpRole = assignableRoles.find((r) => r.id === "mp");
+    return mpRole ? mpRole.id : assignableRoles[0]?.id || "mp";
   });
 
   // Section C

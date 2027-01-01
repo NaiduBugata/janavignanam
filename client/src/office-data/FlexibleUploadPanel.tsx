@@ -8,6 +8,7 @@ import {
   FileSpreadsheet,
   FileText,
   FolderOpen,
+  RefreshCw,
   Trash2,
   Upload,
   XCircle,
@@ -34,12 +35,16 @@ interface FlexibleUploadPanelProps {
   onCategoryChange: (catId: string) => void;
   onUploaded: () => void;
   onOpenDocuments: () => void;
+  onOpenTemplates?: () => void;
 }
 
 interface QueuedFile {
   id: string;
   file: File;
   title: string;
+  status?: "pending" | "uploading" | "success" | "failed";
+  progress?: number;
+  error?: string;
 }
 
 const ACCEPTED_EXTENSIONS =
@@ -61,6 +66,7 @@ export function FlexibleUploadPanel({
   onCategoryChange,
   onUploaded,
   onOpenDocuments,
+  onOpenTemplates,
 }: FlexibleUploadPanelProps) {
   const category = useMemo(
     () =>
@@ -143,43 +149,24 @@ export function FlexibleUploadPanel({
     }
   };
 
-  const handleUpload = async () => {
-    if (!queuedFiles.length) {
-      setError("Drop or browse at least one supported document to upload.");
-      return;
-    }
-    if (
-      reportingPeriodStart &&
-      reportingPeriodEnd &&
-      reportingPeriodStart > reportingPeriodEnd
-    ) {
-      setError("Reporting period start date cannot be after end date.");
-      return;
-    }
-
-    setError("");
-    setNotice("");
-    setUploading(true);
+  const uploadSingleQueued = async (
+    item: QueuedFile,
+    resolvedTitle: string,
+  ): Promise<FlexibleUploadedDocumentItem | null> => {
+    setQueuedFiles((prev) =>
+      prev.map((q) =>
+        q.id === item.id ? { ...q, status: "uploading", progress: 35, error: undefined } : q,
+      ),
+    );
     try {
       const fd = new FormData();
-      const effectiveTitles = queuedFiles.map((q, idx) =>
-        queuedFiles.length === 1 && idx === 0
-          ? singleTitle.trim() || q.title
-          : q.title.trim() || titleFromFilename(q.file.name),
-      );
-      for (const item of queuedFiles) {
-        fd.append("files", item.file);
-      }
+      fd.append("files", item.file);
       fd.append("section", section.id);
       fd.append("category", category.id);
-      if (queuedFiles.length === 1 && effectiveTitles[0]) {
-        fd.append("title", effectiveTitles[0]);
-      }
-      fd.append("titles", JSON.stringify(effectiveTitles));
+      fd.append("title", resolvedTitle);
+      fd.append("titles", JSON.stringify([resolvedTitle]));
       if (department.trim()) fd.append("department", department.trim());
-      if (sourceAuthority.trim()) {
-        fd.append("sourceAuthority", sourceAuthority.trim());
-      }
+      if (sourceAuthority.trim()) fd.append("sourceAuthority", sourceAuthority.trim());
       if (geo.state) fd.append("state", geo.state);
       if (geo.district) fd.append("district", geo.district);
       if (geo.parliamentaryConstituency) {
@@ -198,27 +185,94 @@ export function FlexibleUploadPanel({
       if (geographicalScope.trim()) {
         fd.append("geographicalScope", geographicalScope.trim());
       }
-      if (reportingPeriodStart) {
-        fd.append("reportingPeriodStart", reportingPeriodStart);
-      }
-      if (reportingPeriodEnd) {
-        fd.append("reportingPeriodEnd", reportingPeriodEnd);
-      }
+      if (reportingPeriodStart) fd.append("reportingPeriodStart", reportingPeriodStart);
+      if (reportingPeriodEnd) fd.append("reportingPeriodEnd", reportingPeriodEnd);
       if (description.trim()) fd.append("description", description.trim());
       fd.append("confidentiality", confidentiality);
 
       const res = await officeDataApi.flexibleUploadDocuments(token, fd);
-      setUploadedResults(res.documents || []);
-      setQueuedFiles([]);
-      setSingleTitle("");
-      setNotice(
-        `Saved ${res.uploadedCount} document${res.uploadedCount === 1 ? "" : "s"} securely. You can inspect, edit, or download them anytime in Uploaded Documents.`,
+      setQueuedFiles((prev) =>
+        prev.map((q) =>
+          q.id === item.id ? { ...q, status: "success", progress: 100 } : q,
+        ),
       );
-      onUploaded();
+      return res.documents?.[0] || null;
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to upload documents.",
+      const msg = err instanceof Error ? err.message : "Upload failed.";
+      setQueuedFiles((prev) =>
+        prev.map((q) =>
+          q.id === item.id ? { ...q, status: "failed", progress: 0, error: msg } : q,
+        ),
       );
+      return null;
+    }
+  };
+
+  const handleUpload = async () => {
+    if (!queuedFiles.length) {
+      setError("Drop or browse at least one supported document to upload.");
+      return;
+    }
+    if (
+      reportingPeriodStart &&
+      reportingPeriodEnd &&
+      reportingPeriodStart > reportingPeriodEnd
+    ) {
+      setError("Reporting period start date cannot be after end date.");
+      return;
+    }
+
+    setError("");
+    setNotice("");
+    setUploading(true);
+    try {
+      const results: FlexibleUploadedDocumentItem[] = [];
+      for (let idx = 0; idx < queuedFiles.length; idx++) {
+        const item = queuedFiles[idx];
+        if (item.status === "success") continue;
+        const resolvedTitle =
+          queuedFiles.length === 1 && idx === 0
+            ? singleTitle.trim() || item.title
+            : item.title.trim() || titleFromFilename(item.file.name);
+        const doc = await uploadSingleQueued(item, resolvedTitle);
+        if (doc) results.push(doc);
+      }
+
+      if (results.length > 0) {
+        setUploadedResults((prev) => [...results, ...prev]);
+        onUploaded();
+      }
+      setQueuedFiles((prev) => {
+        const remaining = prev.filter((q) => q.status === "failed");
+        if (remaining.length === 0) {
+          setSingleTitle("");
+          setNotice(
+            `Saved ${results.length} document${results.length === 1 ? "" : "s"} securely. You can inspect, edit, or download them anytime in Uploaded Documents.`,
+          );
+        } else {
+          setError(`${remaining.length} file(s) failed to upload. Use Retry next to the failed file.`);
+        }
+        return remaining;
+      });
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleRetryFile = async (item: QueuedFile) => {
+    setUploading(true);
+    setError("");
+    try {
+      const doc = await uploadSingleQueued(
+        item,
+        item.title.trim() || titleFromFilename(item.file.name),
+      );
+      if (doc) {
+        setUploadedResults((prev) => [doc, ...prev]);
+        setQueuedFiles((prev) => prev.filter((q) => q.id !== item.id));
+        setNotice(`Uploaded "${doc.title}" successfully.`);
+        onUploaded();
+      }
     } finally {
       setUploading(false);
     }
@@ -236,20 +290,32 @@ export function FlexibleUploadPanel({
               Upload Excel, CSV, PDF, Word, or image files in their existing office format.
             </p>
           </div>
-          {section.id !== "official_documents" && (
-            <button
-              type="button"
-              onClick={() => void handleDownloadTemplate()}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              <Download className="size-3.5" />
-              Download Sample Template
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {section.id !== "official_documents" && (
+              <button
+                type="button"
+                onClick={() => void handleDownloadTemplate()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <Download className="size-3.5" />
+                Download Sample Template
+              </button>
+            )}
+            {onOpenTemplates && (
+              <button
+                type="button"
+                onClick={onOpenTemplates}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <FileSpreadsheet className="size-3.5" />
+                Create Template
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs text-sky-900">
-          You can upload your existing office documents in any format supported below. Using the sample template is optional.
+        <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3.5 py-2.5 text-xs text-sky-200 dark:text-sky-200">
+          You can upload existing office documents in their current format. Using a sample or custom template is optional.
         </div>
 
         <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
@@ -478,8 +544,27 @@ export function FlexibleUploadPanel({
                     )}
                     <p className="mt-0.5 text-[11px] text-slate-500">
                       {item.file.name} · {formatFileSize(item.file.size)}
+                      {item.status === "uploading" ? " · Uploading…" : ""}
+                      {item.status === "success" ? " · Uploaded" : ""}
+                      {item.status === "failed" && item.error ? ` · Failed: ${item.error}` : ""}
                     </p>
+                    {item.status === "uploading" && (
+                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                        <div className="h-full w-2/3 animate-pulse rounded-full bg-[#1e3a5f]" />
+                      </div>
+                    )}
                   </div>
+                  {item.status === "failed" && (
+                    <button
+                      type="button"
+                      disabled={uploading}
+                      onClick={() => void handleRetryFile(item)}
+                      className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-400 hover:bg-amber-500/20"
+                    >
+                      <RefreshCw className="size-3" />
+                      Retry
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => removeFile(item.id)}

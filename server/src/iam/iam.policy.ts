@@ -2,6 +2,7 @@ import {
   DEFAULT_DEPARTMENT_SCOPE,
   DEFAULT_LOCATION_SCOPE,
   PROTECTED_SYSTEM_ROLES,
+  RETIRED_ROLE_IDS,
   SYSTEM_ROLE_MAP,
   VALID_PERMISSION_IDS,
   type AccountStatus,
@@ -78,6 +79,7 @@ export interface AuthenticatedPrincipal {
   recordScope: RecordOwnershipScope;
   isProtectedOwner: boolean;
   isSuperAdmin: boolean;
+  isRetiredRole?: boolean;
   designation?: string;
   department?: string;
   mobile?: string;
@@ -107,9 +109,11 @@ export interface RecordAccessTarget {
 }
 
 export function normalizeRoleId(rawRole: unknown): string {
-  return String(rawRole ?? '')
+  const normalized = String(rawRole ?? '')
     .trim()
     .toLowerCase();
+  if (normalized === 'admin') return 'superadmin';
+  return normalized;
 }
 
 export function isValidPermissionList(list: unknown): list is string[] {
@@ -212,17 +216,25 @@ export function buildAuthenticatedPrincipal(
       ? rawUser.workspaceId.trim()
       : '';
   const isLegacyOwner = !rawRole && !rawWs && !rawUser.iamManaged;
-  const effectiveRoleId = isLegacyOwner ? 'mp' : rawRole || 'viewer';
+  const effectiveRoleId = isLegacyOwner ? 'mp' : rawRole || 'retired_legacy';
   const workspaceId = rawWs || 'default';
 
   const systemPreset = SYSTEM_ROLE_MAP.get(effectiveRoleId);
-  const isSuperAdmin = effectiveRoleId === 'superadmin';
+  const isRetiredRole =
+    !isLegacyOwner &&
+    (RETIRED_ROLE_IDS.has(effectiveRoleId) ||
+      (!systemPreset && (!customRole || !customRole.isActive)));
+  const isSuperAdmin = !isRetiredRole && effectiveRoleId === 'superadmin';
   const isProtectedOwner =
-    effectiveRoleId === 'mp' || effectiveRoleId === 'superadmin';
+    !isRetiredRole &&
+    (isSuperAdmin || (effectiveRoleId === 'mp' && rawUser.iamManaged !== true));
 
   let rolePermissions: string[] = [];
   let roleName = effectiveRoleId;
-  if (customRole && customRole.isActive) {
+  if (isRetiredRole) {
+    rolePermissions = [];
+    roleName = 'Retired Legacy Role';
+  } else if (customRole && customRole.isActive) {
     rolePermissions = customRole.permissions.filter((p) =>
       VALID_PERMISSION_IDS.has(p),
     );
@@ -232,11 +244,13 @@ export function buildAuthenticatedPrincipal(
     roleName = systemPreset.name;
   }
 
-  const grants = Array.isArray(rawUser.permissionGrants)
-    ? rawUser.permissionGrants
-        .map((p) => String(p))
-        .filter((p) => VALID_PERMISSION_IDS.has(p))
-    : [];
+  const grants = isRetiredRole
+    ? []
+    : Array.isArray(rawUser.permissionGrants)
+      ? rawUser.permissionGrants
+          .map((p) => String(p))
+          .filter((p) => VALID_PERMISSION_IDS.has(p))
+      : [];
   const denials = Array.isArray(rawUser.permissionDenials)
     ? rawUser.permissionDenials
         .map((p) => String(p))
@@ -245,11 +259,13 @@ export function buildAuthenticatedPrincipal(
 
   const denialSet = new Set(denials);
   const effectiveSet = new Set<string>();
-  for (const p of rolePermissions) {
-    if (!denialSet.has(p)) effectiveSet.add(p);
-  }
-  for (const p of grants) {
-    if (!denialSet.has(p)) effectiveSet.add(p);
+  if (!isRetiredRole) {
+    for (const p of rolePermissions) {
+      if (!denialSet.has(p)) effectiveSet.add(p);
+    }
+    for (const p of grants) {
+      if (!denialSet.has(p)) effectiveSet.add(p);
+    }
   }
 
   // Protected workspace owner retains full workspace permissions unless explicitly suspended
@@ -420,6 +436,7 @@ export function buildAuthenticatedPrincipal(
     recordScope: normalizeRecordScope(rawUser.recordScope),
     isProtectedOwner,
     isSuperAdmin,
+    isRetiredRole,
     designation:
       typeof rawUser.designation === 'string' ? rawUser.designation : undefined,
     department:
@@ -438,6 +455,7 @@ export function isPrincipalActive(
   now: Date = new Date(),
 ): boolean {
   if (!principal) return false;
+  if (principal.isRetiredRole) return false;
   if (principal.status !== 'active') return false;
   if (isAccountExpired(principal.accessExpiresAt, now)) return false;
   return true;
@@ -594,10 +612,20 @@ export function validateDelegationAuthority(params: {
     return { allowed: false, reason: 'Actor account is inactive.' };
   }
 
-  if (params.targetRoleId === 'superadmin') {
+  if (
+    (params.targetRoleId === 'superadmin' || params.targetRoleId === 'admin') &&
+    !actor.isSuperAdmin
+  ) {
     return {
       allowed: false,
-      reason: 'Platform superadmin role cannot be assigned inside a workspace.',
+      reason: 'Platform Admin role cannot be assigned by non-Admin users.',
+    };
+  }
+
+  if (params.targetRoleId && RETIRED_ROLE_IDS.has(params.targetRoleId)) {
+    return {
+      allowed: false,
+      reason: 'Legacy staff roles have been retired. Only Admin and MP roles are supported.',
     };
   }
 

@@ -16,6 +16,8 @@ export type AuthSession = {
 
 export const SESSION_KEY = "janavignanam.session";
 const LEGACY_OFFICE_PORTAL_SESSION_KEY = "janavignanam.office_portal.session";
+const LEGACY_UPLOAD_SESSION_KEY = "janavignanam.upload";
+const LEGACY_ADMIN_TOKEN_KEY = "mediasphere.admin.token";
 
 const MP_MODULE_NAV_CHECKS: ReadonlyArray<{
   path: string;
@@ -29,21 +31,12 @@ const MP_MODULE_NAV_CHECKS: ReadonlyArray<{
   { path: "/campaigns", check: (p) => hasPerm(p, "campaigns.view") },
   { path: "/outreach", check: (p) => hasPerm(p, "events.view") },
   { path: "/schedule", check: (p) => hasPerm(p, "schedule.view") },
+  { path: "/birthdays", check: (p) => hasPerm(p, "birthdays.view") },
   { path: "/analytics", check: (p) => hasPerm(p, "analytics.view") },
+  { path: "/uploads", check: (p) => hasPerm(p, "office_data.view") },
+  { path: "/settings", check: (p) => hasPerm(p, "settings.view") },
   { path: "/iam", check: (p) => canViewIamModule(p) },
 ];
-
-const STANDARD_MP_NON_OFFICE_PERMS = [
-  "dashboard.view",
-  "grievances.view",
-  "projects.view",
-  "news.view",
-  "constituency.view",
-  "campaigns.view",
-  "events.view",
-  "schedule.view",
-  "analytics.view",
-] as const;
 
 export function readAuthSession(): AuthSession | null {
   try {
@@ -51,7 +44,7 @@ export function readAuthSession(): AuthSession | null {
       localStorage.getItem(SESSION_KEY) ?? "null",
     ) as AuthSession | null;
     if (primary?.token) return primary;
-    // Migrate legacy upload-portal session if present so users stay consistent
+    // Migrate legacy portal session if present so users stay consistent
     const legacy = JSON.parse(
       localStorage.getItem(LEGACY_OFFICE_PORTAL_SESSION_KEY) ?? "null",
     ) as AuthSession | null;
@@ -83,33 +76,19 @@ export function clearAuthSession(): void {
   try {
     localStorage.removeItem(SESSION_KEY);
     localStorage.removeItem(LEGACY_OFFICE_PORTAL_SESSION_KEY);
+    localStorage.removeItem(LEGACY_UPLOAD_SESSION_KEY);
+    localStorage.removeItem(LEGACY_ADMIN_TOKEN_KEY);
     sessionStorage.removeItem("janavignanam.reportToken");
   } catch {
     // ignore storage errors
   }
 }
 
-/**
- * Returns true if the authenticated user belongs exclusively to the independent
- * Office Data Upload Portal (office_data_operator or users with office_data.view
- * and no standard MP/Admin dashboard permissions).
- */
 export function isOfficePortalOnlyUser(
-  user: Pick<AuthSession, "role" | "isSuperAdmin" | "effectivePermissions"> | null | undefined,
+  _user?: Pick<AuthSession, "role" | "isSuperAdmin" | "effectivePermissions"> | null,
 ): boolean {
-  if (!user) return false;
-  const role = (user.role || "").trim().toLowerCase();
-  const perms = Array.isArray(user.effectivePermissions)
-    ? user.effectivePermissions
-    : [];
-
-  if (role === "office_data_operator") return true;
-  if (user.isSuperAdmin || role === "mp" || role === "superadmin") return false;
-
-  const hasOffice = hasPerm(perms, "office_data.view");
-  const hasAnyMainModule =
-    hasAnyPerm(perms, STANDARD_MP_NON_OFFICE_PERMS) || canViewIamModule(perms);
-  return hasOffice && !hasAnyMainModule;
+  // Independent Office Data Upload Portal is retired and consolidated into /uploads.
+  return false;
 }
 
 /**
@@ -125,27 +104,22 @@ export function resolveLandingRouteForUser(
     ? user.effectivePermissions
     : [];
 
-  if (isOfficePortalOnlyUser(user)) {
-    return "/office-data-upload";
-  }
-
   // Dedicated Platform / IAM Administrators land directly in the Admin Governance Dashboard
   if (
     user.isSuperAdmin ||
     role === "superadmin" ||
     role === "admin" ||
-    role === "iam_admin" ||
     (canViewIamModule(perms) && !hasPerm(perms, "dashboard.view"))
   ) {
     return "/iam";
   }
 
-  // MP / Workspace Owner, Personal Assistant, and staff with Dashboard access
+  // MP lands on Command Center
   if (hasPerm(perms, "dashboard.view")) {
     return "/";
   }
 
-  // Other staff users land on their first IAM-permitted module
+  // Fallback to first permitted module
   const firstPermitted = MP_MODULE_NAV_CHECKS.find((item) => item.check(perms));
   if (firstPermitted) {
     return firstPermitted.path;

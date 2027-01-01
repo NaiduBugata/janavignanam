@@ -17,6 +17,21 @@ export async function addBirthday(contact) {
   return data?.contact;
 }
 
+export async function updateBirthday(id, contact) {
+  const { data } = await api.patch(`/admin/birthdays/${encodeURIComponent(id)}`, contact, { headers: authHeader() });
+  return data?.contact;
+}
+
+export async function importBirthdays(file) {
+  const form = new FormData();
+  form.append('file', file);
+  const { data } = await api.post('/admin/birthdays/import', form, {
+    headers: { ...authHeader(), 'Content-Type': 'multipart/form-data' },
+    timeout: 60000,
+  });
+  return data;
+}
+
 export async function sendBirthdayWish(id) {
   const { data } = await api.post(`/admin/birthdays/${encodeURIComponent(id)}/send`, {}, { headers: authHeader(), timeout: 60000 });
   return data?.contact;

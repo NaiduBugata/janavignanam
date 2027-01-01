@@ -190,6 +190,61 @@ export const IAM_MODULES: readonly ModuleDefinition[] = [
     },
   },
   {
+    id: 'birthdays',
+    label: 'Birthday Wishes',
+    description:
+      'Birthday contact directory, wish templates, scheduled and manual WhatsApp wishes.',
+    actions: {
+      view: 'birthdays.view',
+      create: 'birthdays.create',
+      update: 'birthdays.update',
+      delete: 'birthdays.delete',
+      share: 'birthdays.send',
+    },
+  },
+  {
+    id: 'whatsapp_messages',
+    label: 'WhatsApp Messages',
+    description:
+      'Approved template broadcasts and direct WhatsApp messages to birthday contacts.',
+    actions: {
+      view: 'whatsapp_messages.view',
+      share: 'whatsapp_messages.send',
+    },
+  },
+  {
+    id: 'visits',
+    label: 'Visits',
+    description: 'Constituency visit imports, attachments, and schedules.',
+    actions: {
+      view: 'visits.view',
+      create: 'visits.create',
+      delete: 'visits.delete',
+      upload: 'visits.import',
+    },
+  },
+  {
+    id: 'settings',
+    label: 'Operational Settings',
+    description:
+      'Profile settings, notification channels, and MP office preferences.',
+    actions: {
+      view: 'settings.view',
+      update: 'settings.update',
+    },
+  },
+  {
+    id: 'admin_ops',
+    label: 'System Operations',
+    description:
+      'News fetch pipeline monitoring, MP WhatsApp desk access, and system maintenance.',
+    actions: {
+      view: 'admin.fetch.view',
+      create: 'admin.fetch.trigger',
+      approve: 'admin.desk.manage',
+    },
+  },
+  {
     id: 'iam',
     label: 'Identity & Access Management',
     description:
@@ -231,6 +286,15 @@ export const EXTRA_PERMISSIONS: readonly PermissionDefinition[] = [
     label: 'Invite & Reset Passwords',
     description:
       'Send account invitations and initiate secure password resets.',
+    sensitive: true,
+  },
+  {
+    id: 'iam.users.reset_password',
+    module: 'iam',
+    action: 'update',
+    label: 'Reset User Passwords',
+    description:
+      'Reset user passwords and issue temporary onboarding credentials.',
     sensitive: true,
   },
   {
@@ -355,13 +419,28 @@ export const VALID_PERMISSION_IDS = new Set<string>(
 );
 
 export const ALL_NON_IAM_PERMISSIONS: readonly string[] =
-  PERMISSION_REGISTRY.filter((p) => p.module !== 'iam').map((p) => p.id);
+  PERMISSION_REGISTRY.filter(
+    (p) => p.module !== 'iam' && p.module !== 'admin_ops',
+  ).map((p) => p.id);
+
+export const ALL_MP_OPERATIONAL_PERMISSIONS: readonly string[] =
+  ALL_NON_IAM_PERMISSIONS;
 
 export const ALL_WORKSPACE_OWNER_PERMISSIONS: readonly string[] =
   PERMISSION_REGISTRY.map((p) => p.id);
 
 export const ALL_IAM_PERMISSIONS: readonly string[] =
   PERMISSION_REGISTRY.filter((p) => p.module === 'iam').map((p) => p.id);
+
+export const RETIRED_ROLE_IDS = new Set<string>([
+  'pa',
+  'constituency_officer',
+  'department_coordinator',
+  'research_assistant',
+  'data_entry',
+  'office_data_operator',
+  'viewer',
+]);
 
 export interface SystemRolePreset {
   id: string;
@@ -375,160 +454,21 @@ export interface SystemRolePreset {
 export const SYSTEM_ROLE_PRESETS: readonly SystemRolePreset[] = [
   {
     id: 'superadmin',
-    name: 'Platform Superadmin',
+    name: 'Admin',
     description:
-      'Platform-level administration boundary. Cannot be created or assigned by workspace owners or delegated IAM admins.',
+      'System administration, account management, security & workspace governance, and operational oversight.',
     permissions: ALL_WORKSPACE_OWNER_PERMISSIONS,
     isSystem: true,
     isProtected: true,
   },
   {
     id: 'mp',
-    name: 'MP / Workspace Owner',
+    name: 'MP',
     description:
-      'Full administrative control within the assigned MP workspace.',
-    permissions: ALL_WORKSPACE_OWNER_PERMISSIONS,
+      'Complete MP office operational application within the assigned workspace.',
+    permissions: ALL_MP_OPERATIONAL_PERMISSIONS,
     isSystem: true,
     isProtected: true,
-  },
-  {
-    id: 'pa',
-    name: 'Personal Assistant',
-    description:
-      'Manages schedules, schedule image sharing to verified MP numbers, events, and assigned office records.',
-    permissions: [
-      'dashboard.view',
-      'schedule.view',
-      'schedule.create',
-      'schedule.update',
-      'schedule.generate_image',
-      'schedule.share_whatsapp',
-      'events.view',
-      'events.create',
-      'events.update',
-      'grievances.view',
-      'grievances.create',
-      'grievances.update',
-      'projects.view',
-      'news.view',
-      'constituency.view',
-      'campaigns.view',
-      'analytics.view',
-      'rag.query',
-      'reports.view',
-    ],
-    isSystem: true,
-    isProtected: false,
-  },
-  {
-    id: 'constituency_officer',
-    name: 'Constituency Officer',
-    description:
-      'Manages grievances and development projects within assigned constituency, mandal, or village scope.',
-    permissions: [
-      'dashboard.view',
-      'grievances.view',
-      'grievances.create',
-      'grievances.update',
-      'grievances.history',
-      'projects.view',
-      'projects.update',
-      'projects.history',
-      'departments.view',
-      'departments.update',
-      'constituency.view',
-      'news.view',
-    ],
-    isSystem: true,
-    isProtected: false,
-  },
-  {
-    id: 'department_coordinator',
-    name: 'Department Coordinator',
-    description:
-      'Updates assigned departmental grievance/project progress and supporting documents.',
-    permissions: [
-      'dashboard.view',
-      'grievances.view',
-      'grievances.update',
-      'grievances.upload',
-      'grievances.history',
-      'projects.view',
-      'projects.update',
-      'projects.history',
-      'departments.view',
-      'departments.update',
-      'records.upload',
-    ],
-    isSystem: true,
-    isProtected: false,
-  },
-  {
-    id: 'research_assistant',
-    name: 'Parliamentary Research Assistant',
-    description:
-      'Reads news, parliamentary intelligence, analytics, and prepares authorized briefings.',
-    permissions: [
-      'dashboard.view',
-      'news.view',
-      'rag.query',
-      'rag.documents',
-      'analytics.view',
-      'reports.view',
-      'constituency.view',
-    ],
-    isSystem: true,
-    isProtected: false,
-  },
-  {
-    id: 'data_entry',
-    name: 'Data Entry Operator',
-    description:
-      'Creates records, uploads supporting documents, and edits own entries only.',
-    permissions: [
-      'dashboard.view',
-      'grievances.view',
-      'grievances.create',
-      'grievances.update_own',
-      'grievances.upload',
-      'projects.view',
-      'projects.create',
-      'projects.update_own',
-      'events.view',
-      'events.create',
-      'events.update_own',
-      'campaigns.view',
-      'campaigns.create',
-      'campaigns.update_own',
-      'records.upload',
-    ],
-    isSystem: true,
-    isProtected: false,
-  },
-  {
-    id: 'office_data_operator',
-    name: 'Office Data Operator',
-    description:
-      'Dedicated role for the independent Office Data Upload Portal: upload Excel/CSV/PDF files, create and edit records, view upload history, and export authorized records without MP dashboard or verification privileges.',
-    permissions: [
-      'office_data.view',
-      'office_data.upload',
-      'office_data.create',
-      'office_data.update',
-      'office_data.documents.delete',
-      'office_data.export',
-    ],
-    isSystem: true,
-    isProtected: false,
-  },
-  {
-    id: 'viewer',
-    name: 'Viewer / Read Only',
-    description:
-      'Only explicitly assigned read permissions. No creation, editing, deletion, approval, sharing, or exporting unless separately authorized.',
-    permissions: [],
-    isSystem: true,
-    isProtected: false,
   },
 ] as const;
 
@@ -536,7 +476,7 @@ export const SYSTEM_ROLE_MAP = new Map<string, SystemRolePreset>(
   SYSTEM_ROLE_PRESETS.map((r) => [r.id, r]),
 );
 
-export const PROTECTED_SYSTEM_ROLES = new Set<string>(['superadmin', 'mp']);
+export const PROTECTED_SYSTEM_ROLES = new Set<string>(['superadmin', 'admin', 'mp']);
 
 export type AccountStatus =
   'active' | 'inactive' | 'suspended' | 'pending' | 'pending_invitation';

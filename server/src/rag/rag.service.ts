@@ -10,6 +10,10 @@ import {
   type AuthenticatedPrincipal,
 } from '../iam/iam.policy';
 import {
+  getDefaultLocationHierarchy,
+  recordMatchesLocationScope,
+} from '../iam/iam-locations';
+import {
   addFact,
   assistantGreeting,
   buildAssistantSummary,
@@ -603,6 +607,30 @@ export class RagService {
           0,
         );
       }
+
+      // Step 2B: Authorized Office Data tables & non-deleted Source Documents
+      if (!principal || hasPermission(principal, 'office_data.view')) {
+        const allowConfidential =
+          !principal || hasPermission(principal, 'office_data.confidential');
+        const wsId = principal?.workspaceId || 'default';
+        const hierarchy = getDefaultLocationHierarchy();
+        const officeHits = await this.searchAuthorizedOfficeData({
+          workspaceId: wsId,
+          allowConfidential,
+          terms: searchTerms.length ? searchTerms : needles.slice(0, 4),
+          principal,
+          hierarchy,
+        });
+        for (const item of officeHits) {
+          this.remember(
+            candidateMap,
+            item.id,
+            item.collection,
+            item.doc,
+            item.score,
+          );
+        }
+      }
     } catch (err) {
       this.logger.warn(`Could not load records for native RAG: ${err}`);
     }
@@ -886,6 +914,223 @@ export class RagService {
     if (!needles.length) return false;
     const blob = JSON.stringify(doc).toLowerCase();
     return needles.some((needle) => blob.includes(needle));
+  }
+
+  private async searchAuthorizedOfficeData(params: {
+    workspaceId: string;
+    allowConfidential: boolean;
+    terms: string[];
+    principal?: AuthenticatedPrincipal;
+    hierarchy: ReturnType<typeof getDefaultLocationHierarchy>;
+  }): Promise<
+    Array<{
+      id: string;
+      collection: string;
+      doc: Record<string, unknown>;
+      score: number;
+    }>
+  > {
+    if (typeof this.db.query !== 'function') return [];
+    const results: Array<{
+      id: string;
+      collection: string;
+      doc: Record<string, unknown>;
+      score: number;
+    }> = [];
+    const confClause = params.allowConfidential
+      ? ''
+      : 'AND COALESCE(is_confidential, false) = false';
+    const geoAllowed = (row: Record<string, unknown>) => {
+      if (!params.principal || params.principal.locationScope.mode === 'workspace') {
+        return true;
+      }
+      return recordMatchesLocationScope(
+        params.principal.locationScope,
+        {
+          assemblyConstituency: row.assembly_constituency,
+          mandal: row.mandal_or_municipality,
+          village: row.village_or_gp,
+        },
+        params.hierarchy,
+      );
+    };
+
+    const likePattern =
+      params.terms.length > 0
+        ? `%${params.terms[0].replace(/[%_\\]/g, '')}%`
+        : '%';
+
+    const queries: Array<{
+      collection: string;
+      sql: string;
+      map: (r: Record<string, unknown>) => Record<string, unknown>;
+    }> = [
+      {
+        collection: 'office_data_documents',
+        sql: `SELECT id, title, document_category, target_section, issuing_department, issuing_authority,
+                     assembly_constituency, mandal_or_municipality, village_or_gp,
+                     document_summary, extracted_text, verification_status, original_filename
+              FROM mediasphere.office_data_source_documents
+              WHERE workspace_id = $1 AND COALESCE(is_deleted, false) = false AND is_archived = false ${confClause}
+                AND (title ILIKE $2 OR COALESCE(document_summary,'') ILIKE $2 OR COALESCE(extracted_text,'') ILIKE $2 OR COALESCE(assembly_constituency,'') ILIKE $2 OR COALESCE(mandal_or_municipality,'') ILIKE $2 OR COALESCE(village_or_gp,'') ILIKE $2)
+              ORDER BY uploaded_at DESC LIMIT 20`,
+        map: (r) => ({
+          id: r.id,
+          title: r.title,
+          status: r.verification_status || 'uploaded',
+          followUpDepartment: r.issuing_department || r.issuing_authority || '',
+          assemblyConstituency: r.assembly_constituency || '',
+          mandal: r.mandal_or_municipality || '',
+          village: r.village_or_gp || '',
+          category: r.document_category || r.target_section || 'official_documents',
+          detail: r.document_summary || String(r.extracted_text || '').slice(0, 500),
+          content: r.extracted_text || '',
+        }),
+      },
+      {
+        collection: 'office_data_projects',
+        sql: `SELECT id, project_name, category, responsible_department, executing_agency,
+                     assembly_constituency, mandal_or_municipality, village_or_gp,
+                     sanctioned_amount_inr, expenditure_inr, project_status, project_description, verification_status
+              FROM mediasphere.office_data_development_projects
+              WHERE workspace_id = $1 AND is_archived = false ${confClause}
+                AND (project_name ILIKE $2 OR COALESCE(project_description,'') ILIKE $2 OR COALESCE(assembly_constituency,'') ILIKE $2 OR COALESCE(mandal_or_municipality,'') ILIKE $2 OR COALESCE(village_or_gp,'') ILIKE $2)
+              ORDER BY updated_at DESC LIMIT 15`,
+        map: (r) => ({
+          id: r.id,
+          title: r.project_name,
+          status: r.project_status || r.verification_status || 'ongoing',
+          followUpDepartment: r.responsible_department || r.executing_agency || '',
+          assemblyConstituency: r.assembly_constituency || '',
+          mandal: r.mandal_or_municipality || '',
+          village: r.village_or_gp || '',
+          category: r.category || 'development_project',
+          detail: [
+            r.project_description || '',
+            r.sanctioned_amount_inr != null ? `Sanctioned: INR ${r.sanctioned_amount_inr}` : '',
+            r.expenditure_inr != null ? `Expenditure: INR ${r.expenditure_inr}` : '',
+          ].filter(Boolean).join(' | '),
+        }),
+      },
+      {
+        collection: 'office_data_welfare',
+        sql: `SELECT id, scheme_name, category, responsible_department, financial_year,
+                     assembly_constituency, mandal_or_municipality, village_or_gp,
+                     aggregate_beneficiary_count, sanctioned_amount_inr, disbursed_amount_inr, verification_status
+              FROM mediasphere.office_data_welfare_financials
+              WHERE workspace_id = $1 AND is_archived = false ${confClause}
+                AND (scheme_name ILIKE $2 OR COALESCE(responsible_department,'') ILIKE $2 OR COALESCE(assembly_constituency,'') ILIKE $2 OR COALESCE(mandal_or_municipality,'') ILIKE $2 OR COALESCE(village_or_gp,'') ILIKE $2)
+              ORDER BY updated_at DESC LIMIT 15`,
+        map: (r) => ({
+          id: r.id,
+          title: `${String(r.scheme_name || 'Welfare Scheme')} (${String(r.financial_year || '')})`,
+          status: r.verification_status || 'active',
+          followUpDepartment: r.responsible_department || '',
+          assemblyConstituency: r.assembly_constituency || '',
+          mandal: r.mandal_or_municipality || '',
+          village: r.village_or_gp || '',
+          category: r.category || 'welfare_financial',
+          detail: [
+            r.aggregate_beneficiary_count != null ? `Beneficiaries: ${r.aggregate_beneficiary_count}` : '',
+            r.sanctioned_amount_inr != null ? `Sanctioned: INR ${r.sanctioned_amount_inr}` : '',
+            r.disbursed_amount_inr != null ? `Disbursed: INR ${r.disbursed_amount_inr}` : '',
+          ].filter(Boolean).join(' | '),
+        }),
+      },
+      {
+        collection: 'office_data_people',
+        sql: `SELECT id, full_name, official_designation, department, category,
+                     assembly_constituency, mandal_or_municipality, village_or_gp, remarks, verification_status
+              FROM mediasphere.office_data_people_directory
+              WHERE workspace_id = $1 AND is_archived = false ${confClause}
+                AND (full_name ILIKE $2 OR COALESCE(official_designation,'') ILIKE $2 OR COALESCE(department,'') ILIKE $2 OR COALESCE(assembly_constituency,'') ILIKE $2 OR COALESCE(mandal_or_municipality,'') ILIKE $2 OR COALESCE(village_or_gp,'') ILIKE $2)
+              ORDER BY updated_at DESC LIMIT 15`,
+        map: (r) => ({
+          id: r.id,
+          title: `${String(r.full_name || '')}${r.official_designation ? ` — ${String(r.official_designation)}` : ''}`,
+          status: r.verification_status || 'active',
+          followUpDepartment: r.department || '',
+          assemblyConstituency: r.assembly_constituency || '',
+          mandal: r.mandal_or_municipality || '',
+          village: r.village_or_gp || '',
+          category: r.category || 'representatives_officials',
+          detail: String(r.remarks || ''),
+        }),
+      },
+      {
+        collection: 'office_data_activities',
+        sql: `SELECT id, programme_title, category, department, responsible_officer,
+                     assembly_constituency, mandal_or_municipality, village_or_gp,
+                     decisions, documented_commitments, required_action, activity_status, verification_status
+              FROM mediasphere.office_data_activities
+              WHERE workspace_id = $1 AND is_archived = false ${confClause}
+                AND (programme_title ILIKE $2 OR COALESCE(decisions,'') ILIKE $2 OR COALESCE(documented_commitments,'') ILIKE $2 OR COALESCE(assembly_constituency,'') ILIKE $2 OR COALESCE(mandal_or_municipality,'') ILIKE $2 OR COALESCE(village_or_gp,'') ILIKE $2)
+              ORDER BY updated_at DESC LIMIT 15`,
+        map: (r) => ({
+          id: r.id,
+          title: r.programme_title,
+          status: r.activity_status || r.verification_status || 'active',
+          followUpDepartment: r.department || '',
+          assignedOfficer: r.responsible_officer || '',
+          assemblyConstituency: r.assembly_constituency || '',
+          mandal: r.mandal_or_municipality || '',
+          village: r.village_or_gp || '',
+          category: r.category || 'mp_activities',
+          detail: [r.decisions, r.documented_commitments, r.required_action]
+            .filter(Boolean)
+            .join(' | '),
+        }),
+      },
+      {
+        collection: 'office_data_locations',
+        sql: `SELECT id, category, assembly_constituency, mandal_or_municipality, village_or_gp,
+                     population_count, aggregate_elector_count, facility_name, facility_type, remarks, verification_status
+              FROM mediasphere.office_data_location_profiles
+              WHERE workspace_id = $1 AND is_archived = false ${confClause}
+                AND (COALESCE(assembly_constituency,'') ILIKE $2 OR COALESCE(mandal_or_municipality,'') ILIKE $2 OR COALESCE(village_or_gp,'') ILIKE $2 OR COALESCE(facility_name,'') ILIKE $2)
+              ORDER BY updated_at DESC LIMIT 15`,
+        map: (r) => ({
+          id: r.id,
+          title: [r.village_or_gp, r.mandal_or_municipality, r.assembly_constituency]
+            .filter(Boolean)
+            .join(', ') || String(r.facility_name || 'Location Profile'),
+          status: r.verification_status || 'active',
+          assemblyConstituency: r.assembly_constituency || '',
+          mandal: r.mandal_or_municipality || '',
+          village: r.village_or_gp || '',
+          category: r.category || 'constituency_location',
+          detail: [
+            r.population_count != null ? `Population: ${r.population_count}` : '',
+            r.aggregate_elector_count != null ? `Electors: ${r.aggregate_elector_count}` : '',
+            r.facility_name ? `Facility: ${r.facility_name} (${r.facility_type || ''})` : '',
+            r.remarks || '',
+          ].filter(Boolean).join(' | '),
+        }),
+      },
+    ];
+
+    for (const q of queries) {
+      const rows = await this.db
+        .query<Record<string, unknown>>(q.sql, [params.workspaceId, likePattern])
+        .catch(() => []);
+      for (const row of rows) {
+        if (
+          !params.allowConfidential &&
+          (row.is_confidential === true || row.confidentiality === 'confidential')
+        ) {
+          continue;
+        }
+        if (row.is_deleted === true || row.is_archived === true) continue;
+        if (!geoAllowed(row)) continue;
+        results.push({
+          id: `od_${String(row.id)}`,
+          collection: q.collection,
+          doc: q.map(row),
+          score: 30,
+        });
+      }
+    }
+    return results;
   }
 
   private async generateLlmAnswer(

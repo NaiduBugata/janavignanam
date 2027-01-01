@@ -857,6 +857,61 @@ export class WorkspaceController {
       modelUsed: gResult?.modelUsed || sResult?.modelUsed || 'grok-ai',
     };
   }
+  @Get('search')
+  @UseGuards(IamAuthGuard)
+  async search(
+    @Headers('authorization') authorization?: string,
+    @Query('q') q?: string,
+  ) {
+    const principal = await this.workspace.authenticate(bearer(authorization));
+    return this.workspace.globalSearch(principal, q || '');
+  }
+
+  @Get('analytics/overview')
+  @UseGuards(IamAuthGuard)
+  @RequirePermissions('analytics.view')
+  async analyticsOverview(
+    @Headers('authorization') authorization?: string,
+    @Query('assemblyConstituency') assemblyConstituency?: string,
+    @Query('mandal') mandal?: string,
+    @Query('dateFrom') dateFrom?: string,
+    @Query('dateTo') dateTo?: string,
+  ) {
+    const principal = await this.workspace.authenticate(bearer(authorization));
+    return this.workspace.analyticsOverview(principal, {
+      assemblyConstituency,
+      mandal,
+      dateFrom,
+      dateTo,
+    });
+  }
+
+  @Get('settings')
+  @UseGuards(IamAuthGuard)
+  @RequirePermissions('settings.view')
+  async getSettings(@Headers('authorization') authorization?: string) {
+    const principal = await this.workspace.authenticate(bearer(authorization));
+    return this.workspace.getOperationalSettings(principal);
+  }
+
+  @Patch('settings')
+  @UseGuards(IamAuthGuard)
+  @RequirePermissions('settings.update')
+  async updateSettings(
+    @Body()
+    body: {
+      constituencyTitle?: string;
+      officeLabel?: string;
+      defaultLanguage?: 'en' | 'te';
+      autoSyncVisitsToActivities?: boolean;
+      emailAlertsEnabled?: boolean;
+      birthdayReminderHour?: number;
+    },
+    @Headers('authorization') authorization?: string,
+  ) {
+    const principal = await this.workspace.authenticate(bearer(authorization));
+    return this.workspace.updateOperationalSettings(principal, body);
+  }
 }
 
 @Controller('api/progress')

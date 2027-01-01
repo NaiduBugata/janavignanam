@@ -8,10 +8,15 @@ import {
   Post,
   Query,
   Res,
+  UseGuards,
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { AdminFetchService } from './fetch/admin-fetch.service';
-import { AdminOnly } from '../common/decorators/admin.decorator';
+import {
+  AllowPlatformAdminToken,
+  RequirePermissions,
+} from '../iam/iam.decorators';
+import { IamAuthGuard } from '../iam/iam.guard';
 
 /**
  * Mirrors Flask `admin_bp` fetch/scheduler/health routes.
@@ -20,7 +25,9 @@ import { AdminOnly } from '../common/decorators/admin.decorator';
  * `fetch/:runId` so the literal paths win (Flask's separate rules do the same).
  */
 @Controller('api/admin')
-@AdminOnly()
+@UseGuards(IamAuthGuard)
+@AllowPlatformAdminToken()
+@RequirePermissions('admin.fetch.view')
 export class AdminController {
   private readonly logger = new Logger(AdminController.name);
 
@@ -70,6 +77,7 @@ export class AdminController {
 
   /** 202 when accepted, 409 when the Mongo lock is already held. */
   @Post('fetch/trigger')
+  @RequirePermissions('admin.fetch.trigger')
   async fetchTrigger(@Res({ passthrough: true }) res: Response) {
     try {
       const result = await this.fetch.triggerFetch({ trigger: 'manual' });
@@ -94,6 +102,7 @@ export class AdminController {
   }
 
   @Post('fetch/retry/:runId')
+  @RequirePermissions('admin.fetch.trigger')
   async fetchRetry(
     @Param('runId') runId: string,
     @Res({ passthrough: true }) res: Response,

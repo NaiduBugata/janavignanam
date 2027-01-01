@@ -8,12 +8,25 @@ import {
   Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import {
+  normalizeContactPhone,
+  parseBirthday,
+} from '../birthdays/birthdays';
 import { DatabaseService } from '../database/database.service';
+import { defaultStages } from '../workspace/progress-report';
+import {
+  generateCustomTemplateWorkbook,
+  normalizeCustomTemplateFields,
+  validateCustomRecordValues,
+  type CustomTemplateFieldDef,
+  type CustomTemplateInputField,
+} from './office-data-custom';
 import {
   getDefaultLocationHierarchy,
   getKnownDepartments,
   normalizePlaceKey,
+  recordMatchesLocationScope,
   samePlaceName,
 } from '../iam/iam-locations';
 import { hasPermission, type AuthenticatedPrincipal } from '../iam/iam.policy';
@@ -39,6 +52,7 @@ import {
   detectConflicts,
   extractFlexibleSpreadsheet,
   normalizeAndValidateRecord,
+  normalizeOfficeDate,
   parseSpreadsheetBuffer,
   safeFileName,
   sha256Buffer,
@@ -5222,5 +5236,991 @@ export class OfficeDataService implements OnModuleInit {
         ],
       )
       .catch(() => undefined);
+  }
+
+  // =========================================================================
+  // CUSTOM TEMPLATE BUILDER & DYNAMIC RECORDS
+  // =========================================================================
+
+  async listCustomTemplates(
+    principal: AuthenticatedPrincipal,
+    query: { section?: string; includeArchived?: boolean } = {},
+  ) {
+    await this.ensureReady();
+    const params: unknown[] = [principal.workspaceId];
+    const where: string[] = ['t.workspace_id = $1'];
+    if (!query.includeArchived) {
+      where.push('t.is_archived = false');
+    }
+    if (query.section) {
+      params.push(query.section);
+      where.push(`t.section = $${params.length}`);
+    }
+    const rows = await this.db.query<Record<string, unknown>>(
+      `SELECT t.*, v.fields
+       FROM mediasphere.office_data_custom_templates t
+       LEFT JOIN mediasphere.office_data_custom_template_versions v
+         ON v.template_id = t.id AND v.version_number = t.current_version
+       WHERE ${where.join(' AND ')}
+       ORDER BY t.updated_at DESC`,
+      params,
+    );
+    return {
+      items: rows.map((r) => ({
+        id: String(r.id),
+        workspaceId: String(r.workspace_id),
+        name: String(r.name),
+        description: String(r.description || ''),
+        section: String(r.section),
+        targetModule: r.target_module ? String(r.target_module) : null,
+        category: r.category ? String(r.category) : null,
+        currentVersion: Number(r.current_version || 1),
+        isArchived: Boolean(r.is_archived),
+        archivedAt: r.archived_at ? new Date(String(r.archived_at)).toISOString() : null,
+        createdBy: String(r.created_by),
+        updatedBy: r.updated_by ? String(r.updated_by) : null,
+        createdAt: new Date(String(r.created_at)).toISOString(),
+        updatedAt: new Date(String(r.updated_at)).toISOString(),
+        fields: Array.isArray(r.fields) ? (r.fields as CustomTemplateFieldDef[]) : [],
+      })),
+    };
+  }
+
+  async getCustomTemplate(
+    principal: AuthenticatedPrincipal,
+    templateId: string,
+  ) {
+    await this.ensureReady();
+    const tplRows = await this.db.query<Record<string, unknown>>(
+      `SELECT * FROM mediasphere.office_data_custom_templates WHERE workspace_id = $1 AND id = $2 LIMIT 1`,
+      [principal.workspaceId, templateId],
+    );
+    if (!tplRows.length) {
+      throw new NotFoundException('Custom template not found.');
+    }
+    const r = tplRows[0];
+    const verRows = await this.db.query<Record<string, unknown>>(
+      `SELECT * FROM mediasphere.office_data_custom_template_versions
+       WHERE workspace_id = $1 AND template_id = $2
+       ORDER BY version_number DESC`,
+      [principal.workspaceId, templateId],
+    );
+    const versions = verRows.map((v) => ({
+      id: String(v.id),
+      versionNumber: Number(v.version_number),
+      name: String(v.name),
+      description: String(v.description || ''),
+      section: String(v.section),
+      targetModule: v.target_module ? String(v.target_module) : null,
+      fields: Array.isArray(v.fields) ? (v.fields as CustomTemplateFieldDef[]) : [],
+      changeSummary: String(v.change_summary || ''),
+      createdBy: String(v.created_by),
+      createdAt: new Date(String(v.created_at)).toISOString(),
+    }));
+    const current = versions.find(
+      (v) => v.versionNumber === Number(r.current_version || 1),
+    ) || versions[0];
+    return {
+      template: {
+        id: String(r.id),
+        workspaceId: String(r.workspace_id),
+        name: String(r.name),
+        description: String(r.description || ''),
+        section: String(r.section),
+        targetModule: r.target_module ? String(r.target_module) : null,
+        category: r.category ? String(r.category) : null,
+        currentVersion: Number(r.current_version || 1),
+        isArchived: Boolean(r.is_archived),
+        createdBy: String(r.created_by),
+        updatedBy: r.updated_by ? String(r.updated_by) : null,
+        createdAt: new Date(String(r.created_at)).toISOString(),
+        updatedAt: new Date(String(r.updated_at)).toISOString(),
+        fields: current?.fields || [],
+      },
+      versions,
+    };
+  }
+
+  async createCustomTemplate(
+    principal: AuthenticatedPrincipal,
+    body: {
+      name: string;
+      description?: string;
+      section: string;
+      targetModule?: string | null;
+      category?: string | null;
+      fields: CustomTemplateInputField[];
+    },
+  ) {
+    await this.ensureReady();
+    const name = String(body.name || '').trim();
+    if (!name) throw new BadRequestException('Template name is required.');
+    const section = String(body.section || '').trim() || 'official_documents';
+    const targetModule = body.targetModule
+      ? String(body.targetModule).trim()
+      : null;
+    const fields = normalizeCustomTemplateFields(body.fields || []);
+    const templateId = randomUUID();
+    const versionId = randomUUID();
+
+    await this.db.query(
+      `INSERT INTO mediasphere.office_data_custom_templates (
+        id, workspace_id, name, description, section, target_module, category,
+        current_version, created_by, created_by_user_id, updated_by
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,1,$8,$9,$8)`,
+      [
+        templateId,
+        principal.workspaceId,
+        name.slice(0, 120),
+        String(body.description || '').trim().slice(0, 500),
+        section,
+        targetModule,
+        body.category ? String(body.category).trim() : null,
+        principal.email,
+        principal.id,
+      ],
+    );
+
+    await this.db.query(
+      `INSERT INTO mediasphere.office_data_custom_template_versions (
+        id, workspace_id, template_id, version_number, name, description, section,
+        target_module, fields, change_summary, created_by, created_by_user_id
+      ) VALUES ($1,$2,$3,1,$4,$5,$6,$7,$8::jsonb,$9,$10,$11)`,
+      [
+        versionId,
+        principal.workspaceId,
+        templateId,
+        name.slice(0, 120),
+        String(body.description || '').trim().slice(0, 500),
+        section,
+        targetModule,
+        JSON.stringify(fields),
+        'Initial template version',
+        principal.email,
+        principal.id,
+      ],
+    );
+
+    await this.recordAudit(
+      principal,
+      'custom_template.created',
+      'office_data_custom_templates',
+      templateId,
+      { name, section, targetModule, fieldCount: fields.length },
+    );
+
+    return this.getCustomTemplate(principal, templateId);
+  }
+
+  async updateCustomTemplate(
+    principal: AuthenticatedPrincipal,
+    templateId: string,
+    body: {
+      name?: string;
+      description?: string;
+      section?: string;
+      targetModule?: string | null;
+      category?: string | null;
+      fields?: CustomTemplateInputField[];
+      changeSummary?: string;
+    },
+  ) {
+    await this.ensureReady();
+    const current = await this.getCustomTemplate(principal, templateId);
+    const tpl = current.template;
+
+    const nextName =
+      body.name !== undefined ? String(body.name).trim() : tpl.name;
+    if (!nextName) throw new BadRequestException('Template name is required.');
+    const nextDesc =
+      body.description !== undefined
+        ? String(body.description).trim().slice(0, 500)
+        : tpl.description;
+    const nextSection =
+      body.section !== undefined ? String(body.section).trim() : tpl.section;
+    const nextTarget =
+      body.targetModule !== undefined
+        ? body.targetModule
+          ? String(body.targetModule).trim()
+          : null
+        : tpl.targetModule;
+    const nextCategory =
+      body.category !== undefined
+        ? body.category
+          ? String(body.category).trim()
+          : null
+        : tpl.category;
+    const nextFields =
+      body.fields !== undefined
+        ? normalizeCustomTemplateFields(body.fields)
+        : tpl.fields;
+    const nextVersion = tpl.currentVersion + 1;
+
+    await this.db.query(
+      `UPDATE mediasphere.office_data_custom_templates
+       SET name=$3, description=$4, section=$5, target_module=$6, category=$7,
+           current_version=$8, updated_by=$9, updated_at=now()
+       WHERE workspace_id=$1 AND id=$2`,
+      [
+        principal.workspaceId,
+        templateId,
+        nextName.slice(0, 120),
+        nextDesc,
+        nextSection,
+        nextTarget,
+        nextCategory,
+        nextVersion,
+        principal.email,
+      ],
+    );
+
+    await this.db.query(
+      `INSERT INTO mediasphere.office_data_custom_template_versions (
+        id, workspace_id, template_id, version_number, name, description, section,
+        target_module, fields, change_summary, created_by, created_by_user_id
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12)`,
+      [
+        randomUUID(),
+        principal.workspaceId,
+        templateId,
+        nextVersion,
+        nextName.slice(0, 120),
+        nextDesc,
+        nextSection,
+        nextTarget,
+        JSON.stringify(nextFields),
+        String(body.changeSummary || `Updated to version ${nextVersion}`).slice(
+          0,
+          300,
+        ),
+        principal.email,
+        principal.id,
+      ],
+    );
+
+    await this.recordAudit(
+      principal,
+      'custom_template.updated',
+      'office_data_custom_templates',
+      templateId,
+      { name: nextName, version: nextVersion },
+    );
+
+    return this.getCustomTemplate(principal, templateId);
+  }
+
+  async duplicateCustomTemplate(
+    principal: AuthenticatedPrincipal,
+    templateId: string,
+  ) {
+    const existing = await this.getCustomTemplate(principal, templateId);
+    const tpl = existing.template;
+    return this.createCustomTemplate(principal, {
+      name: `${tpl.name} (Copy)`,
+      description: tpl.description,
+      section: tpl.section,
+      targetModule: tpl.targetModule,
+      category: tpl.category,
+      fields: tpl.fields,
+    });
+  }
+
+  async archiveCustomTemplate(
+    principal: AuthenticatedPrincipal,
+    templateId: string,
+    archive = true,
+  ) {
+    await this.ensureReady();
+    await this.getCustomTemplate(principal, templateId);
+    await this.db.query(
+      `UPDATE mediasphere.office_data_custom_templates
+       SET is_archived=$3, archived_at=CASE WHEN $3 THEN now() ELSE NULL END,
+           updated_by=$4, updated_at=now()
+       WHERE workspace_id=$1 AND id=$2`,
+      [principal.workspaceId, templateId, archive, principal.email],
+    );
+    await this.recordAudit(
+      principal,
+      archive ? 'custom_template.archived' : 'custom_template.restored',
+      'office_data_custom_templates',
+      templateId,
+    );
+    return { id: templateId, isArchived: archive };
+  }
+
+  async downloadCustomTemplateXlsx(
+    principal: AuthenticatedPrincipal,
+    templateId: string,
+    versionNumber?: number,
+  ) {
+    const data = await this.getCustomTemplate(principal, templateId);
+    const ver = versionNumber
+      ? data.versions.find((v) => v.versionNumber === versionNumber)
+      : data.versions[0];
+    if (!ver) throw new NotFoundException('Template version not found.');
+    return generateCustomTemplateWorkbook({
+      name: ver.name,
+      description: ver.description,
+      section: ver.section,
+      versionNumber: ver.versionNumber,
+      fields: ver.fields,
+    });
+  }
+
+  async listCustomRecords(
+    principal: AuthenticatedPrincipal,
+    query: {
+      templateId?: string;
+      section?: string;
+      q?: string;
+      assemblyConstituency?: string;
+      mandalOrMunicipality?: string;
+      villageOrGp?: string;
+      includeArchived?: boolean;
+      page?: number;
+      limit?: number;
+    } = {},
+  ) {
+    await this.ensureReady();
+    const params: unknown[] = [principal.workspaceId];
+    const where: string[] = ['r.workspace_id = $1'];
+    if (!query.includeArchived) where.push('r.is_archived = false');
+    if (query.templateId) {
+      params.push(query.templateId);
+      where.push(`r.template_id = $${params.length}`);
+    }
+    if (query.section) {
+      params.push(query.section);
+      where.push(`r.section = $${params.length}`);
+    }
+    if (query.assemblyConstituency) {
+      params.push(query.assemblyConstituency);
+      where.push(`lower(COALESCE(r.assembly_constituency,'')) = lower($${params.length})`);
+    }
+    if (query.mandalOrMunicipality) {
+      params.push(query.mandalOrMunicipality);
+      where.push(`lower(COALESCE(r.mandal_or_municipality,'')) = lower($${params.length})`);
+    }
+    if (query.villageOrGp) {
+      params.push(query.villageOrGp);
+      where.push(`lower(COALESCE(r.village_or_gp,'')) = lower($${params.length})`);
+    }
+    if (!hasPermission(principal, 'office_data.confidential')) {
+      where.push('r.is_confidential = false');
+    }
+    if (query.q) {
+      params.push(`%${query.q.trim()}%`);
+      where.push(`(r.values::text ILIKE $${params.length} OR COALESCE(t.name,'') ILIKE $${params.length})`);
+    }
+
+    const rows = await this.db.query<Record<string, unknown>>(
+      `SELECT r.*, t.name AS template_name, v.fields AS version_fields
+       FROM mediasphere.office_data_custom_records r
+       JOIN mediasphere.office_data_custom_templates t ON t.id = r.template_id
+       LEFT JOIN mediasphere.office_data_custom_template_versions v
+         ON v.template_id = r.template_id AND v.version_number = r.template_version
+       WHERE ${where.join(' AND ')}
+       ORDER BY r.created_at DESC`,
+      params,
+    );
+
+    const hierarchy = getDefaultLocationHierarchy();
+    const filtered = rows.filter((r) => {
+      if (principal.locationScope.mode === 'workspace') return true;
+      return recordMatchesLocationScope(
+        principal.locationScope,
+        {
+          assemblyConstituency: r.assembly_constituency,
+          mandal: r.mandal_or_municipality,
+          village: r.village_or_gp,
+        },
+        hierarchy,
+      );
+    });
+
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(query.limit) || 25));
+    const start = (page - 1) * limit;
+    const sliced = filtered.slice(start, start + limit).map((r) => ({
+      id: String(r.id),
+      templateId: String(r.template_id),
+      templateName: String(r.template_name || ''),
+      templateVersion: Number(r.template_version || 1),
+      section: String(r.section),
+      targetModule: r.target_module ? String(r.target_module) : null,
+      canonicalRecordId: r.canonical_record_id ? String(r.canonical_record_id) : null,
+      values: (r.values || {}) as Record<string, unknown>,
+      fields: Array.isArray(r.version_fields) ? r.version_fields : [],
+      state: r.state ?? null,
+      district: r.district ?? null,
+      parliamentaryConstituency: r.parliamentary_constituency ?? null,
+      assemblyConstituency: r.assembly_constituency ?? null,
+      mandalOrMunicipality: r.mandal_or_municipality ?? null,
+      villageOrGp: r.village_or_gp ?? null,
+      wardOrSecretariat: r.ward_or_secretariat ?? null,
+      sourceDocumentId: r.source_document_id ? String(r.source_document_id) : null,
+      verificationStatus: String(r.verification_status || 'pending_verification'),
+      isConfidential: Boolean(r.is_confidential),
+      isArchived: Boolean(r.is_archived),
+      createdBy: String(r.created_by),
+      createdAt: new Date(String(r.created_at)).toISOString(),
+      updatedAt: new Date(String(r.updated_at)).toISOString(),
+    }));
+
+    return {
+      items: sliced,
+      total: filtered.length,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(filtered.length / limit)),
+    };
+  }
+
+  async createCustomRecord(
+    principal: AuthenticatedPrincipal,
+    body: {
+      templateId: string;
+      values: Record<string, unknown>;
+      state?: string;
+      district?: string;
+      parliamentaryConstituency?: string;
+      assemblyConstituency?: string;
+      mandalOrMunicipality?: string;
+      villageOrGp?: string;
+      wardOrSecretariat?: string;
+      sourceDocumentId?: string;
+      isConfidential?: boolean;
+    },
+  ) {
+    await this.ensureReady();
+    const { template } = await this.getCustomTemplate(principal, body.templateId);
+    const { values, errors } = validateCustomRecordValues(
+      template.fields,
+      body.values || {},
+    );
+    if (errors.length > 0) {
+      throw new BadRequestException(errors.join(' '));
+    }
+
+    const recordId = randomUUID();
+    let canonicalRecordId: string | null = null;
+
+    if (
+      template.targetModule &&
+      ['grievances', 'projects', 'events', 'followups', 'schedules', 'visits', 'birthdays'].includes(
+        template.targetModule,
+      )
+    ) {
+      const mapped: Record<string, unknown> = {
+        state: body.state,
+        district: body.district,
+        parliamentaryConstituency: body.parliamentaryConstituency,
+        assemblyConstituency: body.assemblyConstituency,
+        mandal: body.mandalOrMunicipality,
+        village: body.villageOrGp,
+      };
+      for (const f of template.fields) {
+        const val = values[f.fieldKey];
+        if (val !== undefined) {
+          if (f.mappedCanonicalField) {
+            mapped[f.mappedCanonicalField] = val;
+          }
+          mapped[f.label] = val;
+        }
+      }
+      const imported = await this.importToExistingModule(principal, {
+        targetModule: template.targetModule as
+          | 'grievances'
+          | 'projects'
+          | 'events'
+          | 'followups'
+          | 'schedules'
+          | 'visits'
+          | 'birthdays',
+        rows: [mapped],
+        sourceDocumentId: body.sourceDocumentId,
+        customMetadata: {
+          customTemplateId: template.id,
+          customTemplateVersion: template.currentVersion,
+          customValues: values,
+        },
+      });
+      if (imported.failed.length > 0 && imported.imported === 0 && imported.duplicates === 0) {
+        throw new BadRequestException(imported.failed[0].reason);
+      }
+      canonicalRecordId = imported.createdIds[0] || null;
+    }
+
+    await this.db.query(
+      `INSERT INTO mediasphere.office_data_custom_records (
+        id, workspace_id, template_id, template_version, section, target_module,
+        canonical_record_id, values, state, district, parliamentary_constituency,
+        assembly_constituency, mandal_or_municipality, village_or_gp, ward_or_secretariat,
+        source_document_id, is_confidential, created_by, created_by_user_id, updated_by
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$18)`,
+      [
+        recordId,
+        principal.workspaceId,
+        template.id,
+        template.currentVersion,
+        template.section,
+        template.targetModule,
+        canonicalRecordId,
+        JSON.stringify(values),
+        body.state || null,
+        body.district || null,
+        body.parliamentaryConstituency || null,
+        body.assemblyConstituency || null,
+        body.mandalOrMunicipality || null,
+        body.villageOrGp || null,
+        body.wardOrSecretariat || null,
+        body.sourceDocumentId || null,
+        Boolean(body.isConfidential),
+        principal.email,
+        principal.id,
+      ],
+    );
+
+    await this.recordAudit(
+      principal,
+      'custom_record.created',
+      'office_data_custom_records',
+      recordId,
+      {
+        templateId: template.id,
+        templateVersion: template.currentVersion,
+        canonicalRecordId,
+      },
+    );
+
+    return {
+      id: recordId,
+      templateId: template.id,
+      templateVersion: template.currentVersion,
+      canonicalRecordId,
+      values,
+    };
+  }
+
+  async updateCustomRecord(
+    principal: AuthenticatedPrincipal,
+    recordId: string,
+    body: {
+      values: Record<string, unknown>;
+      assemblyConstituency?: string | null;
+      mandalOrMunicipality?: string | null;
+      villageOrGp?: string | null;
+    },
+  ) {
+    await this.ensureReady();
+    const rows = await this.db.query<Record<string, unknown>>(
+      `SELECT r.*, v.fields AS version_fields
+       FROM mediasphere.office_data_custom_records r
+       LEFT JOIN mediasphere.office_data_custom_template_versions v
+         ON v.template_id = r.template_id AND v.version_number = r.template_version
+       WHERE r.workspace_id = $1 AND r.id = $2 LIMIT 1`,
+      [principal.workspaceId, recordId],
+    );
+    if (!rows.length) throw new NotFoundException('Custom record not found.');
+    const existing = rows[0];
+    const fields = Array.isArray(existing.version_fields)
+      ? (existing.version_fields as CustomTemplateFieldDef[])
+      : [];
+    const mergedRaw = {
+      ...((existing.values || {}) as Record<string, unknown>),
+      ...(body.values || {}),
+    };
+    const { values, errors } = validateCustomRecordValues(fields, mergedRaw);
+    if (errors.length > 0) throw new BadRequestException(errors.join(' '));
+
+    await this.db.query(
+      `UPDATE mediasphere.office_data_custom_records
+       SET values=$3::jsonb,
+           assembly_constituency=COALESCE($4, assembly_constituency),
+           mandal_or_municipality=COALESCE($5, mandal_or_municipality),
+           village_or_gp=COALESCE($6, village_or_gp),
+           updated_by=$7, updated_at=now()
+       WHERE workspace_id=$1 AND id=$2`,
+      [
+        principal.workspaceId,
+        recordId,
+        JSON.stringify(values),
+        body.assemblyConstituency ?? null,
+        body.mandalOrMunicipality ?? null,
+        body.villageOrGp ?? null,
+        principal.email,
+      ],
+    );
+    await this.recordAudit(
+      principal,
+      'custom_record.updated',
+      'office_data_custom_records',
+      recordId,
+    );
+    return { id: recordId, values };
+  }
+
+  async archiveCustomRecord(
+    principal: AuthenticatedPrincipal,
+    recordId: string,
+    archive = true,
+  ) {
+    await this.ensureReady();
+    const res = await this.db.query<Record<string, unknown>>(
+      `UPDATE mediasphere.office_data_custom_records
+       SET is_archived=$3, archived_at=CASE WHEN $3 THEN now() ELSE NULL END,
+           updated_by=$4, updated_at=now()
+       WHERE workspace_id=$1 AND id=$2 RETURNING id`,
+      [principal.workspaceId, recordId, archive, principal.email],
+    );
+    if (!res.length) throw new NotFoundException('Custom record not found.');
+    await this.recordAudit(
+      principal,
+      archive ? 'custom_record.archived' : 'custom_record.restored',
+      'office_data_custom_records',
+      recordId,
+    );
+    return { id: recordId, isArchived: archive };
+  }
+
+  // =========================================================================
+  // EXISTING MODULE IMPORTS (CANONICAL jv_records & birthday_contacts)
+  // =========================================================================
+
+  async importToExistingModule(
+    principal: AuthenticatedPrincipal,
+    body: {
+      targetModule:
+        | 'grievances'
+        | 'projects'
+        | 'events'
+        | 'followups'
+        | 'schedules'
+        | 'visits'
+        | 'birthdays';
+      rows: Array<Record<string, unknown>>;
+      sourceDocumentId?: string;
+      customMetadata?: Record<string, unknown>;
+    },
+  ): Promise<{
+    targetModule: string;
+    total: number;
+    imported: number;
+    duplicates: number;
+    conflicts: number;
+    createdIds: string[];
+    failed: Array<{ row: number; reason: string }>;
+  }> {
+    await this.ensureReady();
+    const target = body.targetModule;
+    const rows = Array.isArray(body.rows) ? body.rows : [];
+    if (!rows.length) {
+      throw new BadRequestException('No rows provided to import.');
+    }
+
+    const pick = (row: Record<string, unknown>, keys: string[]): string => {
+      for (const [k, v] of Object.entries(row)) {
+        const norm = k.toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (keys.some((want) => norm === want || norm.includes(want))) {
+          const s = String(v ?? '').trim();
+          if (s) return s;
+        }
+      }
+      return '';
+    };
+
+    const createdIds: string[] = [];
+    const failed: Array<{ row: number; reason: string }> = [];
+    let imported = 0;
+    let duplicates = 0;
+    let conflicts = 0;
+    const now = new Date().toISOString();
+
+    if (target === 'birthdays') {
+      const coll = this.db.collection('birthday_contacts');
+      const existing = await coll.find({}).toArray();
+      const seenPhones = new Set(existing.map((c) => String(c.phone || '')));
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        const name = pick(row, ['name', 'fullname', 'contactname']);
+        const phoneRaw = pick(row, ['phone', 'whatsapp', 'mobile', 'contactnumber', 'number']);
+        if (!name || !phoneRaw) {
+          failed.push({ row: i + 1, reason: 'Name and WhatsApp/phone number are required.' });
+          continue;
+        }
+        let phone = '';
+        try {
+          phone = normalizeContactPhone(phoneRaw);
+        } catch (err) {
+          failed.push({ row: i + 1, reason: err instanceof Error ? err.message : 'Invalid phone number.' });
+          continue;
+        }
+        if (seenPhones.has(phone)) {
+          duplicates += 1;
+          continue;
+        }
+        const bdayRaw = pick(row, ['birthday', 'dob', 'birthdate', 'date']);
+        let birthday = '';
+        let birthYear: number | null = null;
+        if (bdayRaw) {
+          try {
+            const parsed = parseBirthday(bdayRaw);
+            birthday = parsed.birthday;
+            birthYear = parsed.birthYear;
+          } catch (err) {
+            failed.push({ row: i + 1, reason: err instanceof Error ? err.message : 'Invalid birthday format.' });
+            continue;
+          }
+        }
+        const lang = pick(row, ['language', 'lang']).toLowerCase().startsWith('te') ? 'te' : 'en';
+        const ins = await coll.insertOne({
+          name: name.slice(0, 80),
+          phone,
+          birthday,
+          birthYear,
+          place: pick(row, ['place', 'village', 'mandal', 'constituency']).slice(0, 120),
+          designation: pick(row, ['designation', 'role', 'title']).slice(0, 120),
+          notes: pick(row, ['notes', 'remarks']).slice(0, 500),
+          language: lang,
+          createdAt: now,
+          lastWish: null,
+          lastInboundAt: null,
+          allowReplies: false,
+          role: 'user',
+          isArchived: false,
+          sourceDocumentId: body.sourceDocumentId || null,
+        });
+        seenPhones.add(phone);
+        createdIds.push(String(ins.insertedId));
+        imported += 1;
+      }
+      await this.recordAudit(principal, 'module_import.birthdays', 'birthday_contacts', undefined, {
+        imported,
+        duplicates,
+        failed: failed.length,
+        sourceDocumentId: body.sourceDocumentId || null,
+      });
+      return { targetModule: target, total: rows.length, imported, duplicates, conflicts, createdIds, failed };
+    }
+
+    const coll = this.db.collection('jv_records');
+    const existingRows = await coll
+      .find({ section: target })
+      .toArray()
+      .catch(() => []);
+    const wsExisting = existingRows.filter(
+      (r) => String(r.workspaceId || 'default') === principal.workspaceId,
+    );
+
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const title = pick(row, ['title', 'projectname', 'workname', 'subject', 'fullname', 'name', 'purpose']);
+      const fullName = pick(row, ['fullname', 'applicantname', 'beneficiaryname', 'name']) || title;
+      const village = pick(row, ['village', 'villageorgp', 'place']);
+      const mandal = pick(row, ['mandal', 'mandalormunicipality']);
+      const assemblyConstituency = pick(row, ['assemblyconstituency', 'assembly', 'constituency']);
+      const srNumber = pick(row, ['srnumber', 'serial', 'sno', 'workid', 'officialworkid']);
+      const detail = pick(row, ['detail', 'issuedetail', 'description', 'remarks', 'actiontobetaken']);
+      const place = pick(row, ['place', 'venue']) || village || mandal;
+      const visitDate = normalizeOfficeDate(pick(row, ['visitdate', 'date', 'dateofvisit', 'sanctiondate'])).value || now.slice(0, 10);
+      const visitTime = pick(row, ['visittime', 'time']);
+      const status = pick(row, ['resolutionstatus', 'projectstatus', 'status']) || 'Pending';
+
+      if (!title && !fullName) {
+        failed.push({ row: i + 1, reason: 'Title or name is required.' });
+        continue;
+      }
+
+      if (target === 'grievances') {
+        const dup = wsExisting.find(
+          (r) =>
+            (srNumber && String(r.srNumber || '').trim() === srNumber) ||
+            (String(r.fullName || '').trim().toLowerCase() === fullName.toLowerCase() &&
+              String(r.village || '').trim().toLowerCase() === village.toLowerCase() &&
+              String(r.title || '').trim().toLowerCase() === (title || fullName).toLowerCase()),
+        );
+        if (dup) {
+          duplicates += 1;
+          continue;
+        }
+      } else if (target === 'projects') {
+        const dup = wsExisting.find(
+          (r) =>
+            String(r.title || '').trim().toLowerCase() === (title || fullName).toLowerCase() &&
+            String(r.village || '').trim().toLowerCase() === village.toLowerCase(),
+        );
+        if (dup) {
+          const incomingAmount = pick(row, ['sanctionedamount', 'sanctionedamountinr', 'amount', 'estimatedcost']);
+          const existingAmount = String(dup.sanctionedAmount || '');
+          if (incomingAmount && existingAmount && incomingAmount !== existingAmount) {
+            conflicts += 1;
+            failed.push({
+              row: i + 1,
+              reason: `Financial conflict on existing project "${title}": existing=${existingAmount}, incoming=${incomingAmount}. Resolve manually without overwriting.`,
+            });
+          } else {
+            duplicates += 1;
+          }
+          continue;
+        }
+      } else if (target === 'schedules' || target === 'visits') {
+        const dup = wsExisting.find(
+          (r) =>
+            String(r.visitDate || '').slice(0, 10) === visitDate &&
+            String(r.place || '').trim().toLowerCase() === place.toLowerCase() &&
+            String(r.title || '').trim().toLowerCase() === (title || fullName).toLowerCase(),
+        );
+        if (dup) {
+          duplicates += 1;
+          continue;
+        }
+      }
+
+      const categoryVal = pick(row, ['category', 'categories', 'benefitkind', 'scheme', 'schemename']);
+      const doc: Record<string, unknown> = {
+        section: target,
+        workspaceId: principal.workspaceId,
+        title: (title || fullName).slice(0, 200),
+        detail: detail.slice(0, 2000),
+        status,
+        createdAt: now,
+        createdBy: principal.email,
+        createdByUserId: principal.id,
+        fullName: fullName.slice(0, 120),
+        srNumber: srNumber.slice(0, 40),
+        contactNumber: pick(row, ['contactnumber', 'phone', 'mobile']).slice(0, 20),
+        address: pick(row, ['address']).slice(0, 300),
+        email: pick(row, ['email']).slice(0, 120),
+        village: village.slice(0, 80),
+        mandal: mandal.slice(0, 80),
+        division: pick(row, ['division', 'district']).slice(0, 80),
+        assemblyConstituency: assemblyConstituency.slice(0, 80),
+        followUpDepartment: pick(row, ['department', 'followupdepartment', 'responsibledepartment']).slice(0, 120),
+        assignedOfficer: pick(row, ['assignedofficer', 'executingagency', 'officer']).slice(0, 120),
+        assignedOfficerPhone: pick(row, ['assignedofficerphone', 'officerphone']).slice(0, 40),
+        sanctionedAmount: pick(row, ['sanctionedamount', 'sanctionedamountinr', 'amount']),
+        expenditure: pick(row, ['expenditure', 'expenditureinr', 'spent']),
+        fundingSource: pick(row, ['fundingauthority', 'fundingsource', 'scheme']),
+        deadline: normalizeOfficeDate(pick(row, ['deadline', 'expectedcompletiondate'])).value || '',
+        place: place.slice(0, 120),
+        visitDate,
+        visitTime: visitTime.slice(0, 40),
+        categories: categoryVal ? [categoryVal] : [],
+        sourceDocumentId: body.sourceDocumentId || null,
+        extraMetadata: {
+          ...row,
+          ...(body.customMetadata || {}),
+        },
+        ...(target === 'grievances' || target === 'projects'
+          ? {
+              progressToken: randomBytes(9).toString('hex'),
+              progressStages: defaultStages(),
+              progressUpdatedAt: now,
+            }
+          : {}),
+      };
+
+      const ins = await coll.insertOne(doc);
+      wsExisting.push({ ...doc, _id: ins.insertedId });
+      createdIds.push(String(ins.insertedId));
+      imported += 1;
+    }
+
+    await this.recordAudit(principal, `module_import.${target}`, 'jv_records', undefined, {
+      imported,
+      duplicates,
+      conflicts,
+      failed: failed.length,
+      sourceDocumentId: body.sourceDocumentId || null,
+    });
+
+    return {
+      targetModule: target,
+      total: rows.length,
+      imported,
+      duplicates,
+      conflicts,
+      createdIds,
+      failed,
+    };
+  }
+
+  async getConsolidatedOverview(principal: AuthenticatedPrincipal) {
+    await this.ensureReady();
+    const ws = principal.workspaceId;
+    const [
+      locCount,
+      peopleCount,
+      welfareAgg,
+      devProjRows,
+      actCount,
+      docCount,
+      customTplCount,
+    ] = await Promise.all([
+      this.db.query<{ cnt: number }>(
+        `SELECT count(*)::int AS cnt FROM mediasphere.office_data_location_profiles WHERE workspace_id=$1 AND is_archived=false`,
+        [ws],
+      ).catch(() => [{ cnt: 0 }]),
+      this.db.query<{ cnt: number }>(
+        `SELECT count(*)::int AS cnt FROM mediasphere.office_data_people_directory WHERE workspace_id=$1 AND is_archived=false`,
+        [ws],
+      ).catch(() => [{ cnt: 0 }]),
+      this.db.query<{
+        cnt: number;
+        beneficiaries: string;
+        sanctioned: string;
+        released: string;
+        expenditure: string;
+      }>(
+        `SELECT count(*)::int AS cnt,
+                COALESCE(SUM(aggregate_beneficiary_count), 0)::text AS beneficiaries,
+                COALESCE(SUM(sanctioned_amount_inr), 0)::text AS sanctioned,
+                COALESCE(SUM(released_amount_inr), 0)::text AS released,
+                COALESCE(SUM(expenditure_amount_inr), 0)::text AS expenditure
+         FROM mediasphere.office_data_welfare_financials
+         WHERE workspace_id=$1 AND is_archived=false`,
+        [ws],
+      ).catch(() => [{ cnt: 0, beneficiaries: '0', sanctioned: '0', released: '0', expenditure: '0' }]),
+      this.db.query<{
+        cnt: number;
+        sanctioned: string;
+        expenditure: string;
+      }>(
+        `SELECT count(*)::int AS cnt,
+                COALESCE(SUM(sanctioned_amount_inr), 0)::text AS sanctioned,
+                COALESCE(SUM(expenditure_inr), 0)::text AS expenditure
+         FROM mediasphere.office_data_development_projects
+         WHERE workspace_id=$1 AND is_archived=false`,
+        [ws],
+      ).catch(() => [{ cnt: 0, sanctioned: '0', expenditure: '0' }]),
+      this.db.query<{ cnt: number }>(
+        `SELECT count(*)::int AS cnt FROM mediasphere.office_data_activities WHERE workspace_id=$1 AND is_archived=false`,
+        [ws],
+      ).catch(() => [{ cnt: 0 }]),
+      this.db.query<{ cnt: number }>(
+        `SELECT count(*)::int AS cnt FROM mediasphere.office_data_source_documents WHERE workspace_id=$1 AND COALESCE(is_deleted,false)=false AND is_archived=false`,
+        [ws],
+      ).catch(() => [{ cnt: 0 }]),
+      this.db.query<{ cnt: number }>(
+        `SELECT count(*)::int AS cnt FROM mediasphere.office_data_custom_templates WHERE workspace_id=$1 AND is_archived=false`,
+        [ws],
+      ).catch(() => [{ cnt: 0 }]),
+    ]);
+
+    return {
+      locationProfiles: Number(locCount[0]?.cnt || 0),
+      representativesAndOfficials: Number(peopleCount[0]?.cnt || 0),
+      welfareRecords: Number(welfareAgg[0]?.cnt || 0),
+      welfareBeneficiaries: Number(welfareAgg[0]?.beneficiaries || 0),
+      welfareSanctionedInr: Number(welfareAgg[0]?.sanctioned || 0),
+      welfareReleasedInr: Number(welfareAgg[0]?.released || 0),
+      welfareExpenditureInr: Number(welfareAgg[0]?.expenditure || 0),
+      developmentProjects: Number(devProjRows[0]?.cnt || 0),
+      projectsSanctionedInr: Number(devProjRows[0]?.sanctioned || 0),
+      projectsExpenditureInr: Number(devProjRows[0]?.expenditure || 0),
+      officeActivities: Number(actCount[0]?.cnt || 0),
+      activeDocuments: Number(docCount[0]?.cnt || 0),
+      customTemplates: Number(customTplCount[0]?.cnt || 0),
+    };
   }
 }

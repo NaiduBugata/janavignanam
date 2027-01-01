@@ -216,6 +216,16 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
   let rag: RagService;
   let legacyMpId: string;
   let legacyPaId: string;
+  let legacyOperatorId: string;
+
+  async function loginAsAdmin() {
+    const adminLogin = await iam.loginPlatformAdmin(
+      'admin@janavignanam.org',
+      'jest-test',
+    );
+    const admin = await iam.authenticateToken(adminLogin.token);
+    return { adminLogin, admin };
+  }
 
   async function createAndOnboard(
     actor: AuthenticatedPrincipal,
@@ -289,55 +299,94 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
       createdAt: new Date().toISOString(),
     });
     legacyPaId = paIns.insertedId;
+
+    const opIns = await db.collection('jv_users').insertOne({
+      email: 'mpoffice@gmail.com',
+      name: 'Office Data Operator',
+      passwordHash: hashPassword('Password123!'),
+      role: 'office_data_operator',
+      workspaceId: 'default',
+      createdAt: new Date().toISOString(),
+    });
+    legacyOperatorId = opIns.insertedId;
   });
 
   afterAll(() => {
     process.env = prevEnv;
   });
 
-  it('preserves existing legacy MP and PA logins without forcing temporary onboarding', async () => {
+  it('preserves existing legacy MP login, enables platform Admin IAM login, and safely retires legacy staff accounts without deleting records', async () => {
     const mpLogin = await iam.login('mp@example.com', 'Password123!');
     expect(mpLogin.onboardingRequired).toBeUndefined();
     expect(mpLogin.user.role).toBe('mp');
     expect(mpLogin.user.workspaceId).toBe('default');
     expect(mpLogin.user.isProtectedOwner).toBe(true);
-    expect(mpLogin.user.effectivePermissions).toContain('iam.users.create');
+    expect(mpLogin.user.effectivePermissions).toContain('office_data.upload');
+    expect(mpLogin.user.effectivePermissions).toContain('birthdays.view');
     expect(mpLogin.user.effectivePermissions).toContain(
       'schedule.share_whatsapp',
     );
+    expect(mpLogin.user.effectivePermissions).not.toContain('iam.users.create');
 
-    const paLogin = await iam.login('pa@example.com', 'Password123!');
-    expect(paLogin.onboardingRequired).toBeUndefined();
-    expect(paLogin.user.role).toBe('pa');
-    expect(paLogin.user.effectivePermissions).toContain('schedule.view');
-    expect(paLogin.user.effectivePermissions).not.toContain('iam.users.view');
+    const { adminLogin, admin } = await loginAsAdmin();
+    expect(adminLogin.user.role).toBe('superadmin');
+    expect(admin.isSuperAdmin).toBe(true);
+    expect(admin.effectivePermissions).toContain('iam.users.create');
+    expect(admin.effectivePermissions).toContain('admin.desk.manage');
+
+    await expect(
+      iam.login('pa@example.com', 'Password123!'),
+    ).rejects.toThrow(UnauthorizedException);
+    await expect(
+      iam.login('mpoffice@gmail.com', 'Password123!'),
+    ).rejects.toThrow(UnauthorizedException);
+
+    const retired = await iam.retireLegacyAccounts();
+    expect(retired.deactivatedCount).toBeGreaterThanOrEqual(2);
+    const paRow = await db.collection('jv_users').findOne({ _id: legacyPaId });
+    const opRow = await db
+      .collection('jv_users')
+      .findOne({ _id: legacyOperatorId });
+    expect(paRow?.status).toBe('inactive');
+    expect(opRow?.status).toBe('inactive');
   });
 
-  it('automatically generates 16+ char temp passwords, hashes them cleanly, and sends the exact welcome email', async () => {
-    const mpLogin = await iam.login('mp@example.com', 'Password123!');
-    const mp = await iam.authenticateToken(mpLogin.token);
+  it('automatically generates 16+ char temp passwords, hashes them cleanly, rejects retired roles, and sends the exact welcome email', async () => {
+    const { admin } = await loginAsAdmin();
     const emailer = createEmailMock();
 
+    await expect(
+      iam.createUser(
+        admin,
+        {
+          name: 'Blocked PA',
+          email: 'blocked-pa@example.com',
+          role: 'pa',
+        },
+        emailer.fetchMock,
+      ),
+    ).rejects.toThrow(BadRequestException);
+
     const pa1Res = await iam.createUser(
-      mp,
+      admin,
       {
         name: 'Kiran Kumar',
         email: 'pa1@example.com',
-        designation: 'Personal Assistant',
-        role: 'pa',
+        designation: 'MP Office Coordinator',
+        role: 'mp',
         idempotencyKey: 'create-pa1-key',
       },
       emailer.fetchMock,
     );
 
-    // Multiple PAs supported & duplicate double-click idempotent
+    // Duplicate double-click idempotent & multiple MP accounts supported
     const pa1Retry = await iam.createUser(
-      mp,
+      admin,
       {
         name: 'Kiran Kumar',
         email: 'pa1@example.com',
-        designation: 'Personal Assistant',
-        role: 'pa',
+        designation: 'MP Office Coordinator',
+        role: 'mp',
         idempotencyKey: 'create-pa1-key',
       },
       emailer.fetchMock,
@@ -346,11 +395,11 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     expect(emailer.sent).toHaveLength(1);
 
     await iam.createUser(
-      mp,
+      admin,
       {
-        name: 'Second PA',
+        name: 'Second MP User',
         email: 'pa2@example.com',
-        role: 'pa',
+        role: 'mp',
       },
       emailer.fetchMock,
     );
@@ -366,8 +415,8 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     );
     expect(mail.text).toContain('Your login details are:');
     expect(mail.text).toContain('Full Name: Kiran Kumar');
-    expect(mail.text).toContain('Designation: Personal Assistant');
-    expect(mail.text).toContain('Assigned Role: Personal Assistant');
+    expect(mail.text).toContain('Designation: MP Office Coordinator');
+    expect(mail.text).toContain('Assigned Role: MP');
     expect(mail.text).toContain('Login Email: pa1@example.com');
     expect(mail.text).toContain(
       'Your temporary password is valid for 24 hours.',
@@ -391,12 +440,12 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     expect(storedPa1.mustChangePassword).toBe(true);
     expect(storedPa1.credentialDeliveryStatus).toBe('submitted');
 
-    const logs = await iam.listAuditLogs(mp, { limit: 50 });
+    const logs = await iam.listAuditLogs(admin, { limit: 50 });
     expect(JSON.stringify(logs.items)).not.toContain(extractedTemp);
 
     // Delivery status tracking confirms 'submitted' -> 'delivered' only via Resend tracking check
     const tracked = await iam.checkEmailDeliveryStatus(
-      mp,
+      admin,
       pa1Res.user.id,
       emailer.fetchMock,
     );
@@ -405,24 +454,23 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     // Duplicate email rejected cleanly
     await expect(
       iam.createUser(
-        mp,
-        { name: 'Dup PA', email: 'PA1@example.com', role: 'pa' },
+        admin,
+        { name: 'Dup MP', email: 'PA1@example.com', role: 'mp' },
         emailer.fetchMock,
       ),
     ).rejects.toThrow(ConflictException);
   });
 
   it('keeps created user intact and marks delivery failed when email provider fails', async () => {
-    const mpLogin = await iam.login('mp@example.com', 'Password123!');
-    const mp = await iam.authenticateToken(mpLogin.token);
+    const { admin } = await loginAsAdmin();
     const failingEmailer = createEmailMock({ fail: true });
 
     const res = await iam.createUser(
-      mp,
+      admin,
       {
         name: 'Outage Staff',
         email: 'outage@example.com',
-        role: 'constituency_officer',
+        role: 'mp',
       },
       failingEmailer.fetchMock,
     );
@@ -431,7 +479,7 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     expect(res.emailDelivery.message).toBe(
       'User account created successfully, but credential email delivery failed. Please use Resend Credentials.',
     );
-    const fetched = await iam.getUserById(mp, res.user.id);
+    const fetched = await iam.getUserById(admin, res.user.id);
     expect(fetched.email).toBe('outage@example.com');
   });
 
@@ -476,16 +524,15 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     await app.init();
 
     try {
-      const mpLogin = await iam.login('mp@example.com', 'Password123!');
-      const mp = await iam.authenticateToken(mpLogin.token);
+      const { admin } = await loginAsAdmin();
       const emailer = createEmailMock();
 
       await iam.createUser(
-        mp,
+        admin,
         {
-          name: 'Schedule PA',
+          name: 'Schedule Scoped MP',
           email: 'sched-onboard@example.com',
-          role: 'pa',
+          role: 'mp',
           permissionDenials: ['grievances.view', 'dashboard.view'],
         },
         emailer.fetchMock,
@@ -606,16 +653,15 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
   });
 
   it('handles Resend Credentials, invalidates previous temp passwords, rejects expired temp passwords, and locks concurrent resend vs password change', async () => {
-    const mpLogin = await iam.login('mp@example.com', 'Password123!');
-    const mp = await iam.authenticateToken(mpLogin.token);
+    const { admin } = await loginAsAdmin();
     const emailer = createEmailMock();
 
     const created = await iam.createUser(
-      mp,
+      admin,
       {
         name: 'Resend Staff',
         email: 'resend-staff@example.com',
-        role: 'viewer',
+        role: 'mp',
         permissionGrants: ['schedule.view'],
       },
       emailer.fetchMock,
@@ -624,7 +670,7 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
 
     // Resend credentials generates a new temp password and invalidates the old one
     const resent = await iam.resendCredentials(
-      mp,
+      admin,
       created.user.id,
       emailer.fetchMock,
     );
@@ -648,12 +694,12 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
         newPassword: newPerm,
         confirmPassword: newPerm,
       }),
-      iam.resendCredentials(mp, created.user.id, emailer.fetchMock),
+      iam.resendCredentials(admin, created.user.id, emailer.fetchMock),
     ]);
     expect(changeRes.status).toBe('fulfilled');
     expect(resendRes.status).toBe('rejected');
     // Because changePassword ran first in user lock, resendCredentials saw onboardingCompleted=true and refused!
-    const refreshed = await iam.getUserById(mp, created.user.id);
+    const refreshed = await iam.getUserById(admin, created.user.id);
     expect(refreshed.mustChangePassword).toBe(false);
     expect(refreshed.onboardingCompleted).toBe(true);
     const finalLogin = await iam.login('resend-staff@example.com', newPerm);
@@ -661,16 +707,16 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
 
     // Resend credentials after onboarding completed rejects cleanly
     await expect(
-      iam.resendCredentials(mp, created.user.id, emailer.fetchMock),
+      iam.resendCredentials(admin, created.user.id, emailer.fetchMock),
     ).rejects.toThrow(BadRequestException);
 
     // Expired temporary password rejected on login and audited
     const expUser = await iam.createUser(
-      mp,
+      admin,
       {
         name: 'Expired Temp',
         email: 'expired-temp@example.com',
-        role: 'viewer',
+        role: 'mp',
       },
       emailer.fetchMock,
     );
@@ -692,7 +738,7 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     ).rejects.toThrow(UnauthorizedException);
 
     // Audit log contains required lifecycle actions with zero plaintext leaks
-    const logs = await iam.listAuditLogs(mp, { limit: 100 });
+    const logs = await iam.listAuditLogs(admin, { limit: 100 });
     const actions = logs.items.map((l) => l.action);
     expect(actions).toContain('USER_CREATED');
     expect(actions).toContain('TEMPORARY_CREDENTIAL_GENERATED');
@@ -711,15 +757,20 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
   it('enforces Schedule-only access, WhatsApp separation, privilege escalation protection, workspace isolation, and location/dept/ownership scopes after onboarding', async () => {
     const mpLogin = await iam.login('mp@example.com', 'Password123!');
     const mp = await iam.authenticateToken(mpLogin.token);
+    const { admin } = await loginAsAdmin();
 
-    // Schedule-only viewer onboarded properly
+    // Scoped account onboarded with Schedule access only (grievances & WhatsApp share denied)
     const schedUser = await createAndOnboard(
-      mp,
+      admin,
       {
         name: 'Schedule Viewer',
         email: 'sched-view@example.com',
-        role: 'viewer',
-        permissionGrants: ['schedule.view'],
+        role: 'mp',
+        permissionDenials: [
+          'grievances.view',
+          'dashboard.view',
+          'schedule.share_whatsapp',
+        ],
       },
       'PalnaduOfficeVault!2026',
     );
@@ -737,18 +788,20 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
 
     // Delegated admin privilege escalation & self-modification blocked
     const delAdmin = await createAndOnboard(
-      mp,
+      admin,
       {
         name: 'Delegated Admin',
         email: 'delegated@example.com',
-        role: 'viewer',
+        role: 'mp',
         permissionGrants: [
           'iam.overview.view',
           'iam.users.view',
           'iam.users.create',
           'iam.users.update',
+          'iam.users.reset_password',
           'iam.permissions.manage',
         ],
+        permissionDenials: ['grievances.confidential'],
       },
       'ExecutiveGovernanceKey!2026',
     );
@@ -775,9 +828,9 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
       iamManaged: true,
       createdAt: new Date().toISOString(),
     });
-    await expect(iam.resetUserPassword(mp, mpBIns.insertedId)).rejects.toThrow(
-      NotFoundException,
-    );
+    await expect(
+      iam.resetUserPassword(delAdmin.principal, mpBIns.insertedId),
+    ).rejects.toThrow(NotFoundException);
 
     const mpBPrincipal = await iam.authenticateToken(
       (await iam.login('mpb@example.com', 'Password123!')).token,
@@ -820,11 +873,11 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
       mp,
     );
     const nrtOfficer = await createAndOnboard(
-      mp,
+      admin,
       {
         name: 'NRT Officer',
         email: 'nrt-officer@example.com',
-        role: 'constituency_officer',
+        role: 'mp',
         permissionGrants: ['rag.query'],
         locationScope: {
           mode: 'constituencies',
@@ -875,38 +928,36 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
   });
 
   it('rejects suspended accounts and revoked sessions immediately', async () => {
-    const mpLogin = await iam.login('mp@example.com', 'Password123!');
-    const mp = await iam.authenticateToken(mpLogin.token);
+    const { admin } = await loginAsAdmin();
     const emailer = createEmailMock();
 
     const created = await iam.createUser(
-      mp,
+      admin,
       {
         name: 'Suspend Target',
         email: 'suspend-target@example.com',
-        role: 'pa',
+        role: 'mp',
       },
       emailer.fetchMock,
     );
     const temp = extractTempPasswordFromEmail(emailer.sent[0].text);
 
-    await iam.suspendUser(mp, created.user.id);
+    await iam.suspendUser(admin, created.user.id);
     await expect(iam.login('suspend-target@example.com', temp)).rejects.toThrow(
       UnauthorizedException,
     );
   });
 
   it('persists permission deduplication, location hierarchy checks, and role updates across restarts', async () => {
-    const mpLogin = await iam.login('mp@example.com', 'Password123!');
-    const mp = await iam.authenticateToken(mpLogin.token);
+    const { admin } = await loginAsAdmin();
     const emailer = createEmailMock();
 
     const created = await iam.createUser(
-      mp,
+      admin,
       {
         name: 'Persist Officer',
         email: 'persist-officer@example.com',
-        role: 'viewer',
+        role: 'mp',
         permissionGrants: [
           'grievances.view',
           'grievances.view',
@@ -928,7 +979,7 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
 
     // Rejects mismatched parent/child location hierarchy cleanly
     await expect(
-      iam.updateUserLocations(mp, created.user.id, {
+      iam.updateUserLocations(admin, created.user.id, {
         locationScope: {
           mode: 'mandals',
           constituencies: ['Narasaraopet'],
@@ -939,11 +990,15 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     ).rejects.toThrow(BadRequestException);
 
     // Preserves explicit denials alongside new grants
-    const updatedPerms = await iam.updateUserPermissions(mp, created.user.id, {
-      role: 'pa',
-      permissionGrants: ['news.view', 'news.view'],
-      permissionDenials: ['dashboard.view'],
-    });
+    const updatedPerms = await iam.updateUserPermissions(
+      admin,
+      created.user.id,
+      {
+        role: 'mp',
+        permissionGrants: ['news.view', 'news.view'],
+        permissionDenials: ['dashboard.view'],
+      },
+    );
     expect(updatedPerms.permissionGrants).toEqual(['news.view']);
     expect(updatedPerms.permissionDenials).toEqual(['dashboard.view']);
     expect(updatedPerms.effectivePermissions).toContain('news.view');
@@ -951,7 +1006,7 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
 
     // Simulates backend restart with a fresh IamService instance against same DB store
     const restartedIam = new IamService(db, config);
-    const persisted = await restartedIam.getUserById(mp, created.user.id);
+    const persisted = await restartedIam.getUserById(admin, created.user.id);
     expect(persisted.effectivePermissions).toContain('news.view');
     expect(persisted.effectivePermissions).not.toContain('dashboard.view');
     expect(persisted.locationScope.mandals).toEqual(['Savalyapuram']);
@@ -963,15 +1018,14 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
 
     const prevRecipients = process.env.REPORT_RECIPIENTS;
     process.env.REPORT_RECIPIENTS = 'news-only-digest@gmail.com';
-    const mpLogin = await iam.login('mp@example.com', 'Password123!');
-    const mp = await iam.authenticateToken(mpLogin.token);
+    const { admin } = await loginAsAdmin();
     const emailer = createEmailMock();
     await iam.createUser(
-      mp,
+      admin,
       {
         name: 'Isolated Recipient',
         email: 'staff-isolated@gmail.com',
-        role: 'viewer',
+        role: 'mp',
       },
       emailer.fetchMock,
     );
@@ -1061,7 +1115,7 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     expect(classifiedAgg.message).toContain('ETIMEDOUT');
   });
 
-  it('delivers single-use WhatsApp activation links, enforces number/consent/uniqueness, handles 24h window & template status, tracks webhooks, recovers failed PA, and activates password securely', async () => {
+  it('delivers single-use WhatsApp activation links, enforces number/consent/uniqueness, handles 24h window & template status, tracks webhooks, recovers failed MP user, and activates password securely', async () => {
     process.env.IAM_CREDENTIAL_DELIVERY_CHANNEL = 'whatsapp';
     process.env.WHATSAPP_ENABLED = 'true';
     process.env.WHATSAPP_ACCESS_TOKEN = 'test-meta-token';
@@ -1070,27 +1124,26 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     process.env.WHATSAPP_IAM_TEMPLATE_NAME = 'jv_iam_account_activation';
     process.env.WHATSAPP_IAM_TEMPLATE_LANGUAGE = 'en';
 
-    const mpLogin = await iam.login('mp@example.com', 'Password123!');
-    const mp = await iam.authenticateToken(mpLogin.token);
+    const { admin } = await loginAsAdmin();
 
     // 1. Validation & consent checks
     await expect(
-      iam.createUser(mp, {
+      iam.createUser(admin, {
         name: 'Bad Phone',
         email: 'badphone@example.com',
         whatsappNumber: '12345',
         whatsappOwnershipConfirmed: true,
-        role: 'pa',
+        role: 'mp',
       }),
     ).rejects.toThrow(BadRequestException);
 
     await expect(
-      iam.createUser(mp, {
+      iam.createUser(admin, {
         name: 'No Consent',
         email: 'noconsent@example.com',
         whatsappNumber: '9876543210',
         whatsappOwnershipConfirmed: false,
-        role: 'pa',
+        role: 'mp',
       }),
     ).rejects.toThrow(BadRequestException);
 
@@ -1117,13 +1170,13 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     };
 
     const pendingUserRes = await iam.createUser(
-      mp,
+      admin,
       {
-        name: 'Pending Template PA',
+        name: 'Pending Template MP User',
         email: 'pending-wa-pa@example.com',
         whatsappNumber: '9876543210',
         whatsappOwnershipConfirmed: true,
-        role: 'pa',
+        role: 'mp',
         permissionDenials: ['grievances.view'],
       },
       pendingTemplateFetch,
@@ -1139,13 +1192,13 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     // 3. Duplicate WhatsApp number rejected across accounts (even with +91 prefix variants)
     await expect(
       iam.createUser(
-        mp,
+        admin,
         {
           name: 'Dup WhatsApp',
           email: 'dup-wa@example.com',
           whatsappNumber: '+91 9876543210',
           whatsappOwnershipConfirmed: true,
-          role: 'viewer',
+          role: 'mp',
         },
         pendingTemplateFetch,
       ),
@@ -1211,7 +1264,7 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     };
 
     const resendOpenRes = await iam.resendCredentials(
-      mp,
+      admin,
       pendingUserRes.user.id,
       openWindowFetch,
     );
@@ -1288,7 +1341,7 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
       template_status: null,
       raw_change: {},
     });
-    const afterWebhook = await iam.getUserById(mp, pendingUserRes.user.id);
+    const afterWebhook = await iam.getUserById(admin, pendingUserRes.user.id);
     expect(afterWebhook.whatsappDeliveryStatus).toBe('delivered');
 
     // 6. Closed 24h window + APPROVED template sends jv_iam_account_activation and invalidates previous token
@@ -1342,13 +1395,13 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     };
 
     const closedUserRes = await iam.createUser(
-      mp,
+      admin,
       {
         name: 'Closed Window Officer',
         email: 'closed-wa-officer@example.com',
         whatsappNumber: '+91 9123456789',
         whatsappOwnershipConfirmed: true,
-        role: 'pa',
+        role: 'mp',
         permissionDenials: ['grievances.view', 'dashboard.view'],
       },
       approvedFetch,
@@ -1363,7 +1416,7 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     // Ensure raw token is never exposed in API response, DB user doc, or audit logs
     const secondToken = tplMsg.buttonToken!;
     expect(JSON.stringify(closedUserRes)).not.toContain(secondToken);
-    const waAudits = await iam.listAuditLogs(mp, { limit: 50 });
+    const waAudits = await iam.listAuditLogs(admin, { limit: 50 });
     expect(JSON.stringify(waAudits.items)).not.toContain(secondToken);
 
     // 7. Verify & complete single-use activation, then confirm replay fails & login works with assigned permissions
@@ -1405,18 +1458,18 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
       confirmPassword: 'ConstituencyVault#2026!',
     });
     await expect(
-      iam.resendCredentials(mp, pendingUserRes.user.id, approvedFetch),
+      iam.resendCredentials(admin, pendingUserRes.user.id, approvedFetch),
     ).rejects.toThrow(BadRequestException);
 
     // 8. Existing failed email account recovery: Edit adds WhatsApp number while preserving role/permissions -> Resend via WhatsApp succeeds
     process.env.IAM_CREDENTIAL_DELIVERY_CHANNEL = 'email';
     const failEmailer = createEmailMock({ fail: true });
     const legacyFailed = await iam.createUser(
-      mp,
+      admin,
       {
-        name: 'Legacy Failed PA',
+        name: 'Legacy Failed MP User',
         email: 'legacy-failed@example.com',
-        role: 'pa',
+        role: 'mp',
         permissionDenials: ['events.view'],
       },
       failEmailer.fetchMock,
@@ -1424,7 +1477,7 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     expect(legacyFailed.user.credentialDeliveryStatus).toBe('failed');
     process.env.IAM_CREDENTIAL_DELIVERY_CHANNEL = 'whatsapp';
 
-    const edited = await iam.updateUser(mp, legacyFailed.user.id, {
+    const edited = await iam.updateUser(admin, legacyFailed.user.id, {
       whatsappNumber: '9988776655',
       whatsappOwnershipConfirmed: true,
     });
@@ -1433,7 +1486,7 @@ describe('Enterprise IAM Module & Onboarding — Security & Regression Tests', (
     expect(edited.effectivePermissions).not.toContain('events.view');
 
     const recovered = await iam.resendCredentials(
-      mp,
+      admin,
       legacyFailed.user.id,
       approvedFetch,
     );

@@ -1,6 +1,10 @@
-import { Body, Controller, Delete, Get, Param, Put } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Put, UseGuards } from '@nestjs/common';
 import { IsBoolean, IsString, MaxLength } from 'class-validator';
-import { AdminOnly } from '../../common/decorators/admin.decorator';
+import {
+  AllowPlatformAdminToken,
+  RequirePermissions,
+} from '../../iam/iam.decorators';
+import { IamAuthGuard } from '../../iam/iam.guard';
 import { AdminDeskService, MP_NAME } from './admin-desk.service';
 
 export class GrantMpDto {
@@ -15,7 +19,9 @@ export class DemoDataDto {
 }
 
 @Controller('api/admin/desk')
-@AdminOnly()
+@UseGuards(IamAuthGuard)
+@AllowPlatformAdminToken()
+@RequirePermissions('admin.desk.manage')
 export class AdminDeskController {
   constructor(private readonly desk: AdminDeskService) {}
 

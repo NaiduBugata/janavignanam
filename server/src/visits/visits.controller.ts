@@ -11,12 +11,17 @@ import {
   Query,
   Res,
   UploadedFile,
+  UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { IsOptional, IsString, MaxLength } from 'class-validator';
-import { AdminOnly } from '../common/decorators/admin.decorator';
+import {
+  AllowPlatformAdminToken,
+  RequireAnyPermission,
+} from '../iam/iam.decorators';
+import { IamAuthGuard } from '../iam/iam.guard';
 import {
   VisitsService,
   maxUploadBytes,
@@ -79,7 +84,9 @@ export class VisitsController {
   }
 
   @Get('admin/visits')
-  @AdminOnly()
+  @UseGuards(IamAuthGuard)
+  @AllowPlatformAdminToken()
+  @RequireAnyPermission('visits.view', 'schedule.view')
   async adminList() {
     return { visits: await this.visits.listAdmin() };
   }
@@ -123,7 +130,9 @@ export class VisitsController {
   }
 
   @Post('admin/visits/import')
-  @AdminOnly()
+  @UseGuards(IamAuthGuard)
+  @AllowPlatformAdminToken()
+  @RequireAnyPermission('visits.import', 'schedule.create', 'office_data.upload')
   @UseInterceptors(
     FileInterceptor('file', {
       limits: { fileSize: maxUploadBytes(), files: 1 },
@@ -134,7 +143,9 @@ export class VisitsController {
   }
 
   @Post('admin/visits')
-  @AdminOnly()
+  @UseGuards(IamAuthGuard)
+  @AllowPlatformAdminToken()
+  @RequireAnyPermission('visits.create', 'schedule.create')
   @UseInterceptors(
     FileInterceptor('file', {
       limits: { fileSize: maxUploadBytes(), files: 1 },
@@ -148,7 +159,9 @@ export class VisitsController {
   }
 
   @Delete('admin/visits/:id')
-  @AdminOnly()
+  @UseGuards(IamAuthGuard)
+  @AllowPlatformAdminToken()
+  @RequireAnyPermission('visits.delete', 'events.delete')
   @HttpCode(HttpStatus.OK)
   async remove(@Param('id') id: string) {
     await this.visits.remove(id);

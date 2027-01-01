@@ -42,6 +42,8 @@ export interface BirthdayContact {
   allowReplies: boolean;
   /** superadmin receives every alert. mp asks from the menu. admin is answered. user is one-way. */
   role: 'superadmin' | 'admin' | 'mp' | 'user';
+  isArchived?: boolean;
+  archivedAt?: string | null;
 }
 
 /** WhatsApp accepts free text only within 24 hours of the person's last message; otherwise a template is needed. */

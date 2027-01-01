@@ -52,6 +52,7 @@ import {
   type GrievanceExtractedData,
   type GrokScanResult,
 } from './grok-scanner.service';
+import { AdminAuthService } from '../admin/auth/admin-auth.service';
 import { IamService } from '../iam/iam.service';
 import {
   authorizeRecordAccess,
@@ -270,6 +271,7 @@ export class WorkspaceService {
       config,
     ),
     @Optional() private readonly iam?: IamService,
+    @Optional() private readonly adminAuth?: AdminAuthService,
   ) {}
 
   async register(
@@ -305,7 +307,17 @@ export class WorkspaceService {
     userAgent = '',
   ): Promise<{ token: string; user: WorkspaceUser }> {
     if (this.iam) {
-      return this.iam.login(email, password, userAgent);
+      try {
+        return await this.iam.login(email, password, userAgent);
+      } catch (err) {
+        if (
+          err instanceof UnauthorizedException &&
+          this.adminAuth?.verifyCredentials(email, password)
+        ) {
+          return this.iam.loginPlatformAdmin(email, userAgent);
+        }
+        throw err;
+      }
     }
     await this.ready();
     const normalized = email.trim().toLowerCase();
@@ -1478,6 +1490,18 @@ export class WorkspaceService {
     database_ok: boolean;
     database: string;
     engine: 'postgresql';
+    metrics?: {
+      totalGrievances: number;
+      pendingGrievances: number;
+      resolvedGrievances: number;
+      activeProjects: number;
+      completedProjects: number;
+      upcomingProgrammes: number;
+      pendingFollowups: number;
+      officeDocuments: number;
+      birthdayContacts: number;
+      birthdaysToday: number;
+    };
   }> {
     await this.ready();
 
@@ -1492,12 +1516,14 @@ export class WorkspaceService {
         : rows.filter((row) => !isDemoDoc(row));
       const hierarchy = getDefaultLocationHierarchy();
       const counts = {} as Record<WorkspaceSection, number>;
+      const scopedBySection = new Map<WorkspaceSection, Array<Record<string, unknown>>>();
       let open = 0;
 
       for (const s of WORKSPACE_SECTIONS) {
         const perms = sectionPerms(s);
         if (!hasPermission(principal, perms.view)) {
           counts[s] = 0;
+          scopedBySection.set(s, []);
           continue;
         }
         const secRows = visible.filter((row) => {
@@ -1519,6 +1545,7 @@ export class WorkspaceService {
           }).allowed;
         });
         counts[s] = secRows.length;
+        scopedBySection.set(s, secRows);
         for (const r of secRows) {
           const st = String(r.status || '');
           if (st === 'Open' || st === 'Pending' || st === 'In progress') {
@@ -1527,12 +1554,74 @@ export class WorkspaceService {
         }
       }
 
+      const grievancesList = scopedBySection.get('grievances') || [];
+      const totalGrievances = grievancesList.length;
+      const resolvedGrievances = grievancesList.filter((r) => {
+        const st = String(r.status || '').toLowerCase();
+        return st === 'resolved' || st === 'completed' || st === 'closed';
+      }).length;
+      const pendingGrievances = totalGrievances - resolvedGrievances;
+
+      const projectsList = scopedBySection.get('projects') || [];
+      const completedProjects = projectsList.filter((r) => {
+        const st = String(r.status || '').toLowerCase();
+        return st === 'resolved' || st === 'completed' || st === 'closed';
+      }).length;
+      const activeProjects = projectsList.length - completedProjects;
+
+      const todayIst = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+      }).format(new Date());
+      const scheduleAndVisits = [
+        ...(scopedBySection.get('schedules') || []),
+        ...(scopedBySection.get('visits') || []),
+      ];
+      const upcomingProgrammes = scheduleAndVisits.filter((r) => {
+        const d = String(r.visitDate || r.date || '').slice(0, 10);
+        return Boolean(d) && d >= todayIst;
+      }).length;
+
+      const followupsList = scopedBySection.get('followups') || [];
+      const pendingFollowups = followupsList.filter((r) => {
+        const st = String(r.status || '').toLowerCase();
+        return st !== 'resolved' && st !== 'completed' && st !== 'closed';
+      }).length;
+
       const news = hasPermission(principal, 'news.view')
         ? await this.db
             .collection(this.db.articlesCollectionName)
             .countDocuments({})
             .catch(() => 0)
         : 0;
+
+      let officeDocuments = 0;
+      if (
+        hasPermission(principal, 'office_data.view') &&
+        typeof this.db.query === 'function'
+      ) {
+        const docRes = await this.db
+          .query<{ cnt: number | string }>(
+            `SELECT count(*)::int AS cnt FROM mediasphere.office_data_source_documents WHERE workspace_id = $1 AND COALESCE(is_deleted, false) = false AND is_archived = false`,
+            [principal.workspaceId],
+          )
+          .catch(() => []);
+        officeDocuments = Number(docRes[0]?.cnt || 0);
+      }
+
+      let birthdayContacts = 0;
+      let birthdaysToday = 0;
+      if (hasPermission(principal, 'birthdays.view')) {
+        const bdayRows = await this.db
+          .collection('birthday_contacts')
+          .find({})
+          .toArray()
+          .catch(() => []);
+        birthdayContacts = bdayRows.length;
+        const mmdd = todayIst.slice(5);
+        birthdaysToday = bdayRows.filter(
+          (b) => String(b.birthday || '') === mmdd,
+        ).length;
+      }
 
       return {
         counts,
@@ -1542,6 +1631,18 @@ export class WorkspaceService {
         database_ok: true,
         database: this.db.dbName,
         engine: 'postgresql',
+        metrics: {
+          totalGrievances,
+          pendingGrievances,
+          resolvedGrievances,
+          activeProjects,
+          completedProjects,
+          upcomingProgrammes,
+          pendingFollowups,
+          officeDocuments,
+          birthdayContacts,
+          birthdaysToday,
+        },
       };
     }
 
@@ -1622,6 +1723,504 @@ export class WorkspaceService {
         engine: 'postgresql',
       };
     }
+  }
+
+  async getOperationalSettings(principal: AuthenticatedPrincipal) {
+    await this.ready();
+    const doc = await this.db
+      .collection('app_settings')
+      .findOne({ _id: `workspace_settings:${principal.workspaceId}` })
+      .catch(() => null);
+    return {
+      workspaceId: principal.workspaceId,
+      constituencyTitle: String(
+        doc?.constituencyTitle || 'Narasaraopet Parliamentary Constituency',
+      ),
+      officeLabel: String(doc?.officeLabel || 'MP Office Management Desk'),
+      defaultLanguage: doc?.defaultLanguage === 'te' ? 'te' : 'en',
+      autoSyncVisitsToActivities: doc?.autoSyncVisitsToActivities !== false,
+      emailAlertsEnabled: doc?.emailAlertsEnabled !== false,
+      birthdayReminderHour: Number(doc?.birthdayReminderHour ?? 7),
+      updatedAt: doc?.updatedAt ? String(doc.updatedAt) : null,
+      updatedBy: doc?.updatedBy ? String(doc.updatedBy) : null,
+    };
+  }
+
+  async updateOperationalSettings(
+    principal: AuthenticatedPrincipal,
+    body: {
+      constituencyTitle?: string;
+      officeLabel?: string;
+      defaultLanguage?: 'en' | 'te';
+      autoSyncVisitsToActivities?: boolean;
+      emailAlertsEnabled?: boolean;
+      birthdayReminderHour?: number;
+    },
+  ) {
+    await this.ready();
+    const current = await this.getOperationalSettings(principal);
+    const next = {
+      _id: `workspace_settings:${principal.workspaceId}`,
+      workspaceId: principal.workspaceId,
+      constituencyTitle:
+        body.constituencyTitle !== undefined
+          ? String(body.constituencyTitle).trim().slice(0, 120) ||
+            current.constituencyTitle
+          : current.constituencyTitle,
+      officeLabel:
+        body.officeLabel !== undefined
+          ? String(body.officeLabel).trim().slice(0, 120) ||
+            current.officeLabel
+          : current.officeLabel,
+      defaultLanguage:
+        body.defaultLanguage === 'te'
+          ? 'te'
+          : body.defaultLanguage === 'en'
+            ? 'en'
+            : current.defaultLanguage,
+      autoSyncVisitsToActivities:
+        body.autoSyncVisitsToActivities !== undefined
+          ? Boolean(body.autoSyncVisitsToActivities)
+          : current.autoSyncVisitsToActivities,
+      emailAlertsEnabled:
+        body.emailAlertsEnabled !== undefined
+          ? Boolean(body.emailAlertsEnabled)
+          : current.emailAlertsEnabled,
+      birthdayReminderHour:
+        body.birthdayReminderHour !== undefined &&
+        Number.isInteger(Number(body.birthdayReminderHour)) &&
+        Number(body.birthdayReminderHour) >= 0 &&
+        Number(body.birthdayReminderHour) <= 20
+          ? Number(body.birthdayReminderHour)
+          : current.birthdayReminderHour,
+      updatedAt: new Date().toISOString(),
+      updatedBy: principal.email,
+    };
+    await this.db
+      .collection('app_settings')
+      .updateOne(
+        { _id: next._id },
+        { $set: next },
+        { upsert: true },
+      );
+    if (this.iam) {
+      await this.iam.recordAudit({
+        actorUserId: principal.id,
+        actorEmail: principal.email,
+        targetId: next._id,
+        targetType: 'settings',
+        workspaceId: principal.workspaceId,
+        action: 'settings.updated',
+        outcome: 'success',
+        updatedValues: {
+          constituencyTitle: next.constituencyTitle,
+          defaultLanguage: next.defaultLanguage,
+          birthdayReminderHour: next.birthdayReminderHour,
+        },
+      });
+    }
+    return next;
+  }
+
+  async globalSearch(
+    principal: AuthenticatedPrincipal,
+    rawQuery: string,
+  ): Promise<{
+    query: string;
+    results: Array<{
+      id: string;
+      module: string;
+      route: string;
+      title: string;
+      subtitle: string;
+      location: string;
+      status: string;
+    }>;
+  }> {
+    await this.ready();
+    const q = String(rawQuery || '').trim().toLowerCase();
+    if (q.length < 2) return { query: q, results: [] };
+
+    const results: Array<{
+      id: string;
+      module: string;
+      route: string;
+      title: string;
+      subtitle: string;
+      location: string;
+      status: string;
+    }> = [];
+    const hierarchy = getDefaultLocationHierarchy();
+    const rows = await this.db
+      .collection(RECORDS)
+      .find({})
+      .limit(1500)
+      .toArray();
+    const visible = isDemoDataEnabled()
+      ? rows
+      : rows.filter((r) => !isDemoDoc(r));
+
+    const routeMap: Record<string, string> = {
+      grievances: '/grievances',
+      projects: '/projects',
+      people: '/people',
+      campaigns: '/campaigns',
+      events: '/outreach',
+      followups: '/outreach',
+      schedules: '/schedule',
+      visits: '/schedule',
+    };
+
+    for (const row of visible) {
+      const sec = String(row.section || '') as WorkspaceSection;
+      if (!WORKSPACE_SECTIONS.includes(sec)) continue;
+      const perms = sectionPerms(sec);
+      if (
+        !authorizeRecordAccess(principal, row, {
+          permission: perms.view,
+          confidentialPermission: perms.confidential,
+          hierarchy,
+        }).allowed
+      ) {
+        continue;
+      }
+      const hay = [
+        row.title,
+        row.fullName,
+        row.srNumber,
+        row.detail,
+        row.village,
+        row.mandal,
+        row.assemblyConstituency,
+        row.followUpDepartment,
+        row.place,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      if (!hay.includes(q)) continue;
+      results.push({
+        id: String(row._id),
+        module: sec,
+        route: routeMap[sec] || '/',
+        title: String(row.fullName || row.title || 'Record'),
+        subtitle: String(row.detail || row.followUpDepartment || '').slice(
+          0,
+          120,
+        ),
+        location: [row.village, row.mandal, row.assemblyConstituency]
+          .filter(Boolean)
+          .join(', '),
+        status: String(row.status || ''),
+      });
+      if (results.length >= 25) break;
+    }
+
+    if (
+      results.length < 35 &&
+      hasPermission(principal, 'office_data.view') &&
+      typeof this.db.query === 'function'
+    ) {
+      const allowConf = hasPermission(principal, 'office_data.confidential');
+      const docs = await this.db
+        .query<Record<string, unknown>>(
+          `SELECT id, title, target_section, document_category, original_filename,
+                  assembly_constituency, mandal_or_municipality, village_or_gp,
+                  processing_status, is_confidential
+           FROM mediasphere.office_data_source_documents
+           WHERE workspace_id = $1
+             AND COALESCE(is_deleted, false) = false
+             AND is_archived = false
+             ${allowConf ? '' : 'AND COALESCE(is_confidential, false) = false'}
+             AND (title ILIKE $2 OR original_filename ILIKE $2 OR COALESCE(document_summary,'') ILIKE $2 OR COALESCE(assembly_constituency,'') ILIKE $2 OR COALESCE(mandal_or_municipality,'') ILIKE $2 OR COALESCE(village_or_gp,'') ILIKE $2)
+           ORDER BY uploaded_at DESC
+           LIMIT 12`,
+          [principal.workspaceId, `%${q.replace(/[%_\\]/g, '')}%`],
+        )
+        .catch(() => []);
+      for (const d of docs) {
+        if (
+          principal.locationScope.mode !== 'workspace' &&
+          !recordMatchesLocationScope(
+            principal.locationScope,
+            {
+              assemblyConstituency: d.assembly_constituency,
+              mandal: d.mandal_or_municipality,
+              village: d.village_or_gp,
+            },
+            hierarchy,
+          )
+        ) {
+          continue;
+        }
+        results.push({
+          id: String(d.id),
+          module: 'uploads',
+          route: '/uploads',
+          title: String(d.title || d.original_filename),
+          subtitle: `${String(d.target_section || 'official_documents')} • ${String(d.original_filename || '')}`,
+          location: [
+            d.village_or_gp,
+            d.mandal_or_municipality,
+            d.assembly_constituency,
+          ]
+            .filter(Boolean)
+            .join(', '),
+          status: String(d.processing_status || 'uploaded'),
+        });
+      }
+    }
+
+    if (results.length < 40 && hasPermission(principal, 'birthdays.view')) {
+      const bdays = await this.db
+        .collection('birthday_contacts')
+        .find({})
+        .toArray()
+        .catch(() => []);
+      for (const b of bdays) {
+        if (b.isArchived) continue;
+        const hay = [b.name, b.place, b.designation]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) continue;
+        results.push({
+          id: String(b._id),
+          module: 'birthdays',
+          route: '/birthdays',
+          title: String(b.name || 'Contact'),
+          subtitle: String(b.designation || 'Birthday Contact'),
+          location: String(b.place || ''),
+          status: b.birthday ? `Birthday ${String(b.birthday)}` : 'Contact',
+        });
+        if (results.length >= 40) break;
+      }
+    }
+
+    return { query: rawQuery.trim(), results };
+  }
+
+  async analyticsOverview(
+    principal: AuthenticatedPrincipal,
+    filters: {
+      assemblyConstituency?: string;
+      mandal?: string;
+      dateFrom?: string;
+      dateTo?: string;
+    } = {},
+  ) {
+    await this.ready();
+    const hierarchy = getDefaultLocationHierarchy();
+    const rows = await this.db
+      .collection(RECORDS)
+      .find({})
+      .limit(5000)
+      .toArray();
+    const visible = isDemoDataEnabled()
+      ? rows
+      : rows.filter((r) => !isDemoDoc(r));
+
+    const matchFilter = (r: Record<string, unknown>) => {
+      if (
+        filters.assemblyConstituency &&
+        String(r.assemblyConstituency || '').toLowerCase() !==
+          filters.assemblyConstituency.toLowerCase()
+      ) {
+        return false;
+      }
+      if (
+        filters.mandal &&
+        String(r.mandal || '').toLowerCase() !== filters.mandal.toLowerCase()
+      ) {
+        return false;
+      }
+      const d = String(r.visitDate || r.date || r.createdAt || '').slice(0, 10);
+      if (filters.dateFrom && d && d < filters.dateFrom) return false;
+      if (filters.dateTo && d && d > filters.dateTo) return false;
+      return true;
+    };
+
+    const allowedBySection = new Map<string, Array<Record<string, unknown>>>();
+    for (const sec of WORKSPACE_SECTIONS) {
+      const perms = sectionPerms(sec);
+      if (!hasPermission(principal, perms.view)) {
+        allowedBySection.set(sec, []);
+        continue;
+      }
+      allowedBySection.set(
+        sec,
+        visible.filter((r) => {
+          if (String(r.section || '') !== sec) return false;
+          if (!matchFilter(r)) return false;
+          return authorizeRecordAccess(principal, r, {
+            permission: perms.view,
+            confidentialPermission: perms.confidential,
+            hierarchy,
+          }).allowed;
+        }),
+      );
+    }
+
+    const grievances = allowedBySection.get('grievances') || [];
+    const projects = allowedBySection.get('projects') || [];
+    const events = allowedBySection.get('events') || [];
+    const followups = allowedBySection.get('followups') || [];
+    const schedules = [
+      ...(allowedBySection.get('schedules') || []),
+      ...(allowedBySection.get('visits') || []),
+    ];
+
+    const linkedCanonicalIds = new Set(
+      [...grievances, ...projects, ...events, ...schedules]
+        .map((r) => String(r._id || ''))
+        .filter(Boolean),
+    );
+
+    let welfareCount = 0;
+    let welfareSanctionedInr = 0;
+    let welfareExpenditureInr = 0;
+    let officeProjectsCount = 0;
+    let officeProjectsSanctionedInr = 0;
+    let officeActivitiesCount = 0;
+    let locationProfilesCount = 0;
+
+    if (
+      hasPermission(principal, 'office_data.view') &&
+      typeof this.db.query === 'function'
+    ) {
+      const confClause = hasPermission(principal, 'office_data.confidential')
+        ? ''
+        : 'AND COALESCE(is_confidential, false) = false';
+      const geoSql: string[] = ['workspace_id = $1', 'is_archived = false'];
+      const geoParams: unknown[] = [principal.workspaceId];
+      if (filters.assemblyConstituency) {
+        geoParams.push(filters.assemblyConstituency);
+        geoSql.push(
+          `lower(COALESCE(assembly_constituency,'')) = lower($${geoParams.length})`,
+        );
+      }
+      if (filters.mandal) {
+        geoParams.push(filters.mandal);
+        geoSql.push(
+          `lower(COALESCE(mandal_or_municipality,'')) = lower($${geoParams.length})`,
+        );
+      }
+      const whereClause = `${geoSql.join(' AND ')} ${confClause}`;
+
+      const [wRows, pRows, aRows, lRows] = await Promise.all([
+        this.db
+          .query<{
+            sanctioned_amount_inr: string | null;
+            expenditure_amount_inr: string | null;
+          }>(
+            `SELECT sanctioned_amount_inr, expenditure_amount_inr FROM mediasphere.office_data_welfare_financials WHERE ${whereClause}`,
+            geoParams,
+          )
+          .catch(() => []),
+        this.db
+          .query<{
+            existing_project_ref: string | null;
+            sanctioned_amount_inr: string | null;
+          }>(
+            `SELECT existing_project_ref, sanctioned_amount_inr FROM mediasphere.office_data_development_projects WHERE ${whereClause}`,
+            geoParams,
+          )
+          .catch(() => []),
+        this.db
+          .query<{ existing_record_ref: string | null }>(
+            `SELECT existing_record_ref FROM mediasphere.office_data_activities WHERE ${whereClause}`,
+            geoParams,
+          )
+          .catch(() => []),
+        this.db
+          .query<{ cnt: number }>(
+            `SELECT count(*)::int AS cnt FROM mediasphere.office_data_location_profiles WHERE ${whereClause}`,
+            geoParams,
+          )
+          .catch(() => [{ cnt: 0 }]),
+      ]);
+
+      welfareCount = wRows.length;
+      for (const w of wRows) {
+        welfareSanctionedInr += Number(w.sanctioned_amount_inr || 0);
+        welfareExpenditureInr += Number(w.expenditure_amount_inr || 0);
+      }
+      for (const p of pRows) {
+        if (p.existing_project_ref && linkedCanonicalIds.has(p.existing_project_ref)) {
+          continue;
+        }
+        officeProjectsCount += 1;
+        officeProjectsSanctionedInr += Number(p.sanctioned_amount_inr || 0);
+      }
+      for (const a of aRows) {
+        if (a.existing_record_ref && linkedCanonicalIds.has(a.existing_record_ref)) {
+          continue;
+        }
+        officeActivitiesCount += 1;
+      }
+      locationProfilesCount = Number(lRows[0]?.cnt || 0);
+    }
+
+    const constituencyMap = new Map<
+      string,
+      { constituency: string; grievances: number; projects: number; events: number }
+    >();
+    const bump = (
+      acRaw: unknown,
+      field: 'grievances' | 'projects' | 'events',
+    ) => {
+      const ac = String(acRaw || 'Unspecified').trim() || 'Unspecified';
+      const cur = constituencyMap.get(ac) || {
+        constituency: ac,
+        grievances: 0,
+        projects: 0,
+        events: 0,
+      };
+      cur[field] += 1;
+      constituencyMap.set(ac, cur);
+    };
+    grievances.forEach((g) => bump(g.assemblyConstituency, 'grievances'));
+    projects.forEach((p) => bump(p.assemblyConstituency, 'projects'));
+    events.forEach((e) => bump(e.assemblyConstituency, 'events'));
+
+    return {
+      grievances: {
+        total: grievances.length,
+        pending: grievances.filter(
+          (g) => !['resolved', 'completed', 'closed'].includes(String(g.status || '').toLowerCase()),
+        ).length,
+        resolved: grievances.filter((g) =>
+          ['resolved', 'completed', 'closed'].includes(String(g.status || '').toLowerCase()),
+        ).length,
+      },
+      projects: {
+        total: projects.length + officeProjectsCount,
+        canonicalCount: projects.length,
+        officeDataCount: officeProjectsCount,
+        sanctionedInr:
+          projects.reduce(
+            (sum, p) => sum + (Number(String(p.sanctionedAmount || '').replace(/[^\d.]/g, '')) || 0),
+            0,
+          ) + officeProjectsSanctionedInr,
+      },
+      welfare: {
+        records: welfareCount,
+        sanctionedInr: welfareSanctionedInr,
+        expenditureInr: welfareExpenditureInr,
+      },
+      eventsAndFollowups: {
+        events: events.length,
+        followups: followups.length,
+      },
+      activities: {
+        schedulesAndVisits: schedules.length,
+        officeActivities: officeActivitiesCount,
+      },
+      constituency: {
+        locationProfiles: locationProfilesCount,
+        breakdown: Array.from(constituencyMap.values()),
+      },
+    };
   }
 
   private async ready(): Promise<void> {

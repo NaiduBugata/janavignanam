@@ -193,3 +193,41 @@
   color: var(--foreground);
   background: var(--background);
 }
+
+/* Harmonize reused office-data panels inside the unified JANAVIGNANAM dark shell */
+.dark .jv-unified-office .bg-white {
+  background-color: var(--card) !important;
+}
+.dark .jv-unified-office .bg-slate-50,
+.dark .jv-unified-office .bg-slate-50\/80,
+.dark .jv-unified-office .bg-slate-100 {
+  background-color: var(--muted) !important;
+}
+.dark .jv-unified-office .text-slate-900,
+.dark .jv-unified-office .text-slate-800 {
+  color: var(--foreground) !important;
+}
+.dark .jv-unified-office .text-slate-700,
+.dark .jv-unified-office .text-slate-600,
+.dark .jv-unified-office .text-slate-500 {
+  color: var(--muted-foreground) !important;
+}
+.dark .jv-unified-office .border-slate-200,
+.dark .jv-unified-office .border-slate-300,
+.dark .jv-unified-office .border-slate-100 {
+  border-color: var(--border) !important;
+}
+.dark .jv-unified-office .bg-\[\#1e3a5f\] {
+  background-color: var(--primary) !important;
+  color: var(--primary-foreground) !important;
+}
+.dark .jv-unified-office .text-\[\#1e3a5f\] {
+  color: var(--primary) !important;
+}
+.dark .jv-unified-office input,
+.dark .jv-unified-office select,
+.dark .jv-unified-office textarea {
+  background-color: var(--background);
+  color: var(--foreground);
+  border-color: var(--border);
+}

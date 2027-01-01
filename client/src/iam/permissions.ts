@@ -55,6 +55,10 @@ export function canViewIamModule(perms: readonly string[] | undefined): boolean 
   return hasAnyPerm(perms, IAM_NAV_PERMISSIONS);
 }
 
+export function canViewSystemOps(perms: readonly string[] | undefined): boolean {
+  return hasAnyPerm(perms, ["admin.fetch.view", "admin.desk.manage"]);
+}
+
 export function formatLocationSummary(scope?: {
   mode: string;
   constituencies?: Array<string | { name?: string }>;

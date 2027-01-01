@@ -1,7 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
-import { ClipboardList, HeartHandshake } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { ClipboardList, HeartHandshake, Plus, Trash2, Upload } from "lucide-react";
 import { api } from "@/lib/api.ts";
-import { BENEFITS } from "@/EventRecordForm.tsx";
+import { CaseRecordForm } from "@/CaseRecordForm.tsx";
+import { BENEFITS, EventRecordForm } from "@/EventRecordForm.tsx";
+import { usePermissions } from "@/iam/PermissionsContext.tsx";
 import { SchedulePage } from "@/schedule/SchedulePage.tsx";
 
 type Person = {
@@ -73,19 +76,22 @@ export function OutreachDesk({ token, view }: { token: string; view: "outreach" 
 }
 
 function OutreachView({ token, view }: { token: string; view: "outreach" | "schedule" }) {
+  const navigate = useNavigate();
+  const { hasPermission } = usePermissions();
+  const canCreate = hasPermission("events.create");
+  const canDelete = hasPermission("events.delete");
   const [tab, setTab] = useState<Tab>("events");
   const [events, setEvents] = useState<Person[]>([]);
   const [followups, setFollowups] = useState<Person[]>([]);
   const [schedule, setSchedule] = useState<Person[]>([]);
+  const [showAdd, setShowAdd] = useState(false);
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    let cancelled = false;
+  const reloadOutreach = useCallback(() => {
     const load = (section: string) =>
       api<Person[]>(`/api/workspace/records?section=${section}`, { token });
     const request = view === "schedule"
       ? Promise.all([load("schedules"), load("visits")]).then(([scheduleRows, visitRows]) => {
-          if (cancelled) return;
           setSchedule(
             [...scheduleRows, ...visitRows].sort((a, b) =>
               (a.visitDate || a.date || "9999-99-99").localeCompare(b.visitDate || b.date || "9999-99-99"),
@@ -94,18 +100,37 @@ function OutreachView({ token, view }: { token: string; view: "outreach" | "sche
           setError("");
         })
       : Promise.all([load("events"), load("followups")]).then(([benefitRows, followRows]) => {
-          if (cancelled) return;
           setEvents(benefitRows);
           setFollowups(followRows);
           setError("");
         });
     request.catch((err: unknown) => {
-      if (!cancelled) setError(err instanceof Error ? err.message : "Could not load these records");
+      setError(err instanceof Error ? err.message : "Could not load these records");
     });
-    return () => {
-      cancelled = true;
-    };
   }, [token, view]);
+
+  useEffect(() => {
+    reloadOutreach();
+  }, [reloadOutreach]);
+
+  const handleAddRecord = async (targetSection: "events" | "followups", body: Record<string, string | string[]>) => {
+    await api("/api/workspace/records", {
+      method: "POST",
+      token,
+      body: { section: targetSection, ...body },
+    });
+    setShowAdd(false);
+    reloadOutreach();
+  };
+
+  const handleDeleteRecord = async (id: string, label: string) => {
+    if (!window.confirm(`Delete "${label}" from Events & Follow-ups?`)) return;
+    await api(`/api/workspace/records/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      token,
+    });
+    reloadOutreach();
+  };
 
   const benefitCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -125,22 +150,57 @@ function OutreachView({ token, view }: { token: string; view: "outreach" | "sche
         <p className="mt-2 max-w-2xl text-muted-foreground">{view === "schedule" ? "Visits and the things still to be done. Add these records from the upload page under Schedules or Visits." : "Track people who received help and those who need further assistance."}</p>
       </div>
       {view === "outreach" && (
-      <div className="mb-6 flex flex-wrap gap-2">
-        {([
-          ["events", "Events", HeartHandshake],
-          ["followups", "Follow-ups", ClipboardList],
-        ] as const).map(([id, label, Icon]) => (
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
+          {([
+            ["events", "Events", HeartHandshake],
+            ["followups", "Follow-ups", ClipboardList],
+          ] as const).map(([id, label, Icon]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => {
+                setTab(id);
+                setShowAdd(false);
+              }}
+              className={`inline-flex h-10 items-center gap-2 rounded-lg px-4 text-sm font-medium ${tab === id ? "bg-primary text-primary-foreground" : "border bg-background hover:bg-muted"}`}
+            >
+              <Icon className="size-4" />
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
           <button
-            key={id}
             type="button"
-            onClick={() => setTab(id)}
-            className={`inline-flex h-10 items-center gap-2 rounded-lg px-4 text-sm font-medium ${tab === id ? "bg-primary text-primary-foreground" : "border bg-background hover:bg-muted"}`}
+            onClick={() => navigate("/uploads?section=existing_modules&module=events")}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium hover:bg-muted"
           >
-            <Icon className="size-4" />
-            {label}
+            <Upload className="size-3.5" />
+            Import via Uploads
           </button>
-        ))}
+          {canCreate && (
+            <button
+              type="button"
+              onClick={() => setShowAdd((v) => !v)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+            >
+              <Plus className="size-3.5" />
+              {showAdd ? "Close Form" : tab === "events" ? "Add Event / Benefit" : "Add Follow-up"}
+            </button>
+          )}
+        </div>
       </div>
+      )}
+      {showAdd && view === "outreach" && tab === "events" && (
+        <div className="mb-6">
+          <EventRecordForm onSubmit={(body) => handleAddRecord("events", body)} />
+        </div>
+      )}
+      {showAdd && view === "outreach" && tab === "followups" && (
+        <div className="mb-6">
+          <CaseRecordForm section="followups" token={token} onSubmit={(body) => handleAddRecord("followups", body)} />
+        </div>
       )}
       {error && <p className="mb-4 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
 
@@ -166,14 +226,26 @@ function OutreachView({ token, view }: { token: string; view: "outreach" | "sche
             <div className="overflow-hidden rounded-xl border bg-card">
               {events.map((item, index) => (
                 <article key={item.id} className="border-b px-5 py-4 last:border-0">
-                  <div className="flex items-start gap-3">
-                    <span className="mt-0.5 flex h-6 min-w-8 items-center justify-center rounded-md bg-muted px-1.5 text-xs font-semibold tabular-nums text-muted-foreground">{index + 1}</span>
-                    <div className="min-w-0">
-                      <h2 className="font-medium">{nameOf(item)}</h2>
-                      <p className="mt-1 text-sm text-muted-foreground">{[item.designation, item.contactNumber, benefitOf(item)].filter(Boolean).join(" · ")}</p>
-                      <p className="mt-1 text-sm">{placeOf(item) || "Place not set"}</p>
-                      <p className="mt-1 text-sm text-muted-foreground">{whenOf(item.date)}{item.detail ? ` · ${item.detail}` : ""}</p>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-3">
+                      <span className="mt-0.5 flex h-6 min-w-8 items-center justify-center rounded-md bg-muted px-1.5 text-xs font-semibold tabular-nums text-muted-foreground">{index + 1}</span>
+                      <div className="min-w-0">
+                        <h2 className="font-medium">{nameOf(item)}</h2>
+                        <p className="mt-1 text-sm text-muted-foreground">{[item.designation, item.contactNumber, benefitOf(item)].filter(Boolean).join(" · ")}</p>
+                        <p className="mt-1 text-sm">{placeOf(item) || "Place not set"}</p>
+                        <p className="mt-1 text-sm text-muted-foreground">{whenOf(item.date)}{item.detail ? ` · ${item.detail}` : ""}</p>
+                      </div>
                     </div>
+                    {canDelete && !item.id.startsWith("demo-") && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteRecord(item.id, nameOf(item))}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs text-destructive hover:bg-destructive/10"
+                      >
+                        <Trash2 className="size-3.5" />
+                        Delete
+                      </button>
+                    )}
                   </div>
                 </article>
               ))}
@@ -198,7 +270,18 @@ function OutreachView({ token, view }: { token: string; view: "outreach" | "sche
                   <div>
                     {rows.map((item, index) => (
                       <article key={item.id} className="border-b px-4 py-3 last:border-0">
-                        <p className="text-xs font-semibold tabular-nums text-muted-foreground">S.No {index + 1}</p>
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-xs font-semibold tabular-nums text-muted-foreground">S.No {index + 1}</p>
+                          {canDelete && !item.id.startsWith("demo-") && (
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteRecord(item.id, nameOf(item))}
+                              className="text-xs text-destructive hover:underline"
+                            >
+                              Delete
+                            </button>
+                          )}
+                        </div>
                         <h3 className="mt-1 font-medium">{nameOf(item)}</h3>
                         <p className="mt-1 text-sm">{item.designation || "Designation not set"}</p>
                         <p className="mt-1 text-sm tabular-nums">{item.contactNumber || "Phone not set"}</p>

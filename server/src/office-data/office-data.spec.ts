@@ -9,9 +9,11 @@ import { DatabaseService } from '../database/database.service';
 import { IamAuthGuard } from '../iam/iam.guard';
 import { IamService } from '../iam/iam.service';
 import {
+  ALL_MP_OPERATIONAL_PERMISSIONS,
   ALL_WORKSPACE_OWNER_PERMISSIONS,
   DEFAULT_DEPARTMENT_SCOPE,
   DEFAULT_LOCATION_SCOPE,
+  RETIRED_ROLE_IDS,
   SYSTEM_ROLE_MAP,
 } from '../iam/iam.constants';
 import type { AuthenticatedPrincipal } from '../iam/iam.policy';
@@ -1027,45 +1029,52 @@ describe('OfficeData Integration, IAM Scoping, Conflicts & Extraction', () => {
     expect(pdfRes.body.subarray(0, 5).toString('latin1')).toBe('%PDF-');
   });
 
-  it('enforces Office Data Operator role permissions without MP dashboard, verify, archive, or confidential access', async () => {
-    const operatorPreset = SYSTEM_ROLE_MAP.get('office_data_operator');
-    expect(operatorPreset).toBeDefined();
-    expect(operatorPreset!.permissions).toEqual([
-      'office_data.view',
-      'office_data.upload',
-      'office_data.create',
-      'office_data.update',
-      'office_data.documents.delete',
-      'office_data.export',
-    ]);
-    expect(operatorPreset!.permissions).not.toContain('dashboard.view');
-    expect(operatorPreset!.permissions).not.toContain('office_data.verify');
-    expect(operatorPreset!.permissions).not.toContain('office_data.archive');
-    expect(operatorPreset!.permissions).not.toContain(
-      'office_data.documents.restore',
-    );
-    expect(operatorPreset!.permissions).not.toContain('office_data.confidential');
+  it('retires Office Data Operator role and grants full Office Data operational access to MP within workspace', async () => {
+    expect(RETIRED_ROLE_IDS.has('office_data_operator')).toBe(true);
+    expect(SYSTEM_ROLE_MAP.get('office_data_operator')).toBeUndefined();
+    const mpPreset = SYSTEM_ROLE_MAP.get('mp');
+    expect(mpPreset).toBeDefined();
+    expect(mpPreset!.permissions).toEqual([...ALL_MP_OPERATIONAL_PERMISSIONS]);
+    expect(mpPreset!.permissions).toContain('dashboard.view');
+    expect(mpPreset!.permissions).toContain('office_data.view');
+    expect(mpPreset!.permissions).toContain('office_data.upload');
+    expect(mpPreset!.permissions).toContain('office_data.verify');
+    expect(mpPreset!.permissions).toContain('office_data.archive');
+    expect(mpPreset!.permissions).toContain('office_data.documents.restore');
 
-    principalsByToken['tok-operator'] = makePrincipal({
+    const retiredOperator = makePrincipal({
       id: 'op-1',
-      email: 'operator@example.com',
-      name: 'MP Office Data Operator',
+      email: 'mpoffice@gmail.com',
+      name: 'Retired Office Data Operator',
       role: 'office_data_operator',
       roleName: 'Office Data Operator',
       workspaceId: 'ws-alpha',
       isProtectedOwner: false,
-      effectivePermissions: [...operatorPreset!.permissions],
+      effectivePermissions: [],
     });
+    expect(retiredOperator.effectivePermissions).toEqual([]);
+
+    const mpAlpha = makePrincipal({
+      id: 'mp-alpha-2',
+      email: 'mp2@example.com',
+      name: 'MP Alpha',
+      role: 'mp',
+      roleName: 'MP',
+      workspaceId: 'ws-alpha',
+      isProtectedOwner: true,
+      effectivePermissions: [...mpPreset!.permissions],
+    });
+    principalsByToken['tok-mp-op-check'] = mpAlpha;
 
     const created = await request(app.getHttpServer() as App)
       .post('/api/office-data/records')
-      .set('Authorization', 'Bearer tok-operator')
+      .set('Authorization', 'Bearer tok-mp-op-check')
       .send({
         section: 'welfare_financial',
         category: 'state_welfare_scheme',
         submitForVerification: true,
         data: {
-          schemeName: 'Operator Entry Scheme',
+          schemeName: 'MP Consolidated Entry Scheme',
           financialYear: '2025-26',
           assemblyConstituency: 'Vinukonda',
         },
@@ -1074,18 +1083,17 @@ describe('OfficeData Integration, IAM Scoping, Conflicts & Extraction', () => {
 
     const recId = created.body.record.id as string;
 
-    // Operator cannot verify or archive
     await request(app.getHttpServer() as App)
       .post(`/api/office-data/records/welfare_financial/${recId}/verify`)
-      .set('Authorization', 'Bearer tok-operator')
+      .set('Authorization', 'Bearer tok-mp-op-check')
       .send({ action: 'verify' })
-      .expect(403);
+      .expect(201);
 
     await request(app.getHttpServer() as App)
       .post(`/api/office-data/records/welfare_financial/${recId}/archive`)
-      .set('Authorization', 'Bearer tok-operator')
+      .set('Authorization', 'Bearer tok-mp-op-check')
       .send({ archive: true })
-      .expect(403);
+      .expect(201);
   });
 
   it('extracts arbitrary non-template multi-sheet & multi-table Excel files and retains failed .xls/.doc extractions safely', async () => {

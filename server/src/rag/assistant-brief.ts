@@ -26,6 +26,9 @@ const PAGES: Array<Omit<AssistantNavigation, 'auto'>> = [
   },
   { path: '/schedule', label: 'Schedule', sections: ['schedules', 'visits'] },
   { path: '/analytics', label: 'Analytics', sections: [] },
+  { path: '/birthdays', label: 'Birthday Wishes', sections: [] },
+  { path: '/uploads', label: 'Uploads', sections: [] },
+  { path: '/settings', label: 'Settings', sections: [] },
 ];
 
 const PAGE_KEYS: Array<{ page: number; key: string }> = [
@@ -60,6 +63,12 @@ const PAGE_KEYS: Array<{ page: number; key: string }> = [
   { page: 7, key: 'analysis' },
   { page: 7, key: 'statistics' },
   { page: 7, key: 'stats' },
+  { page: 8, key: 'birthday' },
+  { page: 8, key: 'birthdays' },
+  { page: 9, key: 'upload' },
+  { page: 9, key: 'uploads' },
+  { page: 9, key: 'template' },
+  { page: 10, key: 'settings' },
 ];
 
 const NAV_INTENT = /\b(go to|open|take me|navigate|move to|switch to)\b/i;

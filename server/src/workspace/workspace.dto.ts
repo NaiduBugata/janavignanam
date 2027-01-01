@@ -121,7 +121,9 @@ export class RegisterDto {
 }
 
 export class LoginDto {
-  @IsEmail()
+  @Transform(({ value }) => trim(value))
+  @IsString()
+  @MinLength(1)
   email: string;
 
   @IsString()

@@ -43,6 +43,7 @@ import { useNewsContext } from '../../context/NewsContext';
 import { divisionNames, divisionForMandal } from '@/places';
 import { downloadNewsReport, type ReportExportParams } from '../../services/reportsApi';
 import { api } from '@/lib/api';
+import { OfficeAnalyticsSummary } from '@/components/OfficeAnalyticsSummary';
 import { downloadFile } from '@/ReportPage';
 import CategoryChip from '../common/CategoryChip';
 import SentimentBadge from '../common/SentimentBadge';
@@ -1013,6 +1014,8 @@ export default function AnalyticsDashboard({ token = '' }: { token?: string }) {
           </button>
         </div>
       )}
+
+      {token && <OfficeAnalyticsSummary token={token} />}
 
       {/* SECTION 2: CARD-TO-NAVIGATION ANIMATION (Section 4) */}
       {!isNavActive ? (

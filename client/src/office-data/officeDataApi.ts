@@ -1,9 +1,16 @@
 import { api, apiUpload } from "@/lib/api";
 import { apiUrl } from "@/lib/apiBase";
 import type {
+  ConsolidatedOverview,
+  CustomRecordItem,
+  CustomTemplateFieldDef,
+  CustomTemplateItem,
+  CustomTemplateVersion,
   DocumentPreviewResponse,
   DocumentUploadResponse,
+  ExistingImportModule,
   FlexibleUploadedDocumentItem,
+  ModuleImportResult,
   OfficeDataCatalog,
   OfficeDocumentItem,
   OfficeRecordItem,
@@ -407,4 +414,139 @@ export const officeDataApi = {
       `/api/office-data/documents/${encodeURIComponent(documentId)}/restore`,
       { method: "POST", token, body: { reason } },
     ),
+
+  getConsolidatedOverview: (token: string) =>
+    api<ConsolidatedOverview>("/api/office-data/consolidated-overview", { token }),
+
+  listCustomTemplates: (
+    token: string,
+    params?: { section?: string; includeArchived?: boolean },
+  ) =>
+    api<{ items: CustomTemplateItem[] }>(
+      `/api/office-data/custom-templates${qs(params || {})}`,
+      { token },
+    ),
+
+  getCustomTemplate: (token: string, id: string) =>
+    api<{ template: CustomTemplateItem; versions: CustomTemplateVersion[] }>(
+      `/api/office-data/custom-templates/${encodeURIComponent(id)}`,
+      { token },
+    ),
+
+  createCustomTemplate: (
+    token: string,
+    body: {
+      name: string;
+      description?: string;
+      section: string;
+      targetModule?: string | null;
+      category?: string | null;
+      fields: Array<Partial<CustomTemplateFieldDef> & { label: string; type: CustomTemplateFieldDef["type"] }>;
+    },
+  ) =>
+    api<{ template: CustomTemplateItem; versions: CustomTemplateVersion[] }>(
+      "/api/office-data/custom-templates",
+      { method: "POST", token, body },
+    ),
+
+  updateCustomTemplate: (
+    token: string,
+    id: string,
+    body: {
+      name?: string;
+      description?: string;
+      section?: string;
+      targetModule?: string | null;
+      category?: string | null;
+      fields?: Array<Partial<CustomTemplateFieldDef> & { label: string; type: CustomTemplateFieldDef["type"] }>;
+      changeSummary?: string;
+    },
+  ) =>
+    api<{ template: CustomTemplateItem; versions: CustomTemplateVersion[] }>(
+      `/api/office-data/custom-templates/${encodeURIComponent(id)}`,
+      { method: "PATCH", token, body },
+    ),
+
+  duplicateCustomTemplate: (token: string, id: string) =>
+    api<{ template: CustomTemplateItem; versions: CustomTemplateVersion[] }>(
+      `/api/office-data/custom-templates/${encodeURIComponent(id)}/duplicate`,
+      { method: "POST", token },
+    ),
+
+  archiveCustomTemplate: (token: string, id: string, archive = true) =>
+    api<{ id: string; isArchived: boolean }>(
+      `/api/office-data/custom-templates/${encodeURIComponent(id)}/archive`,
+      { method: "POST", token, body: { archive } },
+    ),
+
+  listCustomRecords: (
+    token: string,
+    params?: Record<string, string | number | boolean | undefined>,
+  ) =>
+    api<{
+      items: CustomRecordItem[];
+      total: number;
+      page: number;
+      limit: number;
+      totalPages: number;
+    }>(`/api/office-data/custom-records${qs(params || {})}`, { token }),
+
+  createCustomRecord: (
+    token: string,
+    body: {
+      templateId: string;
+      values: Record<string, unknown>;
+      state?: string;
+      district?: string;
+      parliamentaryConstituency?: string;
+      assemblyConstituency?: string;
+      mandalOrMunicipality?: string;
+      villageOrGp?: string;
+      wardOrSecretariat?: string;
+      sourceDocumentId?: string;
+      isConfidential?: boolean;
+    },
+  ) =>
+    api<{
+      id: string;
+      templateId: string;
+      templateVersion: number;
+      canonicalRecordId: string | null;
+      values: Record<string, unknown>;
+    }>("/api/office-data/custom-records", { method: "POST", token, body }),
+
+  updateCustomRecord: (
+    token: string,
+    id: string,
+    body: {
+      values: Record<string, unknown>;
+      assemblyConstituency?: string | null;
+      mandalOrMunicipality?: string | null;
+      villageOrGp?: string | null;
+    },
+  ) =>
+    api<{ id: string; values: Record<string, unknown> }>(
+      `/api/office-data/custom-records/${encodeURIComponent(id)}`,
+      { method: "PATCH", token, body },
+    ),
+
+  archiveCustomRecord: (token: string, id: string, archive = true) =>
+    api<{ id: string; isArchived: boolean }>(
+      `/api/office-data/custom-records/${encodeURIComponent(id)}/archive`,
+      { method: "POST", token, body: { archive } },
+    ),
+
+  importToModule: (
+    token: string,
+    body: {
+      targetModule: ExistingImportModule;
+      rows: Array<Record<string, unknown>>;
+      sourceDocumentId?: string;
+    },
+  ) =>
+    api<ModuleImportResult>("/api/office-data/module-imports", {
+      method: "POST",
+      token,
+      body,
+    }),
 };

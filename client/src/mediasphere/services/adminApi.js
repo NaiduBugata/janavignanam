@@ -1,9 +1,12 @@
 import api from './api';
+import { readAuthSession } from '../../lib/authSession';
 
 const ADMIN_TOKEN_KEY = 'mediasphere.admin.token';
 
 export function getAdminToken() {
   try {
+    const unified = readAuthSession()?.token;
+    if (unified) return unified;
     return localStorage.getItem(ADMIN_TOKEN_KEY) || '';
   } catch {
     return '';
