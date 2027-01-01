@@ -131,7 +131,6 @@ type Summary = {
   metrics?: SummaryMetrics;
 };
 type NewsStats = { total?: number; positive_count?: number; negative_count?: number; problem_count?: number };
-type ChannelStatus = { status?: string; pending_articles?: number; last_error?: string | null };
 type GlobalSearchResult = {
   id: string;
   module: string;
@@ -644,25 +643,24 @@ function App() {
     updateRecordItem(id, updated);
   };
 
-  const openPanel = async (next: "notifications" | "settings") => {
-    if (next === "settings" && hasPerm(session.effectivePermissions, "settings.view")) {
+  const openPanel = (next: "notifications" | "settings") => {
+    if (next === "settings") {
       setPanel(null);
-      navigate("/settings");
+      if (hasPerm(session.effectivePermissions, "settings.view")) {
+        navigate("/settings");
+      } else {
+        navigate("/");
+      }
       return;
     }
-    setPanel((current) => (current === next ? null : next));
-    try {
-      if (next === "notifications") {
-        const status = await api<{ email: ChannelStatus; whatsapp: ChannelStatus }>("/api/notifications/status");
-        setPanelBody(`Email: ${status.email.status || "unknown"}\nWhatsApp: ${status.whatsapp.status || "unknown"}`);
-      } else {
-        const health = await api<{ status: string; mongo: boolean; database_ok?: boolean; database?: string }>("/api/health");
-        const dbConnected = health.database_ok ?? health.mongo;
-        const dbLabel = health.database ? ` (${health.database})` : "";
-        setPanelBody(`API: ${health.status}\nDatabase: ${dbConnected ? `connected${dbLabel}` : "disconnected"}`);
-      }
-    } catch (err) {
-      setPanelBody(err instanceof Error ? err.message : "Unavailable");
+    setPanel((current) => (current === "notifications" ? null : "notifications"));
+    const m = summary?.metrics;
+    if (m) {
+      setPanelBody(
+        `Pending Grievances: ${m.pendingGrievances} · Open Follow-ups: ${m.pendingFollowups} · Upcoming Programmes: ${m.upcomingProgrammes} · Birthdays Today: ${m.birthdaysToday}`,
+      );
+    } else {
+      setPanelBody("No new workspace alerts.");
     }
   };
 
@@ -797,9 +795,10 @@ function App() {
               )}
             </div>
             <div className="flex items-center gap-3">
-              <span className="hidden text-sm text-muted-foreground sm:inline">{(summary?.database_ok ?? summary?.mongo) ? "Database connected" : "Checking database"}</span>
-              <button className="flex size-9 items-center justify-center rounded-lg border text-muted-foreground hover:bg-muted" aria-label="Notifications" onClick={() => void openPanel("notifications")}><Bell className="size-4" /></button>
-              <button className="flex size-9 items-center justify-center rounded-lg border text-muted-foreground hover:bg-muted" aria-label="Settings" onClick={() => void openPanel("settings")}><Settings className="size-4" /></button>
+              <button className="flex size-9 items-center justify-center rounded-lg border text-muted-foreground hover:bg-muted" aria-label="Notifications" onClick={() => openPanel("notifications")}><Bell className="size-4" /></button>
+              {canViewSection("settings", session.effectivePermissions) && (
+                <button className="flex size-9 items-center justify-center rounded-lg border text-muted-foreground hover:bg-muted" aria-label="Settings" onClick={() => openPanel("settings")}><Settings className="size-4" /></button>
+              )}
             </div>
           </header>
           {panel && <div className="border-b bg-card px-5 py-3 text-sm whitespace-pre-line text-muted-foreground md:px-10">{panelBody}</div>}

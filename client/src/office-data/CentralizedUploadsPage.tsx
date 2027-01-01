@@ -5,20 +5,17 @@ import {
   Building2,
   CalendarClock,
   CheckCircle2,
-  ClipboardCheck,
   Download,
   FileSpreadsheet,
   FileText,
   FolderOpen,
   HeartHandshake,
-  History,
   Landmark,
   Layers,
   MapPin,
   MessageSquareWarning,
   Plus,
   RefreshCw,
-  Sparkles,
   Table2,
   Upload,
   Users,
@@ -31,11 +28,9 @@ import { EventRecordForm } from "@/EventRecordForm";
 import { SimpleRecordForm } from "@/SimpleRecordForm";
 import { addBirthday, importBirthdays } from "@/mediasphere/services/birthdaysApi";
 import { importVisits, templateUrl as visitsTemplateUrl } from "@/mediasphere/services/visitsApi";
-import { AwaitingReviewPanel } from "./AwaitingReviewPanel";
 import { CustomDynamicForm } from "./CustomDynamicForm";
 import { CustomRecordsPanel } from "./CustomRecordsPanel";
 import { CustomTemplateBuilder } from "./CustomTemplateBuilder";
-import { DocumentDetailModal } from "./DocumentDetailModal";
 import { DynamicManualForm } from "./DynamicManualForm";
 import { FlexibleUploadPanel } from "./FlexibleUploadPanel";
 import { officeDataApi } from "./officeDataApi";
@@ -45,15 +40,11 @@ import type {
   ModuleImportResult,
   OfficeDataCatalog,
   OfficeSectionId,
-  UploadsOverviewStats,
 } from "./officeDataTypes";
 import { StoredRecordsPanel } from "./StoredRecordsPanel";
-import { UniversalBulkUploadPanel } from "./UniversalBulkUploadPanel";
-import { UploadHistoryPanel } from "./UploadHistoryPanel";
 import { UploadedDocumentsPanel } from "./UploadedDocumentsPanel";
 
 type PrimaryUploadSubtab =
-  | "overview"
   | "constituency_location"
   | "representatives_officials"
   | "welfare_financial"
@@ -66,54 +57,20 @@ type ActionSubtab =
   | "manual"
   | "documents"
   | "records"
-  | "templates"
-  | "history";
+  | "templates";
 
-const CATEGORY_SUBTABS: Array<{
-  id: Exclude<PrimaryUploadSubtab, "overview">;
+const PRIMARY_SUBTABS: Array<{
+  id: PrimaryUploadSubtab;
   label: string;
   icon: typeof MapPin;
-  description: string;
 }> = [
-  {
-    id: "constituency_location",
-    label: "Constituency & Location",
-    icon: MapPin,
-    description: "Geography master data, population stats, voter aggregates, and public facilities.",
-  },
-  {
-    id: "representatives_officials",
-    label: "Representatives & Officials",
-    icon: Users,
-    description: "MP, MLAs, Sarpanches, MPTCs, ZPTCs, Collectors, RDOs, MROs, MPDOs & officers.",
-  },
-  {
-    id: "welfare_financial",
-    label: "Welfare & Financial Data",
-    icon: Landmark,
-    description: "Central/State schemes, beneficiary stats, sanctions, releases & UCs.",
-  },
-  {
-    id: "mp_activities",
-    label: "MP Office Activities",
-    icon: Activity,
-    description: "Visits, programmes, meetings, minutes, inspections & commitments.",
-  },
-  {
-    id: "official_documents",
-    label: "Official Documents",
-    icon: FileText,
-    description: "GOs, correspondence, sanction letters, DPRs, parliamentary docs & photos.",
-  },
-  {
-    id: "existing_modules",
-    label: "Existing Module Imports",
-    icon: Layers,
-    description: "Import directly into Grievances, Projects, Events, Schedule & Birthdays.",
-  },
+  { id: "constituency_location", label: "Constituency & Location", icon: MapPin },
+  { id: "representatives_officials", label: "Representatives & Officials", icon: Users },
+  { id: "welfare_financial", label: "Welfare & Financial Data", icon: Landmark },
+  { id: "mp_activities", label: "MP Office Activities", icon: Activity },
+  { id: "official_documents", label: "Official Documents", icon: FileText },
+  { id: "existing_modules", label: "Existing Module Imports", icon: Layers },
 ];
-
-const PRIMARY_SUBTABS = CATEGORY_SUBTABS;
 
 const EXISTING_MODULES: Array<{
   id: ExistingImportModule;
@@ -154,18 +111,17 @@ const EXISTING_MODULES: Array<{
 ];
 
 export function CentralizedUploadsPage({ token }: { token: string }) {
-  const { hasPermission, hasAnyPermission, user } = usePermissions();
+  const { hasPermission } = usePermissions();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const initialParam = searchParams.get("section");
   const initialSubtab: PrimaryUploadSubtab =
     initialParam && PRIMARY_SUBTABS.some((s) => s.id === initialParam)
       ? (initialParam as PrimaryUploadSubtab)
-      : "overview";
+      : "constituency_location";
   const initialModule = (searchParams.get("module") as ExistingImportModule) || "grievances";
 
   const [activeSubtab, setActiveSubtab] = useState<PrimaryUploadSubtab>(initialSubtab);
-  const [overviewPane, setOverviewPane] = useState<"bulk" | "review">("bulk");
   const [activeAction, setActiveAction] = useState<ActionSubtab>("upload");
   const [selectedModule, setSelectedModule] = useState<ExistingImportModule>(
     EXISTING_MODULES.some((m) => m.id === initialModule)
@@ -175,7 +131,6 @@ export function CentralizedUploadsPage({ token }: { token: string }) {
   const [manualMode, setManualMode] = useState<"standard" | "custom">("standard");
 
   const [catalog, setCatalog] = useState<OfficeDataCatalog | null>(null);
-  const [overviewStats, setOverviewStats] = useState<UploadsOverviewStats | null>(null);
   const [customTemplates, setCustomTemplates] = useState<CustomTemplateItem[]>([]);
   const [selectedCategoryBySection, setSelectedCategoryBySection] = useState<
     Record<string, string>
@@ -183,20 +138,17 @@ export function CentralizedUploadsPage({ token }: { token: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
-  const [inspectDocId, setInspectDocId] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      const [cat, tplRes, ovRes] = await Promise.all([
+      const [cat, tplRes] = await Promise.all([
         officeDataApi.getCatalog(token),
         officeDataApi.listCustomTemplates(token).catch(() => ({ items: [] })),
-        officeDataApi.getOverview(token).catch(() => null),
       ]);
       setCatalog(cat);
       setCustomTemplates(tplRes.items || []);
-      setOverviewStats(ovRes);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load Uploads catalog.");
     } finally {
@@ -208,14 +160,10 @@ export function CentralizedUploadsPage({ token }: { token: string }) {
     void loadData();
   }, [loadData]);
 
-  const refreshTemplatesAndOverview = useCallback(async () => {
+  const refreshTemplates = useCallback(async () => {
     try {
-      const [tplRes, ovRes] = await Promise.all([
-        officeDataApi.listCustomTemplates(token),
-        officeDataApi.getOverview(token),
-      ]);
-      setCustomTemplates(tplRes.items || []);
-      setOverviewStats(ovRes);
+      const res = await officeDataApi.listCustomTemplates(token);
+      setCustomTemplates(res.items || []);
     } catch {
       // ignore
     }
@@ -223,25 +171,13 @@ export function CentralizedUploadsPage({ token }: { token: string }) {
 
   const bumpRefresh = useCallback(() => {
     setRefreshKey((k) => k + 1);
-    void officeDataApi
-      .getOverview(token)
-      .then(setOverviewStats)
-      .catch(() => {});
-  }, [token]);
+  }, []);
 
   const canUpload = hasPermission("office_data.upload");
   const canCreate = hasPermission("office_data.create");
-  const canUpdate = hasPermission("office_data.update");
-  const canDelete = hasAnyPermission(["office_data.documents.delete", "office_data.archive"]);
-  const canRestore =
-    Boolean(user?.isSuperAdmin) ||
-    hasAnyPermission(["office_data.documents.restore", "office_data.archive"]);
 
   const currentOfficeSection = useMemo(() => {
     if (!catalog) return null;
-    if (activeSubtab === "overview") {
-      return catalog.sections[0];
-    }
     if (activeSubtab === "existing_modules") {
       const mod = EXISTING_MODULES.find((m) => m.id === selectedModule);
       return (
@@ -267,8 +203,7 @@ export function CentralizedUploadsPage({ token }: { token: string }) {
     setActiveSubtab(id);
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev);
-      if (id === "overview") next.delete("section");
-      else next.set("section", id);
+      next.set("section", id);
       return next;
     });
   };
@@ -298,207 +233,44 @@ export function CentralizedUploadsPage({ token }: { token: string }) {
   }
 
   const subMeta =
-    activeSubtab === "overview"
-      ? null
-      : PRIMARY_SUBTABS.find((s) => s.id === activeSubtab) || PRIMARY_SUBTABS[0];
-
-  const sectionItemCount = (id: string) => {
-    const s = overviewStats?.bySection?.[id];
-    if (!s) return null;
-    return s.documents + s.records + s.customRecords;
-  };
+    PRIMARY_SUBTABS.find((s) => s.id === activeSubtab) || PRIMARY_SUBTABS[0];
 
   return (
     <div className="jv-unified-office space-y-5">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <div className="mb-1.5 flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-primary">
-            <Upload className="size-4" />
-            Centralized Uploads &amp; Intelligent Document Intake
-          </div>
-          <h1 className="font-display text-3xl font-semibold tracking-tight">
-            Uploads
-          </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Upload any existing office documents together, review suggested classifications, or open a category subtab.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              switchPrimarySubtab("overview");
-              setOverviewPane("bulk");
-            }}
-            className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors ${
-              activeSubtab === "overview" && overviewPane === "bulk"
-                ? "border-primary bg-primary text-primary-foreground"
-                : "border-border bg-card text-foreground hover:border-primary/40"
-            }`}
-          >
-            <Sparkles className="size-3.5" />
-            Bulk Upload
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              switchPrimarySubtab("overview");
-              setOverviewPane("review");
-            }}
-            className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors ${
-              activeSubtab === "overview" && overviewPane === "review"
-                ? "border-primary bg-primary text-primary-foreground"
-                : "border-border bg-card text-foreground hover:border-primary/40"
-            }`}
-          >
-            <ClipboardCheck className="size-3.5" />
-            Awaiting Review
-            {typeof overviewStats?.awaitingReviewCount === "number" && (
-              <span className="rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
-                {overviewStats.awaitingReviewCount}
-              </span>
-            )}
-          </button>
-        </div>
+      <div>
+        <h1 className="font-display text-3xl font-semibold tracking-tight">
+          Uploads
+        </h1>
       </div>
 
-      {/* Clean Overview Metrics Strip */}
-      <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-        <button
-          type="button"
-          onClick={() => {
-            switchPrimarySubtab("overview");
-            setOverviewPane("bulk");
-          }}
-          className="rounded-xl border border-border bg-card p-3.5 text-left transition-colors hover:border-primary/50"
-        >
-          <p className="text-[11px] font-medium text-muted-foreground">Upload Documents</p>
-          <p className="mt-1 font-display text-lg font-semibold text-foreground">
-            Mixed Bulk Intake
-          </p>
-          <p className="mt-0.5 text-[11px] text-primary">Drop files without pre-sorting →</p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            switchPrimarySubtab("overview");
-            setOverviewPane("review");
-          }}
-          className="rounded-xl border border-border bg-card p-3.5 text-left transition-colors hover:border-amber-500/50"
-        >
-          <p className="text-[11px] font-medium text-muted-foreground">
-            Documents Awaiting Review
-          </p>
-          <p className="mt-1 font-display text-2xl font-semibold text-amber-400">
-            {overviewStats?.awaitingReviewCount ?? "—"}
-          </p>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">
-            {overviewStats
-              ? `${overviewStats.categorySuggestedCount} suggested · ${overviewStats.reviewRequiredCount} mixed · ${overviewStats.uncategorizedCount} uncategorized`
-              : "Loading queue…"}
-          </p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            switchPrimarySubtab("official_documents");
-            setActiveAction("documents");
-          }}
-          className="rounded-xl border border-border bg-card p-3.5 text-left transition-colors hover:border-primary/50"
-        >
-          <p className="text-[11px] font-medium text-muted-foreground">Organized Documents</p>
-          <p className="mt-1 font-display text-2xl font-semibold text-emerald-400">
-            {overviewStats?.organizedDocumentsCount ?? "—"}
-          </p>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">
-            Categorized files across 6 sections
-          </p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            switchPrimarySubtab("constituency_location");
-            setActiveAction("records");
-          }}
-          className="rounded-xl border border-border bg-card p-3.5 text-left transition-colors hover:border-primary/50"
-        >
-          <p className="text-[11px] font-medium text-muted-foreground">Saved Records</p>
-          <p className="mt-1 font-display text-2xl font-semibold text-foreground">
-            {overviewStats?.savedRecordsCount ?? "—"}
-          </p>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">
-            Structured &amp; template records in database
-          </p>
-        </button>
-      </div>
-
-      {/* 6 Primary Category Subtabs */}
-      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+      {/* 6 Primary Category Subtabs (compact, non-truncated, no counters or descriptions) */}
+      <div className="flex flex-wrap gap-2">
         {PRIMARY_SUBTABS.map((tab) => {
           const Icon = tab.icon;
           const active = activeSubtab === tab.id;
-          const cnt = sectionItemCount(tab.id);
           return (
             <button
               key={tab.id}
               type="button"
               onClick={() => switchPrimarySubtab(tab.id)}
-              className={`flex flex-col items-start gap-1 rounded-xl border p-3 text-left transition-colors ${
+              className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium whitespace-nowrap transition-colors ${
                 active
-                  ? "border-primary bg-primary/10 text-foreground"
-                  : "bg-card text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                  ? "border-primary bg-primary/15 text-foreground"
+                  : "border-border bg-card text-muted-foreground hover:border-primary/40 hover:text-foreground"
               }`}
             >
-              <div className="flex w-full items-center justify-between gap-1.5">
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <Icon className={`size-4 shrink-0 ${active ? "text-primary" : ""}`} />
-                  <span className="truncate text-xs font-semibold">{tab.label}</span>
-                </div>
-                {cnt !== null && (
-                  <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                    {cnt}
-                  </span>
-                )}
-              </div>
-              <span className="line-clamp-2 text-[11px] opacity-80">
-                {tab.description}
-              </span>
+              <Icon className={`size-4 shrink-0 ${active ? "text-primary" : ""}`} />
+              <span>{tab.label}</span>
             </button>
           );
         })}
       </div>
 
-      {/* Landing Overview: Bulk Upload + Awaiting Review Queue */}
-      {activeSubtab === "overview" && (
-        <div className="space-y-4">
-          {overviewPane === "bulk" ? (
-            <UniversalBulkUploadPanel
-              token={token}
-              catalog={catalog}
-              onUploaded={bumpRefresh}
-              onOpenReviewQueue={() => setOverviewPane("review")}
-              onInspectDocument={(docId) => setInspectDocId(docId)}
-            />
-          ) : (
-            <AwaitingReviewPanel
-              token={token}
-              catalog={catalog}
-              refreshSignal={refreshKey}
-              onReviewed={bumpRefresh}
-              onOpenDocumentDetail={(docId) => setInspectDocId(docId)}
-            />
-          )}
-        </div>
-      )}
-
       {/* Existing Module Selector */}
       {activeSubtab === "existing_modules" && (
         <div className="flex flex-wrap items-center gap-2 rounded-xl border bg-card p-3">
           <span className="px-1 text-xs font-semibold text-muted-foreground">
-            Target Module:
+            Module:
           </span>
           {EXISTING_MODULES.map((mod) => {
             const Icon = mod.icon;
@@ -522,18 +294,14 @@ export function CentralizedUploadsPage({ token }: { token: string }) {
         </div>
       )}
 
-      {/* Category Action Subtabs (shown when a primary category is open) */}
-      {activeSubtab !== "overview" && subMeta && (
-        <>
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
-            <div>
-              <h2 className="font-display text-lg font-semibold">
-                {subMeta.label}
-                {activeSubtab === "existing_modules"
-                  ? ` — ${EXISTING_MODULES.find((m) => m.id === selectedModule)?.label}`
-                  : ""}
-              </h2>
-        </div>
+      {/* Category Action Subtabs */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
+        <h2 className="font-display text-lg font-semibold">
+          {subMeta.label}
+          {activeSubtab === "existing_modules"
+            ? ` — ${EXISTING_MODULES.find((m) => m.id === selectedModule)?.label}`
+            : ""}
+        </h2>
         <div className="flex flex-wrap items-center gap-1.5">
           {[
             { id: "upload" as const, label: "Upload Files", icon: Upload, show: canUpload },
@@ -541,7 +309,6 @@ export function CentralizedUploadsPage({ token }: { token: string }) {
             { id: "documents" as const, label: "Uploaded Documents", icon: FolderOpen, show: true },
             { id: "records" as const, label: "Saved Records", icon: Table2, show: true },
             { id: "templates" as const, label: "Templates", icon: FileSpreadsheet, show: true },
-            { id: "history" as const, label: "Upload History", icon: History, show: true },
           ]
             .filter((t) => t.show)
             .map((tab) => {
@@ -721,32 +488,7 @@ export function CentralizedUploadsPage({ token }: { token: string }) {
         <CustomTemplateBuilder
           token={token}
           defaultSection={activeSubtab}
-          onTemplateChanged={() => void refreshTemplatesAndOverview()}
-        />
-      )}
-
-      {activeAction === "history" && (
-        <UploadHistoryPanel
-          token={token}
-          refreshSignal={refreshKey}
-          onRetried={bumpRefresh}
-        />
-      )}
-        </>
-      )}
-
-      {inspectDocId && (
-        <DocumentDetailModal
-          token={token}
-          documentId={inspectDocId}
-          initialMode="view"
-          catalog={catalog}
-          canUpdate={canUpdate}
-          canUpload={canUpload}
-          canDelete={canDelete}
-          canRestore={canRestore}
-          onClose={() => setInspectDocId(null)}
-          onMutated={bumpRefresh}
+          onTemplateChanged={() => void refreshTemplates()}
         />
       )}
     </div>

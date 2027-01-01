@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -18,8 +18,6 @@ import { downloadAuthedFile, officeDataApi } from "./officeDataApi";
 import {
   emptyGeoFilter,
   formatFileSize,
-  formatProcessingLabel,
-  processingBadgeClass,
   type FlexibleUploadedDocumentItem,
   type GeoFilterValue,
   type OfficeDataCatalog,
@@ -93,9 +91,13 @@ export function FlexibleUploadPanel({
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [uploadedResults, setUploadedResults] = useState<
-    FlexibleUploadedDocumentItem[]
-  >([]);
+  const [duplicateWarnings, setDuplicateWarnings] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const t = window.setTimeout(() => setNotice(""), 5000);
+    return () => window.clearTimeout(t);
+  }, [notice]);
 
   const addFiles = (incoming: FileList | File[]) => {
     const arr = Array.from(incoming || []);
@@ -236,17 +238,30 @@ export function FlexibleUploadPanel({
       }
 
       if (results.length > 0) {
-        setUploadedResults((prev) => [...results, ...prev]);
+        const dups = results
+          .filter((d) => d.duplicateChecksumWarning)
+          .map(
+            (d) =>
+              `"${d.title}" matches existing file "${d.duplicateChecksumWarning?.title}".`,
+          );
+        setDuplicateWarnings(dups);
         onUploaded();
       }
       setQueuedFiles((prev) => {
         const remaining = prev.filter((q) => q.status === "failed");
-        if (remaining.length === 0) {
+        if (remaining.length === 0 && results.length > 0) {
           setSingleTitle("");
           setNotice(
-            `Saved ${results.length} document${results.length === 1 ? "" : "s"} securely. You can inspect, edit, or download them anytime in Uploaded Documents.`,
+            results.length === 1
+              ? "Document uploaded successfully."
+              : `${results.length} documents uploaded successfully.`,
           );
-        } else {
+        } else if (remaining.length > 0 && results.length > 0) {
+          setNotice(
+            `${results.length} document${results.length === 1 ? "" : "s"} uploaded successfully.`,
+          );
+          setError(`${remaining.length} file(s) failed to upload. Use Retry next to the failed file.`);
+        } else if (remaining.length > 0) {
           setError(`${remaining.length} file(s) failed to upload. Use Retry next to the failed file.`);
         }
         return remaining;
@@ -265,9 +280,14 @@ export function FlexibleUploadPanel({
         item.title.trim() || titleFromFilename(item.file.name),
       );
       if (doc) {
-        setUploadedResults((prev) => [doc, ...prev]);
+        if (doc.duplicateChecksumWarning) {
+          setDuplicateWarnings((prev) => [
+            `"${doc.title}" matches existing file "${doc.duplicateChecksumWarning?.title}".`,
+            ...prev,
+          ]);
+        }
         setQueuedFiles((prev) => prev.filter((q) => q.id !== item.id));
-        setNotice(`Uploaded "${doc.title}" successfully.`);
+        setNotice("Document uploaded successfully.");
         onUploaded();
       }
     } finally {
@@ -606,7 +626,7 @@ export function FlexibleUploadPanel({
           >
             <Upload className="size-3.5" />
             {uploading
-              ? "Uploading & Processing…"
+              ? "Uploading…"
               : queuedFiles.length > 1
                 ? `Upload ${queuedFiles.length} Files`
                 : "Upload Document"}
@@ -619,7 +639,7 @@ export function FlexibleUploadPanel({
               className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-primary"
             >
               <FileSpreadsheet className="size-3.5" />
-              Advanced: Structured Excel Row Importer
+              Structured Excel Row Importer
               {showAdvancedMapper ? (
                 <ChevronUp className="size-3.5" />
               ) : (
@@ -629,46 +649,14 @@ export function FlexibleUploadPanel({
           )}
         </div>
 
-        {uploadedResults.length > 0 && (
-          <div className="space-y-2 border-t border-border pt-4">
-            <p className="text-xs font-semibold text-foreground">
-              Latest Upload Results
-            </p>
-            <div className="space-y-2">
-              {uploadedResults.map((doc) => (
-                <div
-                  key={doc.documentId}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/20 px-3 py-2.5 text-xs"
-                >
-                  <div className="min-w-0">
-                    <p className="truncate font-medium text-foreground">
-                      {doc.title}{" "}
-                      <span className="font-normal text-muted-foreground">
-                        ({doc.filename} · {formatFileSize(doc.fileSize)})
-                      </span>
-                    </p>
-                    <p className="mt-0.5 text-[11px] text-muted-foreground">
-                      {doc.worksheetCount !== undefined
-                        ? `${doc.worksheetCount} worksheet(s), ${doc.totalRowsExtracted ?? 0} row(s) preserved`
-                        : `${doc.candidateCount ?? 0} structured candidate(s) extracted`}
-                      {doc.extractionError ? ` — ${doc.extractionError}` : ""}
-                    </p>
-                    {doc.duplicateChecksumWarning && (
-                      <p className="mt-0.5 flex items-center gap-1 text-[11px] text-amber-400">
-                        <AlertTriangle className="size-3 shrink-0" />
-                        Identical file checksum already exists: &ldquo;
-                        {doc.duplicateChecksumWarning.title}&rdquo;.
-                      </p>
-                    )}
-                  </div>
-                  <span
-                    className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium ${processingBadgeClass(doc.processingStatus)}`}
-                  >
-                    {formatProcessingLabel(doc.processingStatus)}
-                  </span>
-                </div>
-              ))}
-            </div>
+        {duplicateWarnings.length > 0 && (
+          <div className="space-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+            {duplicateWarnings.map((w, idx) => (
+              <p key={idx} className="flex items-center gap-1.5">
+                <AlertTriangle className="size-3.5 shrink-0" />
+                <span>{w}</span>
+              </p>
+            ))}
           </div>
         )}
       </div>

@@ -4,6 +4,7 @@ import {
   Edit3,
   Eye,
   FileText,
+  History,
   RefreshCw,
   RotateCcw,
   Search,
@@ -12,6 +13,7 @@ import {
 import { usePermissions } from "@/iam/PermissionsContext";
 import { DocumentDetailModal } from "./DocumentDetailModal";
 import { GeoCascadeFilter } from "./GeoCascadeFilter";
+import { UploadHistoryPanel } from "./UploadHistoryPanel";
 import { downloadAuthedFile, officeDataApi } from "./officeDataApi";
 import {
   classificationBadgeClass,
@@ -90,6 +92,13 @@ export function UploadedDocumentsPanel({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [showHistory, setShowHistory] = useState(false);
+
+  useEffect(() => {
+    if (!notice) return;
+    const t = window.setTimeout(() => setNotice(""), 5000);
+    return () => window.clearTimeout(t);
+  }, [notice]);
 
   const [modalDocId, setModalDocId] = useState<string | null>(null);
   const [modalMode, setModalMode] = useState<"view" | "update" | "versions">(
@@ -327,6 +336,20 @@ export function UploadedDocumentsPanel({
                 </button>
               </div>
             )}
+            {!adminMode && (
+              <button
+                type="button"
+                onClick={() => setShowHistory((v) => !v)}
+                className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium ${
+                  showHistory
+                    ? "border-primary bg-primary/15 text-primary"
+                    : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                <History className="size-3.5" />
+                {showHistory ? "Hide History" : "Upload History"}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void loadDocuments()}
@@ -414,21 +437,23 @@ export function UploadedDocumentsPanel({
             <option value="image">Image (JPG / PNG)</option>
           </select>
 
-          <select
-            value={processingFilter}
-            onChange={(e) => {
-              setProcessingFilter(e.target.value);
-              setPage(1);
-            }}
-            className={inputCls}
-          >
-            <option value="">All processing statuses</option>
-            <option value="uploaded">Uploaded</option>
-            <option value="processing">Processing</option>
-            <option value="extraction_completed">Extraction completed</option>
-            <option value="review_required">Review required</option>
-            <option value="extraction_failed">Extraction failed</option>
-          </select>
+          {adminMode && (
+            <select
+              value={processingFilter}
+              onChange={(e) => {
+                setProcessingFilter(e.target.value);
+                setPage(1);
+              }}
+              className={inputCls}
+            >
+              <option value="">All processing statuses</option>
+              <option value="uploaded">Uploaded</option>
+              <option value="processing">Processing</option>
+              <option value="extraction_completed">Extraction completed</option>
+              <option value="review_required">Review required</option>
+              <option value="extraction_failed">Extraction failed</option>
+            </select>
+          )}
 
           <input
             type="date"
@@ -567,8 +592,17 @@ export function UploadedDocumentsPanel({
         </div>
       )}
 
-      {/* Documents Table */}
-      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
+      {showHistory ? (
+        <UploadHistoryPanel
+          token={token}
+          refreshSignal={refreshSignal}
+          onRetried={() => {
+            void loadDocuments();
+            onMutated?.();
+          }}
+        />
+      ) : (
+        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
         {loading ? (
           <div className="p-8 text-center text-xs text-slate-500">
             Loading uploaded documents…
@@ -586,7 +620,7 @@ export function UploadedDocumentsPanel({
                   <th className="px-3 py-2.5">Category</th>
                   <th className="px-3 py-2.5">Location</th>
                   <th className="px-3 py-2.5">Uploaded</th>
-                  <th className="px-3 py-2.5">Status</th>
+                  {adminMode && <th className="px-3 py-2.5">Status</th>}
                   <th className="px-3 py-2.5 text-right">Actions</th>
                 </tr>
               </thead>
@@ -644,20 +678,22 @@ export function UploadedDocumentsPanel({
                           ? new Date(doc.uploadedAt).toLocaleDateString()
                           : "—"}
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2.5">
-                        <div className="flex flex-wrap gap-1">
-                          <span
-                            className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-medium ${processingBadgeClass(doc.processingStatus)}`}
-                          >
-                            {formatProcessingLabel(doc.processingStatus)}
-                          </span>
-                          <span
-                            className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-medium ${classificationBadgeClass(doc.classificationStatus)}`}
-                          >
-                            {formatClassificationLabel(doc.classificationStatus)}
-                          </span>
-                        </div>
-                      </td>
+                      {adminMode && (
+                        <td className="whitespace-nowrap px-3 py-2.5">
+                          <div className="flex flex-wrap gap-1">
+                            <span
+                              className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-medium ${processingBadgeClass(doc.processingStatus)}`}
+                            >
+                              {formatProcessingLabel(doc.processingStatus)}
+                            </span>
+                            <span
+                              className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-medium ${classificationBadgeClass(doc.classificationStatus)}`}
+                            >
+                              {formatClassificationLabel(doc.classificationStatus)}
+                            </span>
+                          </div>
+                        </td>
+                      )}
                       <td className="whitespace-nowrap px-3 py-2.5 text-right">
                         <div className="inline-flex items-center gap-1">
                           <button
@@ -755,7 +791,8 @@ export function UploadedDocumentsPanel({
             </div>
           </div>
         )}
-      </div>
+        </div>
+      )}
 
       {modalDocId && catalog && (
         <DocumentDetailModal

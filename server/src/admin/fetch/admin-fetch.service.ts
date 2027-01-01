@@ -1,5 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { DatabaseService } from '../../database/database.service';
+import { evaluateNotificationChannels } from '../../notifications/notifications.service';
 import { PipelineHealthService } from '../../pipeline/pipeline-health.service';
 import { PipelineHistoryService } from '../../pipeline/pipeline-history.service';
 import { PipelineLockService } from '../../pipeline/pipeline-lock.service';
@@ -35,6 +37,7 @@ export class AdminFetchService {
     private readonly health: PipelineHealthService,
     private readonly runner: PipelineRunnerService,
     private readonly scheduler: PipelineSchedulerService,
+    @Optional() private readonly db?: DatabaseService,
   ) {}
 
   fetchIntervalHours(): number {
@@ -204,6 +207,144 @@ export class AdminFetchService {
 
     const overall = Object.values(checks).every((c) => Boolean(c.ok));
     return { ok: overall, checks };
+  }
+
+  async buildSystemHealth(): Promise<Record<string, unknown>> {
+    const checkedAt = new Date().toISOString();
+    let dbStatus: 'connected' | 'unavailable' | 'error' = 'unavailable';
+    let latencyMs: number | null = null;
+    let dbError: string | null = null;
+    let migrationsApplied: string[] = [];
+
+    if (this.db) {
+      try {
+        const ping = await this.db.ping();
+        dbStatus = ping.ok ? 'connected' : 'unavailable';
+        latencyMs = ping.latencyMs;
+        const migRows = await this.db
+          .query<{ version: string }>(
+            `SELECT version FROM mediasphere.office_data_migrations ORDER BY version ASC`,
+          )
+          .catch(() => []);
+        migrationsApplied = migRows.map((r) => String(r.version));
+      } catch (err) {
+        dbStatus = 'error';
+        dbError = (err instanceof Error ? err.message : String(err)).slice(
+          0,
+          160,
+        );
+      }
+    }
+
+    const docStats = {
+      totalDocuments: 0,
+      awaitingReview: 0,
+      organizedDocuments: 0,
+      extractionFailed: 0,
+    };
+    if (this.db && dbStatus === 'connected') {
+      const docRows = await this.db
+        .query<{ cls: string; proc: string; cnt: string }>(
+          `SELECT COALESCE(classification_status, 'categorized') AS cls,
+                  COALESCE(processing_status, 'uploaded') AS proc,
+                  COUNT(*)::text AS cnt
+           FROM mediasphere.office_data_source_documents
+           WHERE COALESCE(is_deleted, false) = false AND is_archived = false
+           GROUP BY 1, 2`,
+        )
+        .catch(() => []);
+      for (const r of docRows) {
+        const n = Number(r.cnt) || 0;
+        docStats.totalDocuments += n;
+        if (r.proc === 'extraction_failed') docStats.extractionFailed += n;
+        if (r.cls === 'categorized') docStats.organizedDocuments += n;
+        else docStats.awaitingReview += n;
+      }
+    }
+
+    const storedChannels: {
+      email: {
+        last_status?: unknown;
+        last_error?: unknown;
+        last_at?: unknown;
+      } | null;
+      whatsapp: {
+        last_status?: unknown;
+        last_error?: unknown;
+        last_at?: unknown;
+      } | null;
+    } = { email: null, whatsapp: null };
+
+    if (this.db && dbStatus === 'connected') {
+      const statusRows = await this.db
+        .query<{
+          channel: string;
+          last_status: unknown;
+          last_error: unknown;
+          last_at: unknown;
+        }>(
+          `SELECT channel, last_status, last_error, last_at FROM mediasphere.notification_status`,
+        )
+        .catch(() => []);
+      for (const r of statusRows) {
+        if (r.channel === 'email') storedChannels.email = r;
+        if (r.channel === 'whatsapp') storedChannels.whatsapp = r;
+      }
+    }
+
+    const evaluated = evaluateNotificationChannels(this.config, storedChannels);
+    const emailHealth = {
+      status: evaluated.email.state,
+      enabled: evaluated.email.enabled,
+      configured: evaluated.email.configured,
+      operational: evaluated.email.state === 'operational',
+      lastSentAt: evaluated.email.lastAt,
+      lastError: evaluated.email.lastError,
+    };
+    const whatsappHealth = {
+      status: evaluated.whatsapp.state,
+      enabled: evaluated.whatsapp.enabled,
+      configured: evaluated.whatsapp.configured,
+      operational: evaluated.whatsapp.state === 'operational',
+      lastSentAt: evaluated.whatsapp.lastAt,
+      lastError: evaluated.whatsapp.lastError,
+    };
+
+    const fetchHealth = await this.buildHealthCheck().catch(() => ({
+      ok: false,
+      checks: {},
+    }));
+
+    const aiExtractorConfigured = Boolean(
+      process.env.GROQ_API_KEY || process.env.GROQ_API_KEYS,
+    );
+
+    return {
+      checkedAt,
+      overallStatus: dbStatus === 'connected' ? 'operational' : 'unavailable',
+      database: {
+        status: dbStatus,
+        engine: 'PostgreSQL',
+        provider: 'Neon',
+        databaseName: this.db?.dbName || 'neondb',
+        latencyMs,
+        migrationsApplied,
+        error: dbError,
+      },
+      backend: {
+        status: 'operational',
+        uptimeSeconds: Math.round(process.uptime()),
+        nodeVersion: process.version,
+      },
+      email: emailHealth,
+      whatsapp: whatsappHealth,
+      documentProcessing: {
+        status: dbStatus === 'connected' ? 'operational' : 'unavailable',
+        aiExtractorConfigured,
+        ...docStats,
+      },
+      scheduler: fetchHealth,
+    };
   }
 
   newRunId(): string {

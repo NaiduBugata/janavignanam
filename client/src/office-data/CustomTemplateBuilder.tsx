@@ -158,6 +158,12 @@ export function CustomTemplateBuilder({
     void load();
   }, [load]);
 
+  useEffect(() => {
+    if (!notice) return;
+    const t = window.setTimeout(() => setNotice(""), 5000);
+    return () => window.clearTimeout(t);
+  }, [notice]);
+
   const startCreate = () => {
     setEditingId(null);
     setName("");
@@ -263,7 +269,7 @@ export function CustomTemplateBuilder({
           fields: payloadFields,
           changeSummary: changeSummary.trim() || undefined,
         });
-        setNotice(`Updated template "${name.trim()}" (new version saved; existing records preserved).`);
+        setNotice("Changes saved successfully.");
       } else {
         await officeDataApi.createCustomTemplate(token, {
           name: name.trim(),
@@ -272,7 +278,7 @@ export function CustomTemplateBuilder({
           targetModule: targetModule || null,
           fields: payloadFields,
         });
-        setNotice(`Created custom template "${name.trim()}".`);
+        setNotice("Template created successfully.");
       }
       setEditorOpen(false);
       await load();

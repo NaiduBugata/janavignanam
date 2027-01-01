@@ -255,6 +255,12 @@ export function DynamicManualForm({
   const [notice, setNotice] = useState("");
 
   useEffect(() => {
+    if (!notice) return;
+    const t = window.setTimeout(() => setNotice(""), 5000);
+    return () => window.clearTimeout(t);
+  }, [notice]);
+
+  useEffect(() => {
     const handler = (e: BeforeUnloadEvent) => {
       if (dirty) {
         e.preventDefault();
@@ -319,7 +325,7 @@ export function DynamicManualForm({
         payload.coveredVillages = coveredVillages;
       }
 
-      const res = await officeDataApi.createRecord(token, {
+      await officeDataApi.createRecord(token, {
         section: section.id,
         category: category.id,
         data: payload,
@@ -328,9 +334,7 @@ export function DynamicManualForm({
       });
 
       setDirty(false);
-      setNotice(
-        `Saved record (${res.record.verificationStatus.replace(/_/g, " ")}) — ID: ${res.record.id.slice(0, 8)}`,
-      );
+      setNotice("Record saved successfully.");
       if (addAnother) {
         resetForm();
       }

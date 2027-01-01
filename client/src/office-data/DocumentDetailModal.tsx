@@ -224,7 +224,7 @@ export function DocumentDetailModal({
       });
       hydrateFromDetail(updated);
       setChangeSummary("");
-      setNotice("Document details updated and version saved.");
+      setNotice("Changes saved successfully.");
       onMutated();
     } catch (err) {
       setError(
@@ -250,9 +250,7 @@ export function DocumentDetailModal({
       hydrateFromDetail(updated);
       setReplacementFile(null);
       setReplaceNotes("");
-      setNotice(
-        `Replaced file cleanly (now version v${updated.document.documentVersion}). Previous version preserved.`,
-      );
+      setNotice("Changes saved successfully.");
       onMutated();
     } catch (err) {
       setError(

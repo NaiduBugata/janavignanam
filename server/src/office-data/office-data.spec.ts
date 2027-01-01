@@ -321,7 +321,9 @@ function createOfficeSqlMock() {
     }
 
     // Welfare & Financials
-    if (s.startsWith('INSERT INTO mediasphere.office_data_welfare_financials')) {
+    if (
+      s.startsWith('INSERT INTO mediasphere.office_data_welfare_financials')
+    ) {
       table('office_data_welfare_financials').push({
         id: params[0],
         workspace_id: params[1],
@@ -400,7 +402,9 @@ function createOfficeSqlMock() {
     }
 
     // Development Projects
-    if (s.startsWith('INSERT INTO mediasphere.office_data_development_projects')) {
+    if (
+      s.startsWith('INSERT INTO mediasphere.office_data_development_projects')
+    ) {
       table('office_data_development_projects').push({
         id: params[0],
         workspace_id: params[1],
@@ -464,7 +468,9 @@ function createOfficeSqlMock() {
         worksheet_name: params[9],
         excel_row_number: params[10],
         pdf_page_number: params[11],
-        original_extracted_value: params[12] ? JSON.parse(String(params[12])) : null,
+        original_extracted_value: params[12]
+          ? JSON.parse(String(params[12]))
+          : null,
         recorded_by: params[14],
         created_at: new Date(),
       });
@@ -597,7 +603,8 @@ function createOfficeSqlMock() {
     if (s.includes('FROM mediasphere.office_data_record_sources')) {
       if (s.includes('AND upload_batch_id = $2')) {
         return table('office_data_record_sources').filter(
-          (r) => r.workspace_id === params[0] && r.upload_batch_id === params[1],
+          (r) =>
+            r.workspace_id === params[0] && r.upload_batch_id === params[1],
         );
       }
       return table('office_data_record_sources').filter(
@@ -643,7 +650,10 @@ function createOfficeSqlMock() {
       if (s.includes('AND fingerprint = $2')) {
         return list.filter((r) => r.fingerprint === params[1]);
       }
-      if (s.includes("verification_status = 'verified'") || params.includes('verified')) {
+      if (
+        s.includes("verification_status = 'verified'") ||
+        params.includes('verified')
+      ) {
         if (s.includes('verification_status = $')) {
           const vsIdx = params.findIndex((p) => p === 'verified');
           if (vsIdx >= 0) {
@@ -652,10 +662,13 @@ function createOfficeSqlMock() {
         }
       }
       if (s.includes('LOWER(COALESCE(assembly_constituency')) {
-        const acParam = params.find((p) => Array.isArray(p)) as string[] | undefined;
+        const acParam = params.find((p) => Array.isArray(p)) as
+          string[] | undefined;
         if (acParam) {
           list = list.filter((r) =>
-            acParam.includes(String(r.assembly_constituency || '').toLowerCase()),
+            acParam.includes(
+              String(r.assembly_constituency || '').toLowerCase(),
+            ),
           );
         }
       }
@@ -730,18 +743,19 @@ describe('OfficeData Parsers, Security & Templates (Unit)', () => {
       validateDocumentUpload('letter.pdf', mzExe, mzExe.length),
     ).toThrow(/Executable/i);
     expect(() =>
-      validateDocumentUpload(
-        'fake.pdf',
-        Buffer.from('plain text not pdf'),
-        20,
-      ),
+      validateDocumentUpload('fake.pdf', Buffer.from('plain text not pdf'), 20),
     ).toThrow(/not a valid PDF/i);
   });
 
   it('parses multi-worksheet XLSX and CSV workbooks without executing formulas', async () => {
     const wb = new ExcelJS.Workbook();
     const s1 = wb.addWorksheet('SheetOne');
-    s1.addRow(['Scheme Name', 'Financial Year', 'Sanctioned Amount', 'Assembly Constituency']);
+    s1.addRow([
+      'Scheme Name',
+      'Financial Year',
+      'Sanctioned Amount',
+      'Assembly Constituency',
+    ]);
     s1.addRow(['PMKSY', '2025-26', '10 Lakhs', 'Vinukonda']);
     const s2 = wb.addWorksheet('SheetTwo');
     s2.addRow(['Scheme Name', 'Financial Year', 'Sanctioned Amount']);
@@ -797,6 +811,29 @@ describe('OfficeData Integration, IAM Scoping, Conflicts & Extraction', () => {
     sqlMock = createOfficeSqlMock();
     principalsByToken = {
       'tok-mp-alpha': makePrincipal({ id: 'u1', workspaceId: 'ws-alpha' }),
+      'tok-mp-role': makePrincipal({
+        id: 'u1-mp',
+        email: 'mp-user@example.com',
+        role: 'mp',
+        roleName: 'MP',
+        workspaceId: 'ws-alpha',
+        isProtectedOwner: false,
+        isSuperAdmin: false,
+        effectivePermissions: [...ALL_MP_OPERATIONAL_PERMISSIONS],
+      }),
+      'tok-admin-alpha': makePrincipal({
+        id: 'admin1',
+        email: 'admin@example.com',
+        role: 'superadmin',
+        roleName: 'Admin',
+        workspaceId: 'ws-alpha',
+        isSuperAdmin: true,
+        effectivePermissions: [
+          ...ALL_MP_OPERATIONAL_PERMISSIONS,
+          'iam.overview.view',
+          'admin.fetch.view',
+        ],
+      }),
       'tok-ws-beta': makePrincipal({
         id: 'u2',
         email: 'beta@example.com',
@@ -928,7 +965,12 @@ describe('OfficeData Integration, IAM Scoping, Conflicts & Extraction', () => {
     // 5. Submit conflicting incoming record for same scheme/FY/constituency via Excel upload -> conflict detected, existing NOT overwritten
     const wb = new ExcelJS.Workbook();
     const sheet = wb.addWorksheet('Welfare');
-    sheet.addRow(['Scheme Name', 'Financial Year', 'Assembly Constituency', 'Sanctioned Amount']);
+    sheet.addRow([
+      'Scheme Name',
+      'Financial Year',
+      'Assembly Constituency',
+      'Sanctioned Amount',
+    ]);
     sheet.addRow(['PM-KISAN', '2025-26', 'Vinukonda', '20 Lakhs']); // conflicts with 15 Lakhs!
     sheet.addRow(['', '2025-26', 'Vinukonda', '5 Lakhs']); // invalid missing schemeName
     const xlsxBuf = Buffer.from(await wb.xlsx.writeBuffer());
@@ -945,7 +987,9 @@ describe('OfficeData Integration, IAM Scoping, Conflicts & Extraction', () => {
     expect(staged.body.summary.invalid).toBe(1);
 
     const committed = await request(app.getHttpServer() as App)
-      .post(`/api/office-data/uploads/spreadsheet/${staged.body.batchId}/commit`)
+      .post(
+        `/api/office-data/uploads/spreadsheet/${staged.body.batchId}/commit`,
+      )
       .set('Authorization', 'Bearer tok-mp-alpha')
       .send({ saveMode: 'valid_only' })
       .expect(201);
@@ -990,7 +1034,9 @@ describe('OfficeData Integration, IAM Scoping, Conflicts & Extraction', () => {
       .expect(201);
 
     const first = await request(app.getHttpServer() as App)
-      .post(`/api/office-data/uploads/spreadsheet/${staged.body.batchId}/commit`)
+      .post(
+        `/api/office-data/uploads/spreadsheet/${staged.body.batchId}/commit`,
+      )
       .set('Authorization', 'Bearer tok-mp-alpha')
       .send({ saveMode: 'valid_only' })
       .expect(201);
@@ -1149,7 +1195,12 @@ describe('OfficeData Integration, IAM Scoping, Conflicts & Extraction', () => {
     const wb = new ExcelJS.Workbook();
     const sheet1 = wb.addWorksheet('CustomSummary');
     sheet1.addRow(['MP Office Custom Register — Non-Template']);
-    sheet1.addRow(['Sl No', 'Custom Village Label', 'Custom Fund Ref', 'Extra Notes Column']);
+    sheet1.addRow([
+      'Sl No',
+      'Custom Village Label',
+      'Custom Fund Ref',
+      'Extra Notes Column',
+    ]);
     sheet1.addRow([1, 'Rompicherla', 'REF-01', 'Note A']);
     sheet1.addRow([]);
     sheet1.addRow(['Second Table Header']);
@@ -1160,7 +1211,11 @@ describe('OfficeData Integration, IAM Scoping, Conflicts & Extraction', () => {
     sheet2.addRow(['Mandal Officer', '08647-222222']);
     const xlsxBuf = Buffer.from(await wb.xlsx.writeBuffer());
 
-    const validatedXlsx = validateFlexibleUpload('custom_register.xlsx', xlsxBuf, xlsxBuf.length);
+    const validatedXlsx = validateFlexibleUpload(
+      'custom_register.xlsx',
+      xlsxBuf,
+      xlsxBuf.length,
+    );
     expect(validatedXlsx.fileType).toBe('xlsx');
 
     const extracted = await extractFlexibleSpreadsheet('xlsx', xlsxBuf);
@@ -1172,20 +1227,32 @@ describe('OfficeData Integration, IAM Scoping, Conflicts & Extraction', () => {
     expect(extracted.worksheets[1].name).toBe('ExtraSheet');
 
     // 2. Validates .doc (RTF), .jpg, .png and rejects disguised .exe
-    const rtfDoc = Buffer.from('{\\rtf1\\ansi Government Order GO 99 Sanctioned }', 'utf8');
-    expect(validateFlexibleUpload('order.doc', rtfDoc, rtfDoc.length).fileType).toBe('doc');
+    const rtfDoc = Buffer.from(
+      '{\\rtf1\\ansi Government Order GO 99 Sanctioned }',
+      'utf8',
+    );
+    expect(
+      validateFlexibleUpload('order.doc', rtfDoc, rtfDoc.length).fileType,
+    ).toBe('doc');
 
     const jpegStub = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
-    expect(validateFlexibleUpload('photo.jpeg', jpegStub, jpegStub.length).fileType).toBe('image');
+    expect(
+      validateFlexibleUpload('photo.jpeg', jpegStub, jpegStub.length).fileType,
+    ).toBe('image');
 
     const exeHeader = Buffer.from('MZ\x90\x00test', 'latin1');
-    expect(() => validateFlexibleUpload('bad.doc', exeHeader, exeHeader.length)).toThrow();
+    expect(() =>
+      validateFlexibleUpload('bad.doc', exeHeader, exeHeader.length),
+    ).toThrow();
 
     // 3. Binary legacy OLE .xls: validates cleanly and reports extraction_failed without throwing
     const biffStub = Buffer.from([
       0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0x00, 0x00, 0x00, 0x00,
     ]);
-    expect(validateFlexibleUpload('legacy_office.xls', biffStub, biffStub.length).fileType).toBe('xls');
+    expect(
+      validateFlexibleUpload('legacy_office.xls', biffStub, biffStub.length)
+        .fileType,
+    ).toBe('xls');
     const failedBiff = await extractFlexibleSpreadsheet('xls', biffStub);
     expect(failedBiff.status).toBe('failed');
     expect(failedBiff.errorMessage).toContain('stored securely');
@@ -1197,8 +1264,12 @@ describe('OfficeData Integration, IAM Scoping, Conflicts & Extraction', () => {
       .set('Authorization', 'Bearer tok-mp-alpha')
       .expect(200);
     expect(cat.body.geography.fixedScope.state).toBe('Andhra Pradesh');
-    expect(cat.body.geography.fixedScope.parliamentaryConstituency).toBe('Narasaraopet');
-    expect(cat.body.geography.constituencies.map((c: { name: string }) => c.name)).toEqual([
+    expect(cat.body.geography.fixedScope.parliamentaryConstituency).toBe(
+      'Narasaraopet',
+    );
+    expect(
+      cat.body.geography.constituencies.map((c: { name: string }) => c.name),
+    ).toEqual([
       'Pedakurapadu',
       'Chilakaluripet',
       'Narasaraopet',
@@ -1245,7 +1316,9 @@ describe('OfficeData Integration, IAM Scoping, Conflicts & Extraction', () => {
     expect(validRec.body.record.state).toBe('Andhra Pradesh');
     expect(validRec.body.record.parliamentaryConstituency).toBe('Narasaraopet');
     expect(validRec.body.record.assemblyConstituency).toBe('Sattenapalle');
-    expect(validRec.body.record.mandalOrMunicipality).toBe('Sattenapalle Municipality');
+    expect(validRec.body.record.mandalOrMunicipality).toBe(
+      'Sattenapalle Municipality',
+    );
     expect(validRec.body.record.villageOrGp).toBe('Ward 10');
 
     // 3. Entire Parliamentary Constituency document upload succeeds cleanly without individual village/AC
@@ -1271,7 +1344,28 @@ describe('OfficeData Integration, IAM Scoping, Conflicts & Extraction', () => {
       .set('Authorization', 'Bearer tok-mp-alpha')
       .expect(200);
     expect(pcDetail.body.document.state).toBe('Andhra Pradesh');
-    expect(pcDetail.body.document.parliamentaryConstituency).toBe('Narasaraopet');
+    expect(pcDetail.body.document.parliamentaryConstituency).toBe(
+      'Narasaraopet',
+    );
     expect(pcDetail.body.document.assemblyConstituency).toBeNull();
+  });
+
+  it('enforces Admin-only access on /overview and /bulk-review while preserving normal MP upload access', async () => {
+    await request(app.getHttpServer() as App)
+      .get('/api/office-data/overview')
+      .set('Authorization', 'Bearer tok-mp-role')
+      .expect(403);
+
+    await request(app.getHttpServer() as App)
+      .post('/api/office-data/documents/bulk-review')
+      .set('Authorization', 'Bearer tok-mp-role')
+      .send({ documentIds: ['doc-1'], action: 'confirm_suggested' })
+      .expect(403);
+
+    const adminOverview = await request(app.getHttpServer() as App)
+      .get('/api/office-data/overview')
+      .set('Authorization', 'Bearer tok-admin-alpha')
+      .expect(200);
+    expect(typeof adminOverview.body.awaitingReviewCount).toBe('number');
   });
 });

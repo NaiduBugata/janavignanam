@@ -1,24 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Activity,
   FileText,
   KeyRound,
   LayoutGrid,
   MapPin,
-  RefreshCw,
   ScrollText,
   ShieldCheck,
   ShieldPlus,
   Users,
 } from "lucide-react";
-import { UploadedDocumentsPanel } from "@/office-data/UploadedDocumentsPanel";
-import AdminAccess from "@/mediasphere/components/desk/AdminAccess";
-import {
-  getAdminFetchStatus,
-  getAdminHealth,
-  triggerAdminFetch,
-} from "@/mediasphere/services/adminApi";
-import "@/mediasphere/mediasphere.css";
+import { AdminDocumentManagementTab } from "./AdminDocumentManagementTab";
+import { AdminSystemHealthTab } from "./AdminSystemHealthTab";
 import { IamAuditTab } from "./IamAuditTab";
 import { IamErrorBoundary } from "./IamErrorBoundary";
 import { IamLocationsTab } from "./IamLocationsTab";
@@ -83,9 +76,9 @@ export function IamPage({ token }: { token: string }) {
       },
       {
         id: "office_documents",
-        label: "Office Data Documents",
+        label: "Document Management",
         icon: FileText,
-        allowed: hasPermission("office_data.view"),
+        allowed: hasAnyPermission(["iam.overview.view", "admin.fetch.view"]),
       },
       {
         id: "audit",
@@ -101,7 +94,7 @@ export function IamPage({ token }: { token: string }) {
       },
       {
         id: "system_ops",
-        label: "System Operations",
+        label: "System Health",
         icon: Activity,
         allowed: canViewSystemOps(permissions),
       },
@@ -204,9 +197,7 @@ export function IamPage({ token }: { token: string }) {
           />
         ) : null}
         {currentTab === "office_documents" ? (
-          <div className="jv-unified-office">
-            <UploadedDocumentsPanel token={token} adminMode={true} />
-          </div>
+          <AdminDocumentManagementTab token={token} />
         ) : null}
         {currentTab === "audit" ? <IamAuditTab token={token} /> : null}
         {currentTab === "sessions" ? (
@@ -215,101 +206,10 @@ export function IamPage({ token }: { token: string }) {
             canRevoke={hasPermission("iam.sessions.revoke")}
           />
         ) : null}
-        {currentTab === "system_ops" ? <AdminSystemOpsTab /> : null}
+        {currentTab === "system_ops" ? (
+          <AdminSystemHealthTab token={token} />
+        ) : null}
       </IamErrorBoundary>
-    </div>
-  );
-}
-
-function AdminSystemOpsTab() {
-  const [status, setStatus] = useState<Record<string, unknown> | null>(null);
-  const [health, setHealth] = useState<Record<string, unknown> | null>(null);
-  const [msg, setMsg] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  const load = useCallback(async () => {
-    try {
-      const [st, hl] = await Promise.all([getAdminFetchStatus(), getAdminHealth()]);
-      setStatus(st as Record<string, unknown>);
-      setHealth(hl as Record<string, unknown>);
-    } catch (err) {
-      setMsg(err instanceof Error ? err.message : "Could not load system operations status.");
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const handleFetch = async () => {
-    setBusy(true);
-    setMsg("");
-    try {
-      const res = await triggerAdminFetch();
-      setMsg(
-        res.data?.accepted
-          ? `Pipeline fetch started (run ${res.data.run_id}).`
-          : res.data?.message || "Fetch request completed.",
-      );
-      await load();
-    } catch (err) {
-      setMsg(err instanceof Error ? err.message : "Fetch trigger failed.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="space-y-6">
-      <div className="rounded-xl border bg-card p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="font-display text-base font-semibold">
-              News Fetch Pipeline & System Health
-            </h2>
-            <p className="text-xs text-muted-foreground">
-              Monitor scheduled constituency news collection and trigger manual runs.
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void load()}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs hover:bg-muted"
-            >
-              <RefreshCw className="size-3.5" />
-              Refresh
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleFetch()}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground disabled:opacity-50"
-            >
-              {busy ? "Triggering…" : "Fetch News Now"}
-            </button>
-          </div>
-        </div>
-        {msg && <p className="text-xs text-primary">{msg}</p>}
-        <div className="grid gap-3 sm:grid-cols-3 text-xs">
-          <div className="rounded-lg border bg-background p-3">
-            <p className="text-muted-foreground">Pipeline Status</p>
-            <p className="mt-1 font-semibold uppercase">{String(status?.headline || "—")}</p>
-          </div>
-          <div className="rounded-lg border bg-background p-3">
-            <p className="text-muted-foreground">Articles in Database</p>
-            <p className="mt-1 font-semibold">{String(status?.articles_count ?? "—")}</p>
-          </div>
-          <div className="rounded-lg border bg-background p-3">
-            <p className="text-muted-foreground">System Health</p>
-            <p className="mt-1 font-semibold">{health?.ok ? "Healthy" : String(health?.status || "Checking")}</p>
-          </div>
-        </div>
-      </div>
-
-      <div className="mediasphere !bg-transparent">
-        <AdminAccess onUnauthorized={() => {}} />
-      </div>
     </div>
   );
 }

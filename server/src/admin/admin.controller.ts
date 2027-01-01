@@ -165,4 +165,9 @@ export class AdminController {
   async adminHealth() {
     return this.fetch.buildHealthCheck();
   }
+
+  @Get('system-health')
+  async adminSystemHealth() {
+    return this.fetch.buildSystemHealth();
+  }
 }

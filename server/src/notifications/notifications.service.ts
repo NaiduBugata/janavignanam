@@ -6,6 +6,120 @@ import { DailyReportRepository } from '../database/repositories/daily-report.rep
 import { truthy } from '../common/utils/truthy';
 import { whatsappAlertsEnabled } from '../whatsapp/whatsapp.send';
 
+export type ChannelHealthState =
+  'operational' | 'configured' | 'disabled' | 'not_configured' | 'error';
+
+export function evaluateNotificationChannels(
+  config: ConfigService,
+  stored: {
+    email: {
+      last_status?: unknown;
+      last_error?: unknown;
+      last_at?: unknown;
+    } | null;
+    whatsapp: {
+      last_status?: unknown;
+      last_error?: unknown;
+      last_at?: unknown;
+    } | null;
+  },
+) {
+  const emailEnabled = truthy(config.get('email.enabled'));
+  const recipients = String(config.get('email.recipients') || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const provider = String(config.get('email.provider') || 'auto').toLowerCase();
+  const hasResend = Boolean(config.get('email.resendApiKey'));
+  const hasSmtp = Boolean(
+    config.get('email.smtpUsername') && config.get('email.smtpPassword'),
+  );
+  let emailConfigured = recipients.length > 0 && (hasResend || hasSmtp);
+  if (provider === 'resend') {
+    emailConfigured = recipients.length > 0 && hasResend;
+  }
+
+  const waEnabled = truthy(config.get('whatsapp.enabled'));
+  const waConfigured = Boolean(
+    config.get('whatsapp.accessToken') &&
+    config.get('whatsapp.phoneNumberId') &&
+    String(config.get('whatsapp.recipients') || '').trim(),
+  );
+
+  const derive = (
+    enabled: boolean,
+    configured: boolean,
+    row: {
+      last_status?: unknown;
+      last_error?: unknown;
+      last_at?: unknown;
+    } | null,
+    missingMsg: string,
+  ): {
+    enabled: boolean;
+    configured: boolean;
+    state: ChannelHealthState;
+    status: string;
+    lastAt: unknown;
+    lastError: string | null;
+  } => {
+    let state: ChannelHealthState;
+    let status: string;
+    if (!enabled) {
+      state = 'disabled';
+      status = 'disabled';
+    } else if (!configured) {
+      state = 'not_configured';
+      status = 'failed';
+    } else {
+      const rawLast =
+        typeof row?.last_status === 'string' ? row.last_status : '';
+      if (rawLast === 'ok' || rawLast === 'skipped') {
+        state = 'operational';
+        status = 'ok';
+      } else if (rawLast === 'failed') {
+        state = 'error';
+        status = 'failed';
+      } else {
+        state = 'configured';
+        status = 'configured';
+      }
+    }
+    const rawErr = row?.last_error;
+    const errText =
+      typeof rawErr === 'string'
+        ? rawErr
+        : rawErr != null
+          ? JSON.stringify(rawErr)
+          : null;
+    const lastError =
+      enabled && !configured ? missingMsg : state === 'error' ? errText : null;
+    return {
+      enabled,
+      configured,
+      state,
+      status,
+      lastAt: row?.last_at ?? null,
+      lastError,
+    };
+  };
+
+  return {
+    email: derive(
+      emailEnabled,
+      emailConfigured,
+      stored.email,
+      'missing_recipients_or_provider_credentials',
+    ),
+    whatsapp: derive(
+      waEnabled,
+      waConfigured,
+      stored.whatsapp,
+      'missing_token_phone_id_or_recipients',
+    ),
+  };
+}
+
 @Injectable()
 export class NotificationsService {
   constructor(
@@ -15,55 +129,7 @@ export class NotificationsService {
     private readonly dailyReports: DailyReportRepository,
   ) {}
 
-  private emailConfigured(): { enabled: boolean; configured: boolean } {
-    const enabled = truthy(this.config.get('email.enabled'));
-    const recipients = String(this.config.get('email.recipients') || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const provider = String(
-      this.config.get('email.provider') || 'auto',
-    ).toLowerCase();
-    const hasResend = Boolean(this.config.get('email.resendApiKey'));
-    const hasSmtp = Boolean(
-      this.config.get('email.smtpUsername') &&
-      this.config.get('email.smtpPassword'),
-    );
-    let configured = recipients.length > 0 && (hasResend || hasSmtp);
-    if (provider === 'resend') {
-      configured = recipients.length > 0 && hasResend;
-    }
-    return { enabled, configured };
-  }
-
-  private whatsappConfigured(): { enabled: boolean; configured: boolean } {
-    const enabled = truthy(this.config.get('whatsapp.enabled'));
-    const configured = Boolean(
-      this.config.get('whatsapp.accessToken') &&
-      this.config.get('whatsapp.phoneNumberId') &&
-      String(this.config.get('whatsapp.recipients') || '').trim(),
-    );
-    return { enabled, configured };
-  }
-
-  private publicStatus(
-    enabled: boolean,
-    configured: boolean,
-    stored: { last_status?: unknown } | null,
-  ): string {
-    if (!enabled) return 'disabled';
-    if (!configured) return 'failed';
-    if (!stored || !stored.last_status) return 'unknown';
-    const last = String(stored.last_status);
-    if (last === 'ok' || last === 'skipped') return 'ok';
-    if (last === 'failed') return 'failed';
-    return 'unknown';
-  }
-
   async buildStatusSnapshot() {
-    const emailCfg = this.emailConfigured();
-    const waCfg = this.whatsappConfigured();
-    // New articles are emailed once per pipeline cycle, so none waits for email.
     const emailPending = 0;
     let waPending = 0;
     try {
@@ -73,35 +139,10 @@ export class NotificationsService {
       waPending = 0;
     }
 
-    const stored = await this.statusStore.getAll();
-    const emailStored = stored.email;
-    const waStored = stored.whatsapp;
-
-    const emailStatus = this.publicStatus(
-      emailCfg.enabled,
-      emailCfg.configured,
-      emailStored,
-    );
-    let emailError: string | null = null;
-    if (emailCfg.enabled && !emailCfg.configured) {
-      emailError = 'missing_recipients_or_provider_credentials';
-    } else if (emailStored && emailStored.last_status === 'failed') {
-      emailError = emailStored.last_error
-        ? String(emailStored.last_error)
-        : null;
-    }
-
-    const waStatus = this.publicStatus(
-      waCfg.enabled,
-      waCfg.configured,
-      waStored,
-    );
-    let waError: string | null = null;
-    if (waCfg.enabled && !waCfg.configured) {
-      waError = 'missing_token_phone_id_or_recipients';
-    } else if (waStored && waStored.last_status === 'failed') {
-      waError = waStored.last_error ? String(waStored.last_error) : null;
-    }
+    const stored = await this.statusStore
+      .getAll()
+      .catch(() => ({ email: null, whatsapp: null }));
+    const evaluated = evaluateNotificationChannels(this.config, stored);
 
     let lastDaily: Record<string, unknown> | null = null;
     try {
@@ -121,20 +162,22 @@ export class NotificationsService {
 
     return {
       email: {
-        enabled: emailCfg.enabled,
-        configured: emailCfg.configured,
-        status: emailStatus,
-        last_at: emailStored?.last_at ?? null,
-        last_error: emailError,
+        enabled: evaluated.email.enabled,
+        configured: evaluated.email.configured,
+        state: evaluated.email.state,
+        status: evaluated.email.status,
+        last_at: evaluated.email.lastAt,
+        last_error: evaluated.email.lastError,
         pending_articles: emailPending,
         last_daily_report: lastDaily,
       },
       whatsapp: {
-        enabled: waCfg.enabled,
-        configured: waCfg.configured,
-        status: waStatus,
-        last_at: waStored?.last_at ?? null,
-        last_error: waError,
+        enabled: evaluated.whatsapp.enabled,
+        configured: evaluated.whatsapp.configured,
+        state: evaluated.whatsapp.state,
+        status: evaluated.whatsapp.status,
+        last_at: evaluated.whatsapp.lastAt,
+        last_error: evaluated.whatsapp.lastError,
         pending_articles: waPending,
       },
     };

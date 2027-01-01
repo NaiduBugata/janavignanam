@@ -539,7 +539,7 @@ export class OfficeDataController {
   }
 
   @Get('overview')
-  @RequirePermissions('office_data.view')
+  @RequireAnyPermission('iam.overview.view', 'admin.fetch.view')
   getUploadsOverview(@Req() req: IamAuthenticatedRequest) {
     return this.officeData.getUploadsOverview(req.iamPrincipal!);
   }
@@ -1020,7 +1020,7 @@ export class OfficeDataController {
   }
 
   @Post('documents/:documentId/review')
-  @RequireAnyPermission('office_data.update', 'office_data.verify')
+  @RequireAnyPermission('iam.overview.view', 'admin.fetch.view')
   reviewDocument(
     @Req() req: IamAuthenticatedRequest,
     @Param('documentId') documentId: string,
@@ -1050,7 +1050,7 @@ export class OfficeDataController {
   }
 
   @Post('documents/bulk-review')
-  @RequireAnyPermission('office_data.update', 'office_data.verify')
+  @RequireAnyPermission('iam.overview.view', 'admin.fetch.view')
   bulkReviewDocuments(
     @Req() req: IamAuthenticatedRequest,
     @Body()
